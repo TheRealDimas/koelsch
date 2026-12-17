@@ -6858,8 +6858,9 @@ impl Flight {
     /// What this flight touches, materialized once on first cross-queue query.
     fn touch_ref(&self) -> Option<&Touch> {
         Some(self.touch.as_ref()?.get_or_build(|noted, from| {
-            let runs: Vec<&HostList> = self.order.iter().map(|&i| self.lists[i].host()).collect();
-            Touch::of(&runs, self.card.as_ref(), noted, from)
+            with_ordered(&self.lists, &self.order, crate::list::Detached::host, |runs| {
+                Touch::of(runs, self.card.as_ref(), noted, from)
+            })
         }))
     }
 }
@@ -6924,6 +6925,84 @@ enum TouchRanges {
     Many(Vec<(usize, usize)>),
 }
 
+/// Calls `f` with `items` at each index in `order`, in order. Keeps up to
+/// [`STACK_RUNS`] references on the stack; a longer order uses the heap.
+fn with_ordered<'a, T, U: 'a, R>(
+    items: &'a [T],
+    order: &[usize],
+    pick: impl Fn(&'a T) -> &'a U,
+    f: impl FnOnce(&[&'a U]) -> R,
+) -> R {
+    if order.is_empty() {
+        return f(&[]);
+    }
+    if order.len() <= STACK_RUNS {
+        let first = pick(&items[order[0]]);
+        let mut runs: [&'a U; STACK_RUNS] = [first; STACK_RUNS];
+        for (slot, &index) in runs.iter_mut().zip(order) {
+            *slot = pick(&items[index]);
+        }
+        f(&runs[..order.len()])
+    } else {
+        let runs: Vec<&'a U> = order.iter().map(|&index| pick(&items[index])).collect();
+        f(&runs)
+    }
+}
+
+/// References kept on the stack by [`with_ordered`] before it uses a `Vec`.
+const STACK_RUNS: usize = 16;
+
+/// Live flights kept on the stack by [`collect_flights`] before it uses a
+/// `Vec`.
+const STACK_FLIGHTS: usize = 16;
+
+/// Live flights of one host queue above a floor, oldest first: on the stack
+/// for up to [`STACK_FLIGHTS`] entries, else in a `Vec`.
+enum FlightList<'a> {
+    Stack { entries: [(u64, Option<&'a Touch>); STACK_FLIGHTS], len: usize },
+    Heap(Vec<(u64, Option<&'a Touch>)>),
+}
+
+impl<'a> FlightList<'a> {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Stack { len, .. } => *len == 0,
+            Self::Heap(entries) => entries.is_empty(),
+        }
+    }
+
+    fn as_slice(&self) -> &[(u64, Option<&'a Touch>)] {
+        match self {
+            Self::Stack { entries, len } => &entries[..*len],
+            Self::Heap(entries) => entries,
+        }
+    }
+}
+
+/// Collects what `pick` returns for each item in order. No heap allocation
+/// for up to [`STACK_FLIGHTS`] entries.
+fn collect_flights<'a, T: 'a>(
+    items: &'a [T],
+    mut pick: impl FnMut(&'a T) -> Option<(u64, Option<&'a Touch>)>,
+) -> FlightList<'a> {
+    let mut stack: [(u64, Option<&'a Touch>); STACK_FLIGHTS] = [(0, None); STACK_FLIGHTS];
+    let mut len = 0usize;
+    let mut spill: Vec<(u64, Option<&'a Touch>)> = Vec::new();
+    for item in items {
+        let Some(entry) = pick(item) else { continue };
+        if spill.is_empty() {
+            if len < STACK_FLIGHTS {
+                stack[len] = entry;
+                len += 1;
+                continue;
+            }
+            spill.extend_from_slice(&stack[..len]);
+        }
+        spill.push(entry);
+    }
+    if spill.is_empty() { FlightList::Stack { entries: stack, len } } else { FlightList::Heap(spill) }
+}
+
 impl TouchRanges {
     fn push(&mut self, (from, to): (usize, usize)) {
         match self {
@@ -6944,11 +7023,10 @@ impl TouchRanges {
         if let Self::Many(ranges) = self {
             join_ranges(ranges, []);
             // A later range may have bridged the gaps. The flight keeps
-            // these ranges until the card has finished the submission.
+            // these ranges until the card has finished the submission, so
+            // the vector keeps its capacity instead of being shrunk now.
             if let [one] = ranges.as_slice() {
                 *self = Self::One(*one);
-            } else {
-                ranges.shrink_to_fit();
             }
         }
     }
@@ -12402,18 +12480,18 @@ impl Host {
         }
         let waited = self.waited.lock().unwrap_or_else(|e| e.into_inner())[crate::queues::other(of)];
         let line = line();
-        let flights: Vec<(u64, Option<&Touch>)> = line
-            .line
-            .iter()
-            .filter_map(|item| match item {
-                Late::Run(flight) if flight.queue == of && flight.fence > floor => Some((flight.fence, flight.touch_ref())),
-                _ => None,
-            })
-            .collect();
+        // Keep the live flights on the stack in the common case, instead of
+        // allocating a `Vec` while the line lock is held.
+        let flights = collect_flights(&line.line, |item| match item {
+            Late::Run(flight) if flight.queue == of && flight.fence > floor => {
+                Some((flight.fence, flight.touch_ref()))
+            }
+            _ => None,
+        });
         if flights.is_empty() {
             return None;
         }
-        Some(f(&flights, waited))
+        Some(f(flights.as_slice(), waited))
     }
 
     /// Before a potentially aliasing send to the graphics queue (readbacks,
@@ -12690,10 +12768,12 @@ impl Host {
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Join);
         late_threads();
         let sent = {
-            let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
             // Every detached list occurs at least once in `order`. Any
             // extra entry reuses the same native recording.
-            self.submit(&runs, true, false, queue, after, order.len() == lists.len(), submitted)
+            let unique = order.len() == lists.len();
+            with_ordered(&lists, &order, crate::list::Detached::host, |runs| {
+                self.submit(runs, true, false, queue, after, unique, submitted)
+            })
         };
         let Some((submitted, sent)) = sent else {
             // (Not reached: a submission sent ahead always comes back.)
@@ -21071,7 +21151,89 @@ mod lazy_touch_and_submit_tests {
     }
 
     #[test]
-    fn touch_ranges_match_sorting_all_ranges_and_release_bridged_storage() {
+    fn touch_ranges_join_keeps_vector_capacity_after_bridging() {
+        let mut ranges = TouchRanges::One((0, 10));
+        for range in [(30, 40), (10, 20), (20, 30), (50, 60)] {
+            ranges.push(range);
+        }
+        let TouchRanges::Many(list) = &ranges else { panic!("expected many ranges") };
+        let capacity = list.capacity();
+        ranges.join();
+        assert_eq!(&*ranges, &[(0, 40), (50, 60)][..]);
+        let TouchRanges::Many(list) = &ranges else { panic!("expected many ranges") };
+        assert_eq!(list.capacity(), capacity, "join must not shrink the range vector");
+    }
+
+    #[test]
+    fn collect_flights_keeps_order_across_stack_and_heap_paths() {
+        #[derive(Clone, Copy)]
+        struct Item {
+            run: bool,
+            queue: usize,
+            fence: u64,
+            touch: usize,
+        }
+        let touches: Vec<Touch> = (0..64).map(|_| Touch::default()).collect();
+        let (queue, floor) = (1usize, 10u64);
+        for matches in [0usize, 1, 16, 17, 40] {
+            let mut items = Vec::new();
+            for m in 0..matches {
+                let fence = 100 + m as u64;
+                // Noise around each matching flight: wrong queue, old fence,
+                // and a non-run entry.
+                items.push(Item { run: true, queue: 0, fence, touch: m });
+                items.push(Item { run: true, queue, fence: floor - 1, touch: m });
+                items.push(Item { run: false, queue, fence, touch: m });
+                items.push(Item { run: true, queue, fence: floor + 1 + m as u64, touch: m });
+            }
+            items.push(Item { run: true, queue: 0, fence: 1_000, touch: 0 });
+            items.push(Item { run: false, queue, fence: 2_000, touch: 1 });
+            let pick = |item: &Item| {
+                (item.run && item.queue == queue && item.fence > floor)
+                    .then(|| (item.fence, Some(&touches[item.touch])))
+            };
+            let expected: Vec<(u64, Option<&Touch>)> = items.iter().filter_map(pick).collect();
+            let collected = collect_flights(&items, pick);
+            assert_eq!(collected.is_empty(), expected.is_empty());
+            assert_eq!(collected.as_slice().len(), expected.len());
+            for (got, want) in collected.as_slice().iter().zip(&expected) {
+                assert_eq!(got.0, want.0);
+                match (got.1, want.1) {
+                    (Some(a), Some(b)) => assert!(std::ptr::eq(a, b)),
+                    (None, None) => {}
+                    _ => panic!("touch mismatch for fence {}", got.0),
+                }
+            }
+            assert_eq!(matches!(collected, FlightList::Heap(_)), matches > STACK_FLIGHTS);
+        }
+    }
+
+    #[test]
+    fn with_ordered_matches_direct_lookup_for_stack_and_heap_orders() {
+        let items: Vec<u32> = (0..40).map(|i| i * 3 + 1).collect();
+        let sixteen: Vec<usize> = (0..16).rev().collect();
+        let seventeen: Vec<usize> = (0..17).rev().collect();
+        let spread: Vec<usize> = (0..40).map(|i| (i * 7) % 40).collect();
+        let orders: [&[usize]; 7] = [
+            &[],
+            &[0],
+            &[5, 2, 2, 0],
+            &sixteen,
+            &[15, 0, 7, 15],
+            &seventeen,
+            &spread,
+        ];
+        for order in orders {
+            let expected: Vec<u32> = order.iter().map(|&i| items[i]).collect();
+            let got = with_ordered(&items, order, |item| item, |runs| {
+                runs.iter().map(|&&item| item).collect::<Vec<_>>()
+            });
+            assert_eq!(got, expected, "{order:?}");
+        }
+    }
+
+    #[test]
+    fn touch_ranges_match_sorting_all_ranges() {
         let choices = [(0, 5), (5, 8), (1, 2), (3, 3), (8, 13), (16, 20), (0, 20), (usize::MAX - 1, usize::MAX)];
         for mut code in 0..choices.len().pow(4) {
             let input: [_; 4] = std::array::from_fn(|_| {

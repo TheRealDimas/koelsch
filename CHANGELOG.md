@@ -2,6 +2,7 @@
 
 ## Unreleased - CPU submission path
 
+- Remove per-submission allocations in flight tracking: `Host::flights` uses the new `collect_flights` helper to keep up to 16 live flights on the stack instead of building a `Vec` under the `LINE` lock (more flights spill to a `Vec`); `execute_late_group` and `Flight::touch_ref` keep up to 16 list references on the stack through the new `with_ordered` helper; `TouchRanges::join` no longer calls `shrink_to_fit`. No behavior change. Add tests for the flight collection stack/spill paths, ordered lookup and range vector capacity.
 - Skip cross-queue flight checks in `Host::graphics_send` when no compute flight is in the air, and skip the `waited` lock in `Host::flights` when the fence has already completed.
 - Merge new ranges into longer sorted flight range lists in order instead of sorting the whole list again (`join_ranges`, `join_copy_ranges`). Isolated microbenchmark: 1.7x faster at 32 existing ranges, 2.5x at 64, 3.9x at 512. No game frame-rate claim; hardware A/B runs are still needed.
 - Add generated correctness tests for both range join functions. Full `larp-gpu` lib tests: 1,486 passed, 53 ignored.
