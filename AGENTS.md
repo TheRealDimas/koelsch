@@ -1,4 +1,4 @@
-# Working on VODKA
+# Working on KOELSCH
 
 Make the problem reproducible and keep the change easy to review. For a local checkout, read `AGENTS.local.md` if present. Keep its contents private. Claude reads this same guide through CLAUDE.md.
 

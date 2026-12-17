@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repack a staged VODKA Windows portable release for x86-64 Linux."""
+"""Repack a staged KOELSCH Windows portable release for x86-64 Linux."""
 
 import argparse
 import gzip
@@ -46,7 +46,7 @@ SOURCE = re.compile(rb"VODKA-SOURCE:([^;\x00]{1,128});")
 
 def check_identity(blob: bytes, build_id: str) -> None:
     if set(BUILD.findall(blob)) != {build_id.encode("ascii")}:
-        raise ValueError("Missing or mismatched VODKA build ID")
+        raise ValueError("Missing or mismatched KOELSCH build ID")
 
 
 def native_digest(blob: bytes, sha256: str, commit: str, version: str, build_id: str) -> None:

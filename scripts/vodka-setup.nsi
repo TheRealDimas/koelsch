@@ -1,8 +1,8 @@
-; VODKA per-user Windows installer (NSIS 3.x / MUI2)
+; KOELSCH per-user Windows installer (NSIS 3.x / MUI2)
 ; Built by scripts\build-release.ps1 with:
 ;   /DVERSION=x.y.z /DPAYLOAD=<staged-vodka-win64-dir> /DICON=<icon.ico> /DOUTFILE=<VODKA-Setup.exe>
 ;
-; Installs into %LOCALAPPDATA%\VODKA (no admin / UAC required) so VODKA's
+; Installs into %LOCALAPPDATA%\KOELSCH (no admin / UAC required) so KOELSCH's
 ; built-in self-updater can update vodka-launcher.exe and vodka.exe in place.
 
 Unicode True
@@ -22,8 +22,8 @@ Unicode True
   !error "OUTFILE must be defined (/DOUTFILE=path)"
 !endif
 
-!define APP_NAME "VODKA"
-!define PUBLISHER "skuza-oss"
+!define APP_NAME "KOELSCH"
+!define PUBLISHER "TheRealDimas"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define APP_KEY "Software\${APP_NAME}"
 
@@ -100,7 +100,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
-  ; Remove only files/folders installed by VODKA (preserve user files if any)
+  ; Remove only files/folders installed by KOELSCH (preserve user files if any)
   !include "${UNINSTALL_FILES}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR\shader-replace"

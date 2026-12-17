@@ -1,5 +1,9 @@
 # Changelog
 
+## KOELSCH branding - launcher, installer and icon
+
+**Rebrand from VODKA to KOELSCH.** The launcher, window titles, shortcuts, installer, diagnostics, docs and all 13 launcher locales now show the KOELSCH name with a new ember-orange K icon. The updater, release links and issue reports point to `TheRealDimas/koelsch`; the upstream mirror fallback is removed. Technical file and environment names (`vodka.exe`, `vodka-launcher.exe`, `VODKA-Setup.exe`, `VODKA_*` variables and settings paths) stay the same for compatibility. Upstream VODKA credits and benchmark results remain in the README.
+
 ## 0.7.7 - Shareable profiles, Photo Mode PNGs and GPU-specific shader caching
 
 **Upgrade from v0.7.6.** Keep the cache and allow one shader translation pass, pipeline preparation and a startup manifest refresh. VSH5 translations use new keys. Compatible driver PSO blobs remain reusable. With matching verified GPU profiles, future releases can keep unchanged shader outputs warm. Water replacements, pixel discard cleanup and Radeon translation changes can require new pipelines.
