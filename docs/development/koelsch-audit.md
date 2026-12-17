@@ -1,0 +1,74 @@
+# KOELSCH technical audit
+
+State: local commit `b9ac5aa` (KOELSCH rebranding on top of VODKA). Date: 2026-12-17.
+This audit is based on the source tree, the existing comments, tests and counters. It is not a hardware profile.
+
+## Size and structure
+
+- 1,307 tracked files; 456,006 lines of Rust.
+- `larp-gpu`: 223,316 lines (host submission and ordering in `host.rs`, 21,900 lines; `draw.rs`, `rt.rs`, `shadow.rs`, `texevents.rs`, `descriptor/`, `pipeline/`, `pager.rs`, `cardmem/`).
+- `larp-shader`: 87,166 lines (HLSL translation and DXIL emit/opt).
+- `larp-hle`: 57,749 lines (kernel/user hooks, input in `modules/gameinput/`, audio in `modules/audio.rs`).
+- `apps/larp`: 24,900 lines; `larp-formats`: 11,276; `larp-game`: 9,903; `larp-loader`: 8,270; `launcher/` Tauri app and frontend.
+
+## Baseline before this work
+
+- Build/test: `cargo test --locked -p larp-gpu --lib` -> 1,484 passed, 0 failed, 53 ignored, 2.10 s.
+- Launcher: 220 frontend tests pass. Rust launcher tests: 342 passed, 0 failed, 7 ignored (full run on this tree).
+- Scripts and evals: 52 pass. Release packaging test passes.
+- Hardware baselines (FPS, 1% lows, frame times, VRAM, world-entry time, audio stability) were not captured: this environment has no game files, no controller and no live GPU render run.
+- `docs/development/performance.md` already defines the required run method. The runtime already prints frame-rate lines with counters (`LATE_STATS`, `CARD_CLOCK_US`, submission timers and others in `host.rs`). Use those for A/B runs on real hardware.
+
+### Microbenchmark (isolated, this machine, `rustc -O`)
+
+`join_ranges` (sorted existing list + new ranges), old full sort vs new path:
+
+| Existing ranges | Old | New | Ratio |
+| --- | --- | --- | --- |
+| 8 | 33.2 ns | 31.2 ns | 1.06x |
+| 16 | 53.2 ns | 53.0 ns | 1.00x |
+| 32 | 196.1 ns | 114.7 ns | 1.71x |
+| 64 | 432.2 ns | 172.4 ns | 2.51x |
+| 256 | 1,894.4 ns | 573.5 ns | 3.30x |
+| 512 | 4,091.1 ns | 1,048.4 ns | 3.90x |
+| 128, no new ranges | 125.4 ns | 77.8 ns | 1.61x |
+
+This measures one function only. It does not show a game frame-rate gain. A hardware run is still needed for that claim.
+
+## Top ten improvements (ranked by impact, feasibility and risk)
+
+| # | Improvement | Impact | Feasibility | Risk | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Submission ordering CPU path: skip flight checks when no cross-queue flights exist, skip the `waited` lock on the idle path, and merge ranges in order instead of re-sorting | High | High | Medium | `host.rs` `graphics_send`, `flights`, `join_ranges`, `join_copy_ranges`; 1,739 `Mutex`/`.lock()` sites in `larp-gpu`; work done in this change |
+| 2 | Remove remaining per-submission allocations and lock time in flight tracking: `Host::flights` builds a `Vec` under the `LINE` lock; `execute_late_group` builds a `Vec<&HostList>`; `TouchRanges::join` calls `shrink_to_fit` per flight; `Touch::of` boxes a new `Touch` | High | Medium | Medium | `host.rs` `flights`, `execute_late_group`, `TouchRanges::join`, `submit` |
+| 3 | Pipeline compile stalls and prewarm: measure queue wait, blob hit rate and title-thread blocking | High | Medium | Medium | `pipeline/make.rs` notes 84,000 title pipelines, 1,050 first uses in 19 minutes, 809 made on title threads, and 11.7 GB resident when pipelines stay alive |
+| 4 | 8 GB VRAM stability: add pressure counters and tests for allocation failure, eviction and pager warm-pool bounds | High | Medium | Medium | `pager.rs`, `cardmem/`, `heaps.rs`, `poolheap.rs`; docs require stability on 8 GB cards |
+| 5 | Descriptor heap path: profile and reduce lock contention and view rebuilds in host view/sampler heaps | Medium-High | Medium | Medium | `descriptor/host.rs` (6,206 lines), tests about concurrent writer retries |
+| 6 | Launcher and update reliability: clear message when no release is published, migrate old VODKA shortcuts, harden profile import and path checks | Medium | High | Low-Medium | Fork has no releases and Issues disabled; shortcuts are not migrated; `launcher/src-tauri/src/updater*`, `platform/*/shortcut.rs` |
+| 7 | Audio: add boundary, loop and scheduling tests for XMA and Opus; check crackle causes under load | Medium | Medium | Medium | `larp-formats/src/xma.rs`, `larp-hle/src/modules/audio.rs`, `larp-opus` (Opus 1.5.2 bundled) |
+| 8 | Input: measure and reduce latency in keyboard/mouse mapping and controller polling | Medium | Medium | Low-Medium | `larp-hle/src/modules/gameinput/mnk.rs` (5,294 lines), DualSense and controller modules |
+| 9 | Shader output quality: inspect DXIL optimizer patterns, FP16 and mesh output paths with replay/visual tests | Medium | Low-Medium | High | `larp-shader/src/emit/lower.rs` (20,475 lines), `emit/bitcode/opt.rs` (19,395 lines); visual regression procedure in `docs/` |
+| 10 | Benchmark harness: turn existing frame-rate counters into a repeatable CPU/world-entry/VRAM report; cover the 53 ignored runtime tests as guided hardware checks | Medium (enables the rest) | High | Low | `host.rs` counters, `docs/development/performance.md`, ignored tests |
+
+## Inspection notes for the ranked areas
+
+- Submission path: `Host::flights` collects a `Vec` of live flights while it holds the `LINE` lock; `execute_late_group` collects `Vec<&HostList>` on every late submission; `TouchRanges::join` calls `shrink_to_fit` on each flight's range list. These are the next allocation targets in `host.rs`.
+- Pipelines: `pipeline/make.rs` starts workers for listed and title-created pipelines, keeps a disk blob cache, and releases pre-made graphics pipelines after making them because keeping all of them cost 11.7 GB resident in one run. The file records 84,000 title pipelines and 809 first-use pipelines made on title threads in one 19-minute run. Priority is to measure queue wait and blob hit rate before changing policy.
+- Memory: `pager.rs` replaces the title pager with a buddy allocator over a reserved arena and per-order warm pools; `cardmem/` tracks card copies; `heaps.rs` and `poolheap.rs` manage placed and sparse heaps. Stability work needs pressure counters and forced allocation-failure tests on an 8 GB card.
+- Descriptors: `descriptor/host.rs` builds and maintains host view and sampler heaps behind the title's heaps; view slots are rebuilt from title writes and descriptor copies. Existing tests cover concurrent writer retries. Profile lock hold time and rebuild counts before changing the layout.
+- Launcher: `updater/history.rs` only checks `response.status().is_success()`, so a repository with no releases shows the raw GitHub status error to users. Windows and Linux shortcut code only finds the new KOELSCH names, so old VODKA shortcuts are not migrated or removed.
+- Audio: `larp-hle/src/modules/audio.rs` emulates the audio coprocessor queues and decodes XMA on its own thread; `larp-formats/src/xma.rs` parses XMA2 frames; `larp-opus` binds the bundled Opus 1.5.2 C library. Test gaps are frame boundary, ring wrap and queue underrun behavior.
+- Input: `larp-hle/src/modules/gameinput/mnk.rs` maps keyboard and mouse from `bindings.ini`; mouse motion becomes the right stick with the cursor held at the window centre. Input latency needs instrumentation before tuning.
+- Shaders: the largest modules are `larp-shader/src/emit/lower.rs` and `emit/bitcode/opt.rs`. Any change here needs replay checks (`docs/gpu-replay.md`) and the visual regression procedure before a performance claim.
+- RT and upscaling: `bvh.rs` and `rt.rs` replace the console BVH builder with host ray-tracing structures; `dlss.rs`, `fsr.rs`, `xess.rs`, `xefg.rs`, `fsrfg.rs`, `dlssfg.rs`, `framewarp.rs` and `streamline.rs` own upscaling and frame generation. Keep these optional and keep the existing fallback tests green.
+
+## Implemented in this change
+
+All in `crates/larp-gpu/src/host.rs`:
+
+1. `Host::graphics_send`: return after setting `sends_made` when no compute flight is in the air. Skips the `waited` lock, the `LINE` lock and the flight list allocation in the common case.
+2. `Host::flights`: check the completed fence value before taking the `waited` lock, so idle calls do not lock it.
+3. `join_ranges` and `join_copy_ranges`: keep the fast sort path for lists of 16 entries or fewer; for longer sorted lists insert new ranges in order and join in one pass. No behavior change.
+4. New tests: `join_ranges_matches_sorting_and_keeps_sorted_input` and `join_copy_ranges_matches_sorting` compare the new paths against the old sort-then-join result on many generated cases; `join_ranges_long_sorted_lists_take_the_merge_path` and `join_copy_ranges_long_sorted_lists_take_the_merge_path` cover the sorted insertion path with more than 16 existing ranges.
+
+Checks after the change: `cargo test --locked -p larp-gpu --lib` -> 1,486 passed, 0 failed, 53 ignored.

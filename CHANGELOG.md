@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased - CPU submission path
+
+- Skip cross-queue flight checks in `Host::graphics_send` when no compute flight is in the air, and skip the `waited` lock in `Host::flights` when the fence has already completed.
+- Merge new ranges into longer sorted flight range lists in order instead of sorting the whole list again (`join_ranges`, `join_copy_ranges`). Isolated microbenchmark: 1.7x faster at 32 existing ranges, 2.5x at 64, 3.9x at 512. No game frame-rate claim; hardware A/B runs are still needed.
+- Add generated correctness tests for both range join functions. Full `larp-gpu` lib tests: 1,486 passed, 53 ignored.
+- Add `docs/development/koelsch-audit.md` with the source audit, baseline and top ten improvements.
+
 ## KOELSCH branding - launcher, installer and icon
 
 **Rebrand from VODKA to KOELSCH.** The launcher, window titles, shortcuts, installer, diagnostics, docs and all 13 launcher locales now show the KOELSCH name with a new ember-orange K icon. The updater, release links and issue reports point to `TheRealDimas/koelsch`; the upstream mirror fallback is removed. Technical file and environment names (`vodka.exe`, `vodka-launcher.exe`, `VODKA-Setup.exe`, `VODKA_*` variables and settings paths) stay the same for compatibility. Upstream VODKA credits and benchmark results remain in the README.

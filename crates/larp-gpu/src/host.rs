@@ -8321,25 +8321,82 @@ fn touches_other(
 }
 
 /// `ranges` with `more`, in order, joined where they overlap or touch.
+/// Small lists sort in place (the fastest for a few entries). A longer list
+/// from the line ([`Line::written`]) is already in order, so the new ranges
+/// are inserted in order and the result is joined in one pass.
 fn join_ranges(ranges: &mut Vec<(usize, usize)>, more: impl IntoIterator<Item = (usize, usize)>) {
-    ranges.extend(more.into_iter().filter(|r| r.0 < r.1));
-    ranges.sort_unstable();
-    ranges.dedup_by(|next, prev| {
-        if next.0 > prev.1 {
-            return false;
+    if ranges.len() <= 16 {
+        ranges.extend(more.into_iter().filter(|r| r.0 < r.1));
+        ranges.sort_unstable();
+        ranges.dedup_by(|next, prev| {
+            if next.0 > prev.1 {
+                return false;
+            }
+            prev.1 = prev.1.max(next.1);
+            true
+        });
+        return;
+    }
+    let sorted = ranges.windows(2).all(|w| w[0] <= w[1]);
+    let mut any = false;
+    for r in more {
+        if r.0 >= r.1 {
+            continue;
         }
-        prev.1 = prev.1.max(next.1);
-        true
-    });
+        any = true;
+        if sorted {
+            let at = ranges.partition_point(|x| *x <= r);
+            ranges.insert(at, r);
+        } else {
+            ranges.push(r);
+        }
+    }
+    if sorted && !any && ranges.windows(2).all(|w| w[0].1 < w[1].0) {
+        return;
+    }
+    if !sorted {
+        ranges.sort_unstable();
+    }
+    let mut kept = 0;
+    for i in 0..ranges.len() {
+        let (from, to) = ranges[i];
+        if kept > 0 && from <= ranges[kept - 1].1 {
+            ranges[kept - 1].1 = ranges[kept - 1].1.max(to);
+        } else {
+            ranges[kept] = (from, to);
+            kept += 1;
+        }
+    }
+    ranges.truncate(kept);
 }
 
 /// `(owner, from, to)` ranges joined per `owner` where they overlap or touch.
+/// Like [`join_ranges`], small lists sort in place and a longer list from the
+/// line ([`Line::by_copy`]) takes the new ranges in order, then joins once.
 fn join_copy_ranges(
     ranges: &mut Vec<(usize, usize, usize)>,
     more: impl IntoIterator<Item = (usize, usize, usize)>,
 ) {
-    ranges.extend(more.into_iter().filter(|r| r.1 < r.2));
-    ranges.sort_unstable();
+    if ranges.len() <= 16 {
+        ranges.extend(more.into_iter().filter(|r| r.1 < r.2));
+        ranges.sort_unstable();
+    } else {
+        let sorted = ranges.windows(2).all(|w| w[0] <= w[1]);
+        for r in more {
+            if r.1 >= r.2 {
+                continue;
+            }
+            if sorted {
+                let at = ranges.partition_point(|x| *x <= r);
+                ranges.insert(at, r);
+            } else {
+                ranges.push(r);
+            }
+        }
+        if !sorted {
+            ranges.sort_unstable();
+        }
+    }
     let mut kept = 0;
     for i in 0..ranges.len() {
         let (owner, from, to) = ranges[i];
@@ -12337,13 +12394,13 @@ impl Host {
     /// so far ([`Host::order`]). `None` if there are none.
     fn flights<R>(&self, of: usize, floor: u64, f: impl FnOnce(&[(u64, Option<&Touch>)], u64) -> R) -> Option<R> {
         let latest = self.signalled[of].load(Ordering::Acquire);
-        let waited = self.waited.lock().unwrap_or_else(|e| e.into_inner())[crate::queues::other(of)];
         // SAFETY: a plain query.
         let done = unsafe { self.fences[of].GetCompletedValue() };
         let floor = floor.max(done);
         if latest <= floor {
             return None;
         }
+        let waited = self.waited.lock().unwrap_or_else(|e| e.into_inner())[crate::queues::other(of)];
         let line = line();
         let flights: Vec<(u64, Option<&Touch>)> = line
             .line
@@ -12368,6 +12425,12 @@ impl Host {
     /// marked for the compute queue's lists ([`Host::sends_signal`]).
     fn graphics_send(&self, kind: usize, touches: impl Fn(&Touch) -> bool) {
         self.sends_made.store(true, Ordering::Relaxed);
+        // No compute flight above the card's completed value means no wait,
+        // no line lock and no Touch walk. Avoid the `waited` lock and the
+        // flight list allocation in the common case.
+        if !self.has_flights(crate::queues::COMPUTE, 0) {
+            return;
+        }
         let decided = self.flights(crate::queues::COMPUTE, 0, |flights, waited| {
             let live = |fence| fence > waited;
             let latest = flights.iter().rev().find(|f| live(f.0))?.0;
@@ -21024,6 +21087,140 @@ mod lazy_touch_and_submit_tests {
             let expected = crate::shadow::joined(input.to_vec());
             assert_eq!(&*ranges, expected.as_slice(), "{input:?}");
             assert_eq!(matches!(ranges, TouchRanges::One(_)), expected.len() == 1);
+        }
+    }
+
+    fn copy_ranges_sorted_join(
+        start: &[(usize, usize, usize)],
+        more: &[(usize, usize, usize)],
+    ) -> Vec<(usize, usize, usize)> {
+        let mut all = start.to_vec();
+        all.extend(more.iter().copied().filter(|r| r.1 < r.2));
+        all.sort_unstable();
+        let mut out: Vec<(usize, usize, usize)> = Vec::new();
+        for (owner, from, to) in all {
+            match out.last_mut() {
+                Some(last) if last.0 == owner && from <= last.2 => last.2 = last.2.max(to),
+                _ => out.push((owner, from, to)),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn join_ranges_long_sorted_lists_take_the_merge_path() {
+        let base: Vec<(usize, usize)> = (0..40).map(|i| (i * 0x2000, i * 0x2000 + 0x400)).collect();
+        assert!(base.len() > 16);
+        let cases: [&[(usize, usize)]; 5] = [
+            &[],
+            &[(0x200, 0x600)],
+            &[(0x200, 0x600), (0x200, 0x600), (5 * 0x2000 + 0x100, 7 * 0x2000 + 0x800)],
+            &[(usize::MAX - 1, usize::MAX), (0x200, 0x300), (0x300, 0x300)],
+            &[(0, 0), (10, 20), (20, 30)],
+        ];
+        for more in cases {
+            let mut ranges = base.clone();
+            join_ranges(&mut ranges, more.iter().copied());
+            let mut expected = base.clone();
+            expected.extend(more.iter().copied().filter(|r| r.0 < r.1));
+            assert_eq!(ranges, crate::shadow::joined(expected), "{more:?}");
+            let mut again = ranges.clone();
+            join_ranges(&mut again, []);
+            assert_eq!(again, ranges, "{more:?}");
+        }
+    }
+
+    #[test]
+    fn join_ranges_matches_sorting_and_keeps_sorted_input() {
+        let pool = [
+            (0usize, 0usize), (0, 5), (5, 8), (1, 2), (3, 9), (8, 13), (16, 20), (0, 20),
+            (30, 30), (usize::MAX - 1, usize::MAX),
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize
+        };
+        for _ in 0..2000 {
+            let start: Vec<_> = (0..next() % 40).map(|_| pool[next() % pool.len()]).collect();
+            let more: Vec<_> = (0..next() % 8).map(|_| pool[next() % pool.len()]).collect();
+            let expected = crate::shadow::joined(
+                start
+                    .iter()
+                    .copied()
+                    .chain(more.iter().copied().filter(|r| r.0 < r.1))
+                    .collect(),
+            );
+            // Unsorted existing ranges, as [`TouchRanges::join`] passes them.
+            let mut unsorted = start.clone();
+            join_ranges(&mut unsorted, more.iter().copied());
+            assert_eq!(unsorted, expected, "unsorted {start:?} + {more:?}");
+            // Existing sorted ranges, as the line's `written` passes them.
+            let mut sorted = crate::shadow::joined(start.clone());
+            let before = sorted.clone();
+            join_ranges(&mut sorted, more.iter().copied());
+            assert_eq!(sorted, expected, "sorted {start:?} + {more:?}");
+            // No new ranges leaves a joined list untouched.
+            let mut unchanged = before.clone();
+            join_ranges(&mut unchanged, []);
+            assert_eq!(unchanged, before);
+        }
+    }
+
+    #[test]
+    fn join_copy_ranges_long_sorted_lists_take_the_merge_path() {
+        let mut base: Vec<(usize, usize, usize)> = (0..20).map(|i| (1, i * 0x2000, i * 0x2000 + 0x400)).collect();
+        base.extend((0..4).map(|i| (2, i * 0x2000, i * 0x2000 + 0x800)));
+        base.sort_unstable();
+        assert!(base.len() > 16);
+        let cases: [&[(usize, usize, usize)]; 5] = [
+            &[],
+            &[(1, 0x200, 0x600)],
+            &[(0, 5, 10), (1, 0x200, 0x600), (2, usize::MAX - 1, usize::MAX)],
+            &[(1, 0, 0), (1, 0x400, 0x800)],
+            &[(2, 0x200, 0x900), (2, 0x200, 0x900), (3, 0, 0x10)],
+        ];
+        for more in cases {
+            let mut ranges = base.clone();
+            join_copy_ranges(&mut ranges, more.iter().copied());
+            assert_eq!(ranges, copy_ranges_sorted_join(&base, more), "{more:?}");
+            let mut again = ranges.clone();
+            join_copy_ranges(&mut again, []);
+            assert_eq!(again, ranges, "{more:?}");
+        }
+    }
+
+    #[test]
+    fn join_copy_ranges_matches_sorting() {
+        let owners = [0usize, 1, 7, usize::MAX];
+        let pool = [(0usize, 0usize), (0, 5), (5, 8), (1, 2), (3, 9), (8, 13), (16, 20), (0, 20), (30, 30)];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize
+        };
+        for _ in 0..2000 {
+            let range = |next: &mut dyn FnMut() -> usize| {
+                let (from, to) = pool[next() % pool.len()];
+                (owners[next() % owners.len()], from, to)
+            };
+            let start: Vec<_> = (0..next() % 40).map(|_| range(&mut next)).collect();
+            let more: Vec<_> = (0..next() % 8).map(|_| range(&mut next)).collect();
+            let expected = copy_ranges_sorted_join(&start, &more);
+            let mut unsorted = start.clone();
+            join_copy_ranges(&mut unsorted, more.iter().copied());
+            assert_eq!(unsorted, expected, "unsorted {start:?} + {more:?}");
+            let mut sorted = start.clone();
+            sorted.sort_unstable();
+            join_copy_ranges(&mut sorted, []);
+            let sorted_joined = sorted.clone();
+            let mut again = sorted_joined.clone();
+            join_copy_ranges(&mut again, more.iter().copied());
+            assert_eq!(again, expected, "sorted {sorted_joined:?} + {more:?}");
         }
     }
 
