@@ -356,6 +356,136 @@ impl DropEvidence {
     }
 }
 
+/// An unset queue timestamp. `now_us()` starts at 0, so 0 is a valid time.
+const NOT_STAMPED: u64 = u64::MAX;
+
+/// Samples of a duration in microseconds: count, total and longest.
+struct Measure {
+    count: AtomicU64,
+    total_us: AtomicU64,
+    longest_us: AtomicU64,
+}
+
+impl Measure {
+    const fn new() -> Self {
+        Self {
+            count: AtomicU64::new(0),
+            total_us: AtomicU64::new(0),
+            longest_us: AtomicU64::new(0),
+        }
+    }
+
+    /// Records one sample; a zero-length wait is not a sample.
+    fn add(&self, took: Duration) {
+        if took.is_zero() {
+            return;
+        }
+        let us = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+        self.add_us(us);
+    }
+
+    fn add_us(&self, us: u64) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.total_us.fetch_add(us, Ordering::Relaxed);
+        self.longest_us.fetch_max(us, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> Measured {
+        Measured {
+            count: self.count.load(Ordering::Relaxed),
+            total_us: self.total_us.load(Ordering::Relaxed),
+            longest_us: self.longest_us.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// One measurement's samples: count, total and longest, in microseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Measured {
+    count: u64,
+    total_us: u64,
+    longest_us: u64,
+}
+
+impl Measured {
+    fn mean_us(&self) -> u64 {
+        self.total_us.checked_div(self.count).unwrap_or(0)
+    }
+
+    /// "<count> in <total> ms, longest <longest> ms, mean <mean> ms".
+    fn text(&self) -> String {
+        format!(
+            "{} in {:.1} ms, longest {:.1} ms, mean {:.1} ms",
+            self.count,
+            self.total_us as f64 / 1e3,
+            self.longest_us as f64 / 1e3,
+            self.mean_us() as f64 / 1e3
+        )
+    }
+}
+
+/// Time a pipeline waited on the queue before a worker or title thread took it.
+static QUEUE_WAIT: Measure = Measure::new();
+/// The part of `QUEUE_WAIT` for pipelines a draw or dispatch asked for.
+static REQUESTED_WAIT: Measure = Measure::new();
+/// Time title threads were blocked for a pipeline in `wait_for`, `wait` and
+/// `wait_lasting` (including making it here).
+static TITLE_BLOCKED: Measure = Measure::new();
+/// Time title threads spent making a pipeline themselves (`make_here`).
+static TITLE_MAKING: Measure = Measure::new();
+
+/// Records how long `p` waited on the queue when a worker or title thread
+/// took it for making, from the timestamps `Queue::push` stored.
+fn record_queue_wait(p: &Pending, now_us: u64, queue_wait: &Measure, requested_wait: &Measure) {
+    let queued = p.queued_at.swap(NOT_STAMPED, Ordering::Relaxed);
+    if queued != NOT_STAMPED {
+        queue_wait.add_us(now_us.saturating_sub(queued));
+    }
+    let requested = p.requested_at.swap(NOT_STAMPED, Ordering::Relaxed);
+    if requested != NOT_STAMPED {
+        requested_wait.add_us(now_us.saturating_sub(requested));
+    }
+}
+
+fn note_queue_wait(p: &Pending) {
+    record_queue_wait(p, crate::host::now_us(), &QUEUE_WAIT, &REQUESTED_WAIT);
+}
+
+/// Compile-stall measurements since the start: queue wait (all and asked-for
+/// pipelines) and title-thread blocking (total and making here).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CompileMeasures {
+    queue_wait: Measured,
+    requested_wait: Measured,
+    title_blocked: Measured,
+    title_making: Measured,
+    made_by_title_threads: u64,
+}
+
+fn compile_measures() -> CompileMeasures {
+    CompileMeasures {
+        queue_wait: QUEUE_WAIT.snapshot(),
+        requested_wait: REQUESTED_WAIT.snapshot(),
+        title_blocked: TITLE_BLOCKED.snapshot(),
+        title_making: TITLE_MAKING.snapshot(),
+        made_by_title_threads: MADE_HERE.load(Ordering::Relaxed),
+    }
+}
+
+/// Says the compile-stall measurements at a checkpoint.
+pub(super) fn report_measures(at: &'static str) {
+    let m = compile_measures();
+    tracing::info!(
+        at,
+        queue_wait = %m.queue_wait.text(),
+        requested_wait = %m.requested_wait.text(),
+        title_thread_blocked = %m.title_blocked.text(),
+        title_thread_making = %m.title_making.text(),
+        made_by_title_threads = m.made_by_title_threads,
+        "pipelines: compile stall measurements since the start (queue wait and title-thread blocking)"
+    );
+}
+
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
@@ -369,6 +499,10 @@ pub(crate) struct Pending {
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
     asked: AtomicU64,
+    /// When it entered the queue and when a draw or dispatch first asked for
+    /// it, in `crate::host::now_us` microseconds ([`record_queue_wait`]).
+    queued_at: AtomicU64,
+    requested_at: AtomicU64,
     /// It was made with nothing asking for it and released
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
@@ -426,6 +560,8 @@ impl Pending {
             made: OnceLock::new(),
             key,
             asked: AtomicU64::new(u64::MAX),
+            queued_at: AtomicU64::new(NOT_STAMPED),
+            requested_at: AtomicU64::new(NOT_STAMPED),
             warmed: AtomicBool::new(false),
             slow: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
@@ -449,6 +585,8 @@ impl Pending {
             made: OnceLock::new(),
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
+            queued_at: AtomicU64::new(NOT_STAMPED),
+            requested_at: AtomicU64::new(NOT_STAMPED),
             warmed: AtomicBool::new(false),
             slow: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
@@ -1184,6 +1322,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         wait_for_worker(p, frame, started, worker_wait_limit(p, startup));
     }
     let waited = started.elapsed();
+    TITLE_BLOCKED.add(waited);
     crate::host::note_hitch_us(crate::host::HITCH_PSO_WAIT, waited.as_micros() as u64);
     if waited >= Duration::from_millis(50) {
         let kind = if p.computes() {
@@ -1471,6 +1610,7 @@ fn claim(p: &Pending) -> bool {
     if state != QUEUED && state != REQUESTED {
         return false;
     }
+    note_queue_wait(p);
     p.queue_state.store(MAKING, Ordering::Relaxed);
     true
 }
@@ -1515,7 +1655,9 @@ static HERE_STARTS: CompileStarts = CompileStarts(Mutex::new(Vec::new()));
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
     let active = drivercache::adaptive().then(|| HERE_STARTS.begin(Instant::now()));
+    let started = Instant::now();
     p.make_caught();
+    TITLE_MAKING.add(started.elapsed());
     drop(active);
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
@@ -1586,6 +1728,7 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         until_made(p, left);
     }
     let waited = started.elapsed().min(left);
+    TITLE_BLOCKED.add(waited);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         if spent.frame == frame {
@@ -2483,6 +2626,7 @@ fn progress(baseline: ProgressCounts) {
                         "pipelines: startup queue drained, switching to steady workers"
                     );
                     super::shed_dxil();
+                    report_measures("startup drained");
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
@@ -2605,6 +2749,7 @@ fn wait(p: &Pending, frame: u64) {
         until_made(p, left);
     }
     let waited = started.elapsed().min(left);
+    TITLE_BLOCKED.add(waited);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         // A frame that began meanwhile has its own budget.
@@ -2816,6 +2961,13 @@ impl Queue {
         if prev >= priority || (priority == QUEUED && p.warmed.load(Ordering::Relaxed)) {
             return None;
         }
+        let at = crate::host::now_us();
+        if prev == NOT_QUEUED {
+            p.queued_at.store(at, Ordering::Relaxed);
+        }
+        if priority == REQUESTED {
+            p.requested_at.store(at, Ordering::Relaxed);
+        }
         p.queue_state.store(priority, Ordering::Relaxed);
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
@@ -2833,6 +2985,7 @@ impl Queue {
     }
 
     fn begin(&mut self, worker: usize, p: &Pending) {
+        note_queue_wait(p);
         for (key, started) in p.stage_keys() {
             // The queue lock serializes first use. Only a quad pixel
             // program has the low bit set in its stage key.
@@ -2964,6 +3117,7 @@ fn claim_without_workers(p: &Pending, priority: u8) -> bool {
     {
         return false;
     }
+    note_queue_wait(p);
     p.queue_state.store(MAKING, Ordering::Relaxed);
     true
 }
@@ -3753,6 +3907,7 @@ static PEAK: AtomicU64 = AtomicU64::new(0);
 fn say_drained() {
     use super::blobs::{LOADED, MADE};
     let peak = PEAK.swap(0, Ordering::Relaxed);
+    report_measures("queue drained");
     if peak >= 10 {
         super::shed_dxil();
         tracing::debug!(
@@ -5177,5 +5332,81 @@ mod tests {
         assert!(!headroom_allows_preload(Some((3 * GIB, 8 * GIB)), PRELOAD_UNSEEN_FLOOR_BYTES));
         assert!(!headroom_allows_preload(Some((8 * GIB, 3 * GIB)), PRELOAD_UNSEEN_FLOOR_BYTES));
         assert!(headroom_allows_preload(None, PRELOAD_UNSEEN_FLOOR_BYTES));
+    }
+
+    #[test]
+    fn measured_summary_reports_count_total_longest_and_mean() {
+        let measure = Measure::new();
+        measure.add_us(1_000);
+        measure.add_us(3_000);
+        let m = measure.snapshot();
+        assert_eq!(m, Measured { count: 2, total_us: 4_000, longest_us: 3_000 });
+        assert_eq!(m.mean_us(), 2_000);
+        assert_eq!(m.text(), "2 in 4.0 ms, longest 3.0 ms, mean 2.0 ms");
+        let empty = Measured::default();
+        assert_eq!(empty.mean_us(), 0);
+        assert_eq!(empty.text(), "0 in 0.0 ms, longest 0.0 ms, mean 0.0 ms");
+    }
+
+    #[test]
+    fn zero_length_samples_are_not_recorded() {
+        let measure = Measure::new();
+        measure.add(Duration::ZERO);
+        assert_eq!(measure.snapshot(), Measured::default());
+        measure.add(Duration::from_millis(2));
+        assert_eq!(measure.snapshot().count, 1);
+        assert!(measure.snapshot().total_us >= 2_000);
+    }
+
+    #[test]
+    fn queue_wait_records_queued_and_requested_time_once() {
+        let p = Pending::new(vec![test_shader("pixel", "0123456789abcdef")], None);
+        let (queue, requested) = (Measure::new(), Measure::new());
+        p.queued_at.store(1_000, Ordering::Relaxed);
+        record_queue_wait(&p, 6_000, &queue, &requested);
+        assert_eq!(queue.snapshot(), Measured { count: 1, total_us: 5_000, longest_us: 5_000 });
+        assert_eq!(requested.snapshot(), Measured::default());
+        assert_eq!(p.queued_at.load(Ordering::Relaxed), NOT_STAMPED);
+        // Taking it again adds nothing: the timestamps were cleared.
+        record_queue_wait(&p, 9_000, &queue, &requested);
+        assert_eq!(queue.snapshot(), Measured { count: 1, total_us: 5_000, longest_us: 5_000 });
+
+        // 0 is a valid timestamp: `now_us()` starts there.
+        p.queued_at.store(0, Ordering::Relaxed);
+        p.requested_at.store(4_000, Ordering::Relaxed);
+        record_queue_wait(&p, 5_000, &queue, &requested);
+        assert_eq!(queue.snapshot(), Measured { count: 2, total_us: 10_000, longest_us: 5_000 });
+        assert_eq!(requested.snapshot(), Measured { count: 1, total_us: 1_000, longest_us: 1_000 });
+    }
+
+    #[test]
+    fn queue_push_stamps_new_jobs_and_request_promotion() {
+        let mut queue = Queue::new();
+        let p = Arc::new(Pending::new(vec![test_shader("pixel", "0123456789abcdef")], None));
+        assert_eq!(p.queued_at.load(Ordering::Relaxed), NOT_STAMPED);
+        assert_eq!(queue.push(&p, QUEUED), Some(true));
+        let queued_at = p.queued_at.load(Ordering::Relaxed);
+        assert_ne!(queued_at, NOT_STAMPED);
+        assert_eq!(p.requested_at.load(Ordering::Relaxed), NOT_STAMPED);
+        assert_eq!(queue.push(&p, REQUESTED), Some(false));
+        assert_eq!(p.queued_at.load(Ordering::Relaxed), queued_at);
+        assert_ne!(p.requested_at.load(Ordering::Relaxed), NOT_STAMPED);
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), REQUESTED);
+    }
+
+    #[test]
+    fn worker_pop_records_the_queue_wait() {
+        let mut queue = Queue::new();
+        let p = Arc::new(Pending::new(vec![test_shader("pixel", "0123456789abcdef")], None));
+        assert_eq!(queue.push(&p, QUEUED), Some(true));
+        let before = QUEUE_WAIT.snapshot();
+        std::thread::sleep(Duration::from_millis(2));
+        let (popped, _) = queue.pop_any(0).expect("the queued job is popped");
+        assert!(Arc::ptr_eq(&popped, &p));
+        assert_eq!(p.queued_at.load(Ordering::Relaxed), NOT_STAMPED);
+        let after = QUEUE_WAIT.snapshot();
+        assert!(after.count > before.count);
+        assert!(after.total_us >= before.total_us + 2_000);
+        assert!(after.longest_us >= 2_000);
     }
 }

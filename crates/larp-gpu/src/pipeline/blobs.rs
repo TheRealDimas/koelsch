@@ -1205,6 +1205,18 @@ fn metadata_pending() -> bool {
     super::created::waiting() || super::manifest::waiting()
 }
 
+/// Share of pipeline creations that used a cached blob (loaded with a blob
+/// out of all creations), in percent. `None` before any creation.
+fn blob_hit_rate(loaded_with_blob: u64, made_without: u64) -> Option<f64> {
+    let total = loaded_with_blob.checked_add(made_without)?;
+    (total != 0).then(|| loaded_with_blob as f64 * 100.0 / total as f64)
+}
+
+/// The hit rate as one decimal and a percent sign, or "n/a" before any creation.
+fn blob_hit_rate_text(rate: Option<f64>) -> String {
+    rate.map(|rate| format!("{rate:.1}")).unwrap_or_else(|| "n/a".to_owned())
+}
+
 /// Cumulative shader-translation and pipeline-blob cache counts since start
 /// (`pending_writes` is the live writer queue depth). Non-destructive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1224,6 +1236,12 @@ struct CacheSummary {
     not_kept_no_room: u64,
 }
 
+impl CacheSummary {
+    fn blob_hit_rate_percent(&self) -> Option<f64> {
+        blob_hit_rate(self.loaded_with_blob, self.made_without)
+    }
+}
+
 /// The first drain may occur either before or after the render-phase fence.
 /// Report cumulative totals at both, without draining counters or flushing the writer.
 pub(super) fn report_cache_reuse(checkpoint: &'static str) {
@@ -1234,6 +1252,7 @@ pub(super) fn report_cache_reuse(checkpoint: &'static str) {
         MADE.load(Relaxed),
         &REFUSED,
     );
+    let blob_hit_rate_percent = blob_hit_rate_text(summary.blob_hit_rate_percent());
     // Normal launcher logs use info. Distinguish a manifest refresh
     // from driver refusals or a cache that cannot be persisted.
     tracing::info!(
@@ -1251,6 +1270,7 @@ pub(super) fn report_cache_reuse(checkpoint: &'static str) {
         write_failed = summary.write_failed,
         no_blob_from_host = summary.no_blob_from_host,
         not_kept_no_room = summary.not_kept_no_room,
+        blob_hit_rate_percent = %blob_hit_rate_percent,
         "pipelines: {checkpoint} cache reuse"
     );
 }
@@ -1283,6 +1303,7 @@ pub(crate) fn end() {
         .unwrap_or_else(|e| e.into_inner()),
     );
     say("the end");
+    super::make::report_measures("end");
 }
 
 /// The counts' line, said `at` a save of the list, the end, or the
@@ -1305,6 +1326,7 @@ fn say(at: &str) {
         .join("; ");
     let loaded: u64 = COUNTS.with_blob.iter().map(Timed::n).sum();
     let made: u64 = COUNTS.without.iter().map(Timed::n).sum();
+    let blob_hit_rate_percent = blob_hit_rate_text(blob_hit_rate(loaded, made));
     tracing::debug!(
         at,
         loaded_with_blob = loaded,
@@ -1320,6 +1342,7 @@ fn say(at: &str) {
         queue_peak = COUNTS.queue_peak.load(Relaxed),
         queue_peak_mb = format_args!("{:.1}", COUNTS.queue_bytes_peak.load(Relaxed) as f64 / 1e6),
         not_kept_no_room = COUNTS.no_room.load(Relaxed),
+        blob_hit_rate_percent = %blob_hit_rate_percent,
         waits_for_room = %COUNTS.room_wait.text(),
         writes = %COUNTS.write.text(),
         get_cached_blob = %COUNTS.get_blob.text(),
@@ -1339,6 +1362,7 @@ fn say(at: &str) {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report() {
     say("the diagnostics report");
+    super::make::report_measures("diagnostics report");
 }
 
 #[cfg(test)]
@@ -1374,6 +1398,23 @@ mod tests {
         assert_eq!(refused, Some(1));
         assert_eq!(attempts.into_inner(), [Some(vec![7]), None]);
         assert_eq!((LOADED.load(Relaxed), DISK_LOADED.load(Relaxed)), before);
+    }
+
+    #[test]
+    fn blob_hit_rate_reports_the_share_created_from_a_cached_blob() {
+        assert_eq!(blob_hit_rate(0, 0), None);
+        assert_eq!(blob_hit_rate(10, 0), Some(100.0));
+        assert_eq!(blob_hit_rate(0, 10), Some(0.0));
+        assert_eq!(blob_hit_rate(3, 1), Some(75.0));
+        assert_eq!(blob_hit_rate_text(None), "n/a");
+        assert_eq!(blob_hit_rate_text(Some(75.0)), "75.0");
+        let counts = Counts::new();
+        let refused = Mutex::new(BTreeMap::new());
+        assert_eq!(counts.cache_summary((0, 0, 0), 0, 0, &refused).blob_hit_rate_percent(), None);
+        assert_eq!(
+            counts.cache_summary((0, 0, 0), 9, 3, &refused).blob_hit_rate_percent(),
+            Some(75.0)
+        );
     }
 
     #[test]
