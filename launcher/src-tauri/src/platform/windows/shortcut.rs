@@ -33,7 +33,11 @@ use anyhow::{Context, Result, ensure};
 
 pub(crate) const NAME: &str = "KOELSCH.lnk";
 pub(crate) const ALTERNATE: Option<&str> = Some("KOELSCH (quick play).lnk");
+/// Desktop files written by VODKA releases before the rename.
+pub(crate) const LEGACY: &[&str] = &["VODKA.lnk", "VODKA (quick play).lnk"];
+const LEGACY_LAUNCHER: &str = "VODKA.lnk";
 const PLAY: &str = "Play KOELSCH";
+const LEGACY_PLAY: &str = "Play VODKA";
 
 fn with_link<T>(action: impl FnOnce(&IShellLinkW, &IPersistFile) -> Result<T>) -> Result<T> {
     struct Apartment;
@@ -61,6 +65,20 @@ pub(crate) fn inspect(path: &Path, exe: &Path) -> Result<Option<Entry>> {
 }
 
 fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
+    inspect_link(file, exe, PLAY, false)
+}
+
+/// Inspects a shortcut written by a VODKA release (old names, old
+/// description). Only standard links made by the launcher qualify.
+pub(crate) fn inspect_legacy(path: &Path, exe: &Path) -> Result<Option<Entry>> {
+    inspect_legacy_file(&File::open(path)?, exe)
+}
+
+fn inspect_legacy_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
+    inspect_link(file, exe, LEGACY_PLAY, true)
+}
+
+fn inspect_link(file: &File, exe: &Path, play: &str, legacy: bool) -> Result<Option<Entry>> {
     // Parse the exact handle we will mark for deletion. Never reopen the
     // desktop name through COM, and bound reads of unrelated desktop files.
     const LIMIT: u64 = 1024 * 1024;
@@ -88,29 +106,57 @@ fn inspect_file(file: &File, exe: &Path) -> Result<Option<Entry>> {
         }
         let args = string(&args);
         let description = string(&description);
-        if args.is_empty() {
-            return Ok(Some(Entry::Launcher));
-        }
-        if args != ARG || description != PLAY {
-            return Ok(None);
-        }
         let mut folder = [0; 32768];
         let mut icon = [0; 32768];
         let mut index = -1;
         // SAFETY: read only the loaded link, with live output buffers.
-        unsafe {
+        let standard = unsafe {
             link.GetWorkingDirectory(&mut folder)?;
             link.GetIconLocation(&mut icon, &mut index)?;
             let flags = link.cast::<IShellLinkDataList>()?.GetFlags()?;
-            Ok((Path::new(&string(&icon)) == exe
+            Path::new(&string(&icon)) == exe
                 && index == 0
                 && Some(Path::new(&string(&folder))) == exe.parent()
                 && link.GetHotkey()? == 0
                 && link.GetShowCmd()? == SW_SHOWNORMAL
-                && flags & SLDF_RUNAS_USER.0 as u32 == 0)
-                .then_some(Entry::QuickPlay))
+                && flags & SLDF_RUNAS_USER.0 as u32 == 0
+        };
+        if args.is_empty() {
+            // Keep the installer's launcher link untouched; a legacy launcher
+            // is adopted only when every property is the standard one.
+            return Ok((!legacy || standard).then_some(Entry::Launcher));
+        }
+        if args == ARG && description == play && standard {
+            Ok(Some(Entry::QuickPlay))
+        } else {
+            Ok(None)
         }
     })
+}
+
+/// Moves a standard legacy launcher link to the KOELSCH name, keeping its
+/// bytes and shell metadata. Leaves any customized or unrelated link alone.
+pub(crate) fn adopt_legacy_launcher(desktop: &Path, exe: &Path) -> Result<bool> {
+    let old = desktop.join(LEGACY_LAUNCHER);
+    let new = desktop.join(NAME);
+    let metadata = match std::fs::symlink_metadata(&old) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("Checking the old desktop shortcut"),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Ok(false);
+    }
+    match std::fs::symlink_metadata(&new) {
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("Checking the desktop shortcut"),
+    }
+    if inspect_legacy(&old, exe)? != Some(Entry::Launcher) {
+        return Ok(false);
+    }
+    std::fs::rename(&old, &new).context("Migrating the desktop shortcut")?;
+    Ok(true)
 }
 
 pub(crate) fn remove(
@@ -118,6 +164,25 @@ pub(crate) fn remove(
     exe: &Path,
     original: &same_file::Handle,
     before_delete: impl FnOnce(),
+) -> Result<()> {
+    remove_link(path, exe, original, before_delete, false)
+}
+
+pub(crate) fn remove_legacy(
+    path: &Path,
+    exe: &Path,
+    original: &same_file::Handle,
+    before_delete: impl FnOnce(),
+) -> Result<()> {
+    remove_link(path, exe, original, before_delete, true)
+}
+
+fn remove_link(
+    path: &Path,
+    exe: &Path,
+    original: &same_file::Handle,
+    before_delete: impl FnOnce(),
+    legacy: bool,
 ) -> Result<()> {
     // Pin the actual entry against writes and renames. A replacement never
     // needs moving back, even when it has read-only attributes or hard links.
@@ -128,10 +193,13 @@ pub(crate) fn remove(
         .open(path)
         .context("Opening the desktop shortcut for removal")?;
     let pinned = same_file::Handle::from_file(file)?;
+    let entry = if legacy {
+        inspect_legacy_file(pinned.as_file(), exe)?
+    } else {
+        inspect_file(pinned.as_file(), exe)?
+    };
     ensure!(
-        &pinned == original
-            && pinned.as_file().metadata()?.is_file()
-            && inspect_file(pinned.as_file(), exe)? == Some(Entry::QuickPlay),
+        &pinned == original && pinned.as_file().metadata()?.is_file() && entry == Some(Entry::QuickPlay),
         "The desktop shortcut changed. The file was kept."
     );
     before_delete();
@@ -149,6 +217,15 @@ pub(crate) fn remove(
 }
 
 pub(crate) fn write(path: &Path, exe: &Path, entry: Entry) -> Result<()> {
+    write_with(path, exe, entry, PLAY)
+}
+
+#[cfg(test)]
+pub(crate) fn write_legacy(path: &Path, exe: &Path, entry: Entry) -> Result<()> {
+    write_with(path, exe, entry, LEGACY_PLAY)
+}
+
+fn write_with(path: &Path, exe: &Path, entry: Entry, play: &str) -> Result<()> {
     let dir = HSTRING::from(exe.parent().unwrap());
     let target = HSTRING::from(exe);
     with_link(|link, file| {
@@ -159,7 +236,7 @@ pub(crate) fn write(path: &Path, exe: &Path, entry: Entry) -> Result<()> {
             link.SetIconLocation(&target, 0)?;
             if entry != Entry::Launcher {
                 link.SetArguments(&HSTRING::from(ARG))?;
-                link.SetDescription(&HSTRING::from(PLAY))?;
+                link.SetDescription(&HSTRING::from(play.to_owned()))?;
             }
             file.Save(&HSTRING::from(path), true)?;
         }

@@ -34,6 +34,26 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
     Ok(text)
 }
 
+/// User-facing text for a release host status that is not a success. A
+/// repository with no published release answers `/latest` with 404, which
+/// must read as an empty publication state rather than a raw HTTP error.
+fn status_message(name: &str, status: reqwest::StatusCode, suffix: &str) -> String {
+    let code = status.as_u16();
+    if matches!(code, 404 | 410) {
+        if suffix == "/latest" {
+            return format!("No KOELSCH release has been published on {name} yet.");
+        }
+        if let Some(tag) = suffix.strip_prefix("/tags/") {
+            return format!("Release {tag} is not available on {name}.");
+        }
+        return format!("The KOELSCH release list is not available on {name}.");
+    }
+    if matches!(code, 403 | 429) {
+        return format!("{name} refused the release check (HTTP {code}). Try again later.");
+    }
+    format!("{name} returned HTTP {status}")
+}
+
 fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
     let client = http_client(Duration::from_secs(20))?;
     let request = client
@@ -44,11 +64,10 @@ fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
     let response = request
         .send()
         .with_context(|| format!("Checking {name} for releases"))?;
-    ensure!(
-        response.status().is_success(),
-        "{name} returned HTTP {}",
-        response.status()
-    );
+    let status = response.status();
+    if !status.is_success() {
+        bail!("{}", status_message(name, status, suffix));
+    }
     serde_json::from_str(&response_text(response, 8 * 1024 * 1024)?)
         .with_context(|| format!("Parsing {name} release metadata"))
 }
@@ -226,6 +245,22 @@ mod tests {
                 })
                 .into(),
         }
+    }
+
+    #[test]
+    fn release_status_errors_name_the_missing_release_clearly() {
+        use reqwest::StatusCode;
+        let none = status_message("GitHub", StatusCode::NOT_FOUND, "/latest");
+        assert_eq!(none, "No KOELSCH release has been published on GitHub yet.");
+        assert!(!none.contains("HTTP"));
+        let tag = status_message("GitHub", StatusCode::NOT_FOUND, "/tags/v0.5.0");
+        assert_eq!(tag, "Release v0.5.0 is not available on GitHub.");
+        let list = status_message("GitHub", StatusCode::GONE, "?per_page=100");
+        assert_eq!(list, "The KOELSCH release list is not available on GitHub.");
+        let limited = status_message("GitHub", StatusCode::FORBIDDEN, "/latest");
+        assert!(limited.contains("Try again later"));
+        let other = status_message("GitHub", StatusCode::INTERNAL_SERVER_ERROR, "/latest");
+        assert_eq!(other, "GitHub returned HTTP 500 Internal Server Error");
     }
 
     #[test]

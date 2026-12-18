@@ -95,6 +95,29 @@ fn portable_launch<'de, D: serde::Deserializer<'de>>(input: D) -> Result<LaunchO
 }
 
 fn read_profile(path: &Path) -> Result<ProfileFile> {
+    // Import accepts only a user-selected JSON file, never a directory, a
+    // link, a relative path or one of the launcher's own configuration files.
+    ensure!(
+        path.is_absolute(),
+        "Choose an absolute path to a profile JSON file."
+    );
+    ensure!(
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json")),
+        "Choose a JSON file for the profile."
+    );
+    ensure!(
+        !path.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("launcher-config.json")
+                || name.eq_ignore_ascii_case("launcher-window.json")
+        }),
+        "Choose a settings profile file, not launcher-config.json."
+    );
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        metadata.is_file() && !metadata.file_type().is_symlink(),
+        "invalid-profile"
+    );
     let file = fs::File::open(path)?;
     ensure!(file.metadata()?.is_file(), "invalid-profile");
     let mut bytes = Vec::new();
@@ -290,11 +313,20 @@ pub(crate) fn export(config: Config, path: &Path) -> Result<()> {
         "Choose a JSON file for the profile."
     );
     ensure!(
-        !path
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("launcher-config.json")),
+        !path.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case("launcher-config.json")
+                || name.eq_ignore_ascii_case("launcher-window.json")
+        }),
         "Choose a different name from launcher-config.json."
     );
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => ensure!(
+            metadata.is_file() && !metadata.file_type().is_symlink(),
+            "Choose a new JSON file, not a folder or link."
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("Checking the profile file"),
+    }
     let profile = if config.active_profile == "Default" {
         SettingsProfile::default()
     } else {
@@ -574,6 +606,54 @@ mod tests {
             assert!(edit(base, Config::default(), Action::Import(path.clone())).is_err());
             assert!(!base.join("launcher-config.json").exists());
         }
+    }
+
+    #[test]
+    fn import_rejects_relative_wrong_suffix_config_names_and_links() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let valid = base.join("Good.json");
+        fs::write(
+            &valid,
+            r#"{"name":"Good","launch":{},"settings":{}}"#,
+        )
+        .unwrap();
+        let mut config = Config::default();
+        config.paths.data_dir = base.join("data");
+        assert!(edit(base, config.clone(), Action::Import("Good.json".into())).is_err());
+        let wrong = base.join("Good.txt");
+        fs::rename(&valid, &wrong).unwrap();
+        let error = edit(base, config.clone(), Action::Import(wrong)).unwrap_err();
+        assert_eq!(error.to_string(), "invalid-profile");
+        let config_name = base.join("launcher-config.json");
+        fs::write(
+            &config_name,
+            r#"{"name":"Good","launch":{},"settings":{}}"#,
+        )
+        .unwrap();
+        let error = edit(base, config.clone(), Action::Import(config_name.clone())).unwrap_err();
+        assert_eq!(error.to_string(), "invalid-profile");
+        assert_eq!(
+            fs::read_to_string(&config_name).unwrap(),
+            r#"{"name":"Good","launch":{},"settings":{}}"#
+        );
+        #[cfg(unix)]
+        {
+            let target = base.join("Target.json");
+            fs::write(
+                &target,
+                r#"{"name":"Target","launch":{},"settings":{}}"#,
+            )
+            .unwrap();
+            let link = base.join("Link.json");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(edit(base, config.clone(), Action::Import(link)).is_err());
+        }
+        let mut config = config;
+        config.paths.data_dir = base.join("data");
+        config.save(base).unwrap();
+        let error = edit(base, config, Action::Import(base.join("Good.json"))).unwrap_err();
+        assert_eq!(error.to_string(), "invalid-profile");
     }
 
     #[test]

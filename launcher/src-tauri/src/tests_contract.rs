@@ -371,6 +371,32 @@ fn path_picker_contract_validates_type_extension_and_writable_ancestors() {
 }
 
 #[test]
+fn saved_config_paths_are_validated() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let mut config = Config::default();
+    assert!(config.validate_paths().is_ok());
+    config.paths.cache_dir = dir.join("cache");
+    config.paths.data_dir = dir.join("data");
+    assert!(config.validate_paths().is_ok());
+    config.paths.game_dir = dir.join("missing");
+    assert!(config.validate_paths().is_err());
+    config.paths.game_dir = PathBuf::new();
+    config.paths.bindings = dir.join("bindings.ini");
+    assert!(config.validate_paths().is_err());
+    fs::write(dir.join("bindings.ini"), "").unwrap();
+    assert!(config.validate_paths().is_ok());
+    config.paths.bindings = PathBuf::new();
+    config.launch.mfg_unlocker = dir.join("missing.dll");
+    config.launch.use_mfg_unlocker = false;
+    assert!(config.validate_paths().is_ok());
+    config.launch.use_mfg_unlocker = true;
+    assert!(config.validate_paths().is_err());
+    fs::write(dir.join("missing.dll"), "").unwrap();
+    assert!(config.validate_paths().is_ok());
+}
+
+#[test]
 fn update_progress_payload() {
     for total in [None, Some(8_000_000_000_u64)] {
         let progress = updater::UpdateProgress {

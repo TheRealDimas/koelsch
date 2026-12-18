@@ -62,6 +62,9 @@ fn edit(desktop: &Path, exe: &Path, remove: bool) -> Result<Outcome> {
         exe.is_absolute() && exe.is_file(),
         "Could not locate the launcher."
     );
+    if !remove {
+        platform::adopt_legacy_launcher(desktop, exe)?;
+    }
     let primary = desktop.join(platform::NAME);
     // Never rebuild an existing launcher link. Even a stock looking .lnk can
     // contain user metadata that IShellLink cannot reproduce.
@@ -74,7 +77,7 @@ fn edit(desktop: &Path, exe: &Path, remove: bool) -> Result<Outcome> {
         path = desktop.join(second);
         existing = inspect(&path, exe)?;
     }
-    match existing {
+    let outcome = match existing {
         Some((Entry::Launcher, _)) => {
             anyhow::bail!("The desktop shortcut is customized. Rename it first.")
         }
@@ -95,7 +98,45 @@ fn edit(desktop: &Path, exe: &Path, remove: bool) -> Result<Outcome> {
                 .context("Saving the desktop shortcut")?;
             Ok(Outcome::Created)
         }
+    }?;
+    if remove || outcome != Outcome::Absent {
+        let removed_legacy = remove_legacy_shortcuts(desktop, exe)?;
+        if remove && outcome == Outcome::Absent && removed_legacy {
+            return Ok(Outcome::Removed);
+        }
     }
+    Ok(outcome)
+}
+
+/// Removes old quick-play links only when they still describe this launcher
+/// with the exact old standard content. Customized or unrelated files stay.
+fn remove_legacy_shortcuts(desktop: &Path, exe: &Path) -> Result<bool> {
+    let mut removed = false;
+    for name in platform::LEGACY {
+        if *name == platform::NAME || platform::ALTERNATE == Some(*name) {
+            continue;
+        }
+        let path = desktop.join(name);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).context("Checking the old desktop shortcut"),
+        };
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            continue;
+        }
+        let original = match same_file::Handle::from_path(&path) {
+            Ok(original) => original,
+            Err(_) => continue,
+        };
+        match platform::inspect_legacy(&path, exe) {
+            Ok(Some(Entry::QuickPlay)) => {}
+            _ => continue,
+        }
+        platform::remove_legacy(&path, exe, &original, || {})?;
+        removed = true;
+    }
+    Ok(removed)
 }
 
 fn inspect(path: &Path, exe: &Path) -> Result<Option<(Entry, same_file::Handle)>> {
@@ -180,6 +221,70 @@ mod tests {
             assert_eq!(edit(dir, &exe, true).unwrap(), Outcome::Removed);
             assert_eq!(fs::read(&path).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn legacy_shortcuts_are_removed_only_when_they_match() {
+        let (desktop, exe) = fixture();
+        let dir = desktop.path();
+        for name in platform::LEGACY {
+            platform::write_legacy(&dir.join(name), &exe, Entry::QuickPlay).unwrap();
+        }
+        assert_eq!(edit(dir, &exe, false).unwrap(), Outcome::Created);
+        assert!(dir.join(platform::NAME).is_file());
+        for name in platform::LEGACY {
+            assert!(!dir.join(name).exists(), "{name}");
+        }
+        assert_eq!(edit(dir, &exe, true).unwrap(), Outcome::Removed);
+        assert!(!dir.join(platform::NAME).exists());
+        for name in platform::LEGACY {
+            platform::write_legacy(&dir.join(name), &exe, Entry::QuickPlay).unwrap();
+        }
+        assert_eq!(edit(dir, &exe, true).unwrap(), Outcome::Removed);
+        for name in platform::LEGACY {
+            assert!(!dir.join(name).exists(), "{name}");
+        }
+        assert_eq!(edit(dir, &exe, true).unwrap(), Outcome::Absent);
+
+        let other = dir.join("other.exe");
+        fs::write(&other, b"other").unwrap();
+        let first = dir.join(platform::LEGACY[0]);
+        platform::write_legacy(&first, &exe, Entry::QuickPlay).unwrap();
+        #[cfg(windows)]
+        platform::customize(&first).unwrap();
+        #[cfg(target_os = "linux")]
+        fs::write(&first, b"[Desktop Entry]\nName=Custom\n").unwrap();
+        let second = dir.join(platform::LEGACY[platform::LEGACY.len() - 1]);
+        if second != first {
+            platform::write_legacy(&second, &other, Entry::QuickPlay).unwrap();
+        }
+        let first_bytes = fs::read(&first).unwrap();
+        let second_bytes = fs::read(&second).unwrap();
+        assert_eq!(edit(dir, &exe, false).unwrap(), Outcome::Created);
+        assert_eq!(fs::read(&first).unwrap(), first_bytes);
+        assert_eq!(fs::read(&second).unwrap(), second_bytes);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn standard_legacy_launcher_is_adopted_under_the_new_name() {
+        let (desktop, exe) = fixture();
+        let dir = desktop.path();
+        let old = dir.join("VODKA.lnk");
+        platform::write_legacy(&old, &exe, Entry::Launcher).unwrap();
+        let original = fs::read(&old).unwrap();
+        assert_eq!(edit(dir, &exe, false).unwrap(), Outcome::Created);
+        assert!(!old.exists());
+        assert_eq!(fs::read(dir.join(platform::NAME)).unwrap(), original);
+        assert_eq!(edit(dir, &exe, true).unwrap(), Outcome::Removed);
+        assert_eq!(fs::read(dir.join(platform::NAME)).unwrap(), original);
+        fs::remove_file(dir.join(platform::NAME)).unwrap();
+        platform::write_legacy(&old, &exe, Entry::Launcher).unwrap();
+        platform::customize(&old).unwrap();
+        let custom = fs::read(&old).unwrap();
+        assert_eq!(edit(dir, &exe, false).unwrap(), Outcome::Created);
+        assert_eq!(fs::read(&old).unwrap(), custom);
+        assert!(dir.join(platform::NAME).is_file());
     }
 
     #[test]

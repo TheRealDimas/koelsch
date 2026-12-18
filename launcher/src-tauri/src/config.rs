@@ -346,6 +346,28 @@ impl Config {
         }
     }
 
+    /// Checks every stored non-empty path before the frontend can save it.
+    pub fn validate_paths(&self) -> Result<()> {
+        let paths = &self.paths;
+        for (key, path) in [
+            ("gameDir", &paths.game_dir),
+            ("larpExe", &paths.larp_exe),
+            ("dataDir", &paths.data_dir),
+            ("cacheDir", &paths.cache_dir),
+            ("bindings", &paths.bindings),
+            ("modsDir", &paths.mods_dir),
+            ("shaderReplace", &paths.shader_replace),
+        ] {
+            if !path.as_os_str().is_empty() {
+                validate_path(key, path)?;
+            }
+        }
+        if self.launch.use_mfg_unlocker && !self.launch.mfg_unlocker.as_os_str().is_empty() {
+            validate_path("mfgUnlocker", &self.launch.mfg_unlocker)?;
+        }
+        Ok(())
+    }
+
     pub fn save(&self, base: &Path) -> Result<()> {
         self.validate()?;
         #[cfg(target_os = "linux")]

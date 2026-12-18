@@ -289,7 +289,11 @@ fn save_config(
     config: Config,
 ) -> Reply<()> {
     let _lock = settings_write(&state.settings_io)?;
-    reply(platform::ready(&state.base).and_then(|_| config.save(&state.base)))?;
+    reply(
+        platform::ready(&state.base)
+            .and_then(|_| config.validate_paths())
+            .and_then(|_| config.save(&state.base)),
+    )?;
     memory.set_enabled(config.remember_window_state);
     Ok(())
 }
