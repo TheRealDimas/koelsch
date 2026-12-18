@@ -251,6 +251,35 @@ mod tests {
     }
 
     #[test]
+    fn reset_state_restores_exact_stream_and_buffers_stay_in_bounds() {
+        for channels in [1, 2] {
+            let corpus = packets(channels);
+            let frames = 960;
+            let len = channels * frames;
+            let mut decoder = Decoder::new(48000, channels).unwrap();
+            let mut pcm = vec![0.0; len];
+            let mut reference = Vec::new();
+            for packet in &corpus {
+                assert_eq!(decoder.decode(packet, frames, &mut pcm), Ok(frames));
+                reference.extend_from_slice(&pcm);
+            }
+            decoder.reset_state().unwrap();
+            let sentinel = f32::from_bits(0x7fc0_1234);
+            let mut out = vec![sentinel; len + channels];
+            for (index, packet) in corpus.iter().enumerate() {
+                assert_eq!(decoder.decode(packet, frames, &mut out), Ok(frames));
+                assert_eq!(out[..len], reference[index * len..(index + 1) * len]);
+                assert!(out[len..].iter().all(|value| value.to_bits() == sentinel.to_bits()));
+            }
+            // A buffer shorter than the packet leaves every output sample unchanged.
+            decoder.reset_state().unwrap();
+            let mut short = vec![sentinel; len];
+            assert_eq!(decoder.decode(&corpus[0], frames, &mut short[..len - 1]), Err(BUFFER_TOO_SMALL));
+            assert!(short.iter().all(|value| value.to_bits() == sentinel.to_bits()));
+        }
+    }
+
+    #[test]
     #[ignore = "offline release benchmark, run with --ignored --nocapture"]
     fn decode_benchmark() {
         for channels in [1, 2] {

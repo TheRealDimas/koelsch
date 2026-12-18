@@ -352,4 +352,18 @@ mod tests {
         assert_eq!(mode, MeshExact::Off);
         assert_eq!(unknown.as_deref(), Some("yes"));
     }
+
+    #[test]
+    fn dominates_all_checks_every_block_and_ignores_paths_through_it() {
+        // 0 branches to 1 and 2; 1 reaches 3; 2 reaches 4; 3 loops to 1.
+        let succ = vec![vec![1, 2], vec![3], vec![4], vec![1], vec![]];
+        assert!(super::dominates_all(&succ, 0, 0, &[1, 2, 3, 4]));
+        assert!(super::dominates_all(&succ, 0, 1, &[3]));
+        assert!(super::dominates_all(&succ, 0, 1, &[]));
+        assert!(!super::dominates_all(&succ, 0, 1, &[3, 4]));
+        assert!(!super::dominates_all(&succ, 0, 1, &[2]));
+        assert!(!super::dominates_all(&succ, 0, 3, &[1]));
+        // The dominating block itself counts as dominated.
+        assert!(super::dominates_all(&succ, 0, 4, &[4]));
+    }
 }

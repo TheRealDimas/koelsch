@@ -10,6 +10,19 @@ Start with the actual regression and a decision criterion. Examples include a fr
 4. Report individual runs and medians with spread. Record the sample count and frame-time p50, p95, p99, maximum and gaps over the chosen thresholds per minute. If reporting 1% low FPS, state the formula. One convention is 1000 divided by the mean of the slowest 1% of frame intervals in milliseconds, rounding the interval count up.
 5. Distinguish base, presented and displayed frames. Keep dropped frames and excluded windows visible. A parenthesized overlay estimate does not establish physical scanout. Compare like measurements.
 
+## Runtime report from a log
+
+Set `LARP_LOG_FILE` to an absolute path outside Git for a scored run. The runtime prints frame timing (`times between presents over ...`), a periodic frame line (`... fps, ... ms/frame ...`), the `card memory summary` line, and, with `LARP_CAPTURE_WORLD=1`, the first 500-draw frame. Parse these lines into one report:
+
+```powershell
+python -B scripts/benchmark_report.py "$env:USERPROFILE\Desktop\run.log"
+python -B scripts/benchmark_report.py "$env:USERPROFILE\Desktop\run.log" --json --output "$env:TEMP\report.json"
+```
+
+The report totals frame intervals and gives median, 95th and 99th percentiles and the longest interval from the window reports. It gives CPU preparing, GPU, copy-back and draws from the frame lines. It marks world entry from the capture line, or as a proxy from the first frame line with at least 500 draws/frame when capture is off. It shows steady values after world entry and peak, last, budget, headroom and pressure totals from the card memory summary lines.
+
+Limits: the script reads only logged lines. Turning capture on adds work, so use capture off for scored timings; then world entry is only the proxy. Window percentiles are medians of the logged windows, not a global percentile. Card memory fields are layer counters; they are not total driver or process memory. A missing line creates a warning. The script does not replace the matched A/B method above, and a report from a synthetic log is not a hardware measurement. See [Hardware and ignored runtime checks](hardware-checks.md) for the ignored device and benchmark checks.
+
 ## Interpret carefully
 
 Line up timestamps across captures, including time zones and process age. A long interval in GPU wait can reflect missing submissions. CPU busy in a presentation trace can include elapsed time while descheduled. Host counters may overlap. Avoid adding them or diagnosing a cause from coincidence.

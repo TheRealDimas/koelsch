@@ -1178,6 +1178,40 @@ fn input_ready(context: Context, voice: &mut Voice, tuning: &Tuning, valid: u32)
     false
 }
 
+/// What an XMA frame that reaches the loop end does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LoopAction {
+    /// Bit offset of the loop start in the input packets.
+    next: usize,
+    /// Subframes to drop at the loop start (the loop start's skip).
+    skip_subframes: usize,
+    /// False for loop count 255 (loop forever).
+    decrement: bool,
+}
+
+/// The loop action for a frame starting at `start` and ending at `next`, when
+/// it reaches `loop_end` and loops are left. A frame that starts at the loop
+/// end loops; a frame that ends exactly at the loop end does not (the next
+/// frame starts there and handles it).
+fn loop_end_action(
+    start: usize,
+    next: Option<usize>,
+    loop_end: usize,
+    loops: u32,
+    loop_start: usize,
+    skip_subframes: usize,
+) -> Option<LoopAction> {
+    if loops == 0 || loop_end == 0 {
+        return None;
+    }
+    let reaches = start == loop_end || (start < loop_end && next.is_none_or(|n| loop_end < n));
+    reaches.then_some(LoopAction {
+        next: loop_start,
+        skip_subframes,
+        decrement: loops != 255,
+    })
+}
+
 /// Decodes the next frame into the voice's PCM queue.
 fn decode(context: Context, voice: &mut Voice, tuning: &Tuning) -> bool {
     let valid = context.field(0, 20, 2);
@@ -1235,18 +1269,22 @@ fn decode(context: Context, voice: &mut Voice, tuning: &Tuning) -> bool {
     }
     let mut next = frame.next.unwrap_or(0);
     let loops = context.field(0, 12, 8);
-    let loop_end = context.field(4, 0, 26) as usize;
-    let ends_loop = loop_end != 0
-        && (frame.start == loop_end
-            || (frame.start < loop_end && frame.next.is_none_or(|n| loop_end < n)));
+    let action = loop_end_action(
+        frame.start,
+        frame.next,
+        context.field(4, 0, 26) as usize,
+        loops,
+        context.field(3, 0, 26) as usize,
+        context.field(1, 17, 3) as usize,
+    );
     // The loop start's skip belongs to the next frame: this frame's own skip is used first.
     let mut next_skip = None;
-    if loops > 0 && ends_loop {
+    if let Some(action) = action {
         let keep = (context.field(1, 12, 2) as usize + 1) * xma::SUBFRAME_SAMPLES * channels;
         pcm.truncate(keep);
-        next = context.field(3, 0, 26) as usize;
-        next_skip = Some(context.field(1, 17, 3) as usize * xma::SUBFRAME_SAMPLES);
-        if loops != 255 {
+        next = action.next;
+        next_skip = Some(action.skip_subframes * xma::SUBFRAME_SAMPLES);
+        if action.decrement {
             context.set_field(0, 12, 8, loops - 1);
         }
     }
@@ -1917,6 +1955,34 @@ mod tests {
         assert!(input_ready(context, &mut voice, &tuning, 2));
         assert!(!voice.ended);
         assert_eq!(context.field(2, 26, 6), 0);
+    }
+
+    #[test]
+    fn loop_end_handles_frame_boundaries_and_forever_loops() {
+        let action = loop_end_action(1024, Some(2048), 2000, 2, 512, 3).unwrap();
+        assert_eq!(action, LoopAction { next: 512, skip_subframes: 3, decrement: true });
+        // A frame that starts at the loop end loops.
+        assert_eq!(
+            loop_end_action(2000, Some(3000), 2000, 1, 512, 0),
+            Some(LoopAction { next: 512, skip_subframes: 0, decrement: true })
+        );
+        // A frame that ends exactly at the loop end leaves the loop to the next frame.
+        assert_eq!(loop_end_action(1024, Some(2000), 2000, 2, 512, 0), None);
+        // A frame that starts after the loop end does not loop again.
+        assert_eq!(loop_end_action(2500, Some(3000), 2000, 2, 512, 0), None);
+        // No loop end set, no loops left, or the last frame before the loop end.
+        assert_eq!(loop_end_action(0, Some(128), 0, 2, 512, 0), None);
+        assert_eq!(loop_end_action(1024, Some(4096), 2000, 0, 512, 0), None);
+        assert_eq!(loop_end_action(1024, None, 2000, 2, 512, 0), Some(LoopAction {
+            next: 512,
+            skip_subframes: 0,
+            decrement: true,
+        }));
+        // Loop count 255 loops forever without a decrement.
+        assert_eq!(
+            loop_end_action(1024, Some(4096), 2000, 255, 512, 2),
+            Some(LoopAction { next: 512, skip_subframes: 2, decrement: false })
+        );
     }
 
     #[test]

@@ -1899,6 +1899,30 @@ mod tests {
     }
 
     #[test]
+    fn flush_emits_half_a_frame_of_silence_and_reset_clears_overlap() {
+        for channels in [1, 2] {
+            let mut dec = Decoder::new(channels, 48_000);
+            let mut out = vec![7i16; 3];
+            dec.flush(&mut out);
+            assert_eq!(out.len(), 3 + (FRAME_SAMPLES / 2) * channels);
+            assert_eq!(out[..3], [7; 3]);
+            assert!(out[3..].iter().all(|&s| s == 0));
+            // Both channels' overlap buffers are cleared after a flush.
+            for c in 0..channels {
+                assert!(dec.ch[c].out.iter().all(|&s| s == 0.0));
+            }
+            dec.ch[0].out[0] = 0.5;
+            if channels == 2 {
+                dec.ch[1].out[0] = -0.25;
+            }
+            dec.reset();
+            for c in 0..channels {
+                assert!(dec.ch[c].out.iter().all(|&s| s == 0.0));
+            }
+        }
+    }
+
+    #[test]
     fn frame_scratch_crosses_a_skipped_packet_and_reuses_capacity() {
         let mut data = vec![0; 4 * PACKET_BYTES];
         let offset = (PACKET_BITS - HEADER_BITS - 16) as u32;

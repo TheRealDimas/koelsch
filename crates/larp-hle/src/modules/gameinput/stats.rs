@@ -147,6 +147,8 @@ struct Stats {
     /// readings the device has had since.
     age: Samples,
     behind: Samples,
+    /// Keyboard and mouse mapping into the pad, each poll thread sample.
+    mnk: Samples,
     /// At each current gamepad reading handed out: time since the poll
     /// thread last finished.
     since_poll: Samples,
@@ -266,6 +268,11 @@ pub(super) fn poll_host(wait: Duration, keys: Duration) {
     let mut s = stats();
     s.poll_wait.add_duration(wait);
     s.keys.add_duration(keys);
+}
+
+/// The poll thread mapped the keyboard and mouse into the pad in `took`.
+pub(super) fn mnk_sample(took: Duration) {
+    stats().mnk.add_duration(took);
 }
 
 /// The poll thread has read the host and recorded what changed.
@@ -466,7 +473,7 @@ pub(super) fn report() {
         "input over {frames} frames: reading calls{devices}{}; GetCurrentTimestamp {}; gamepad readings \
          handed out: age {} ms, readings behind the newest {}, since the poll thread last read the host {} ms \
          (median/worst; current readings from {threads} threads); poll thread: interval {} ms, its wait for \
-         the host lock {} ms, keyboard query {} ms, XInputGetState {} ms on a pad, {} on an empty slot on a thread of its own ({} calls); \
+         the host lock {} ms, keyboard query {} ms, keyboard/mouse mapping {} ms, XInputGetState {} ms on a pad, {} on an empty slot on a thread of its own ({} calls); \
          rumble: {:.2} calls/frame, XInputSetState {} ms on the rumble thread, the call itself {} ms; pad changes by device: \
          {}; the same active state reached by another host slot later: {}; from a change: to the title's first read {} ms ({} frames \
          begun), to the next present {} ms ({} frames begun), the first read to the first present after it {} ms, \
@@ -479,6 +486,7 @@ pub(super) fn report() {
         s.interval.ms(),
         s.poll_wait.ms(),
         s.keys.ms(),
+        s.mnk.ms(),
         s.get_state.ms(),
         s.get_state_empty.ms(),
         empty_calls,
@@ -494,4 +502,25 @@ pub(super) fn report() {
         s.pickup_to_first.ms(),
         s.pickup_to_second.ms(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mapping_samples_report_median_and_worst_milliseconds() {
+        let mut samples = Samples::default();
+        samples.add_duration(Duration::from_micros(400));
+        samples.add_duration(Duration::from_micros(1600));
+        samples.add_duration(Duration::from_micros(800));
+        assert_eq!(samples.ms(), "0.8/1.6");
+        assert_eq!(samples.take(), (0, 0, 0));
+        assert_eq!(Samples::default().ms(), "-");
+        let before = stats().mnk.count;
+        mnk_sample(Duration::from_micros(1200));
+        let s = stats();
+        assert_eq!(s.mnk.count, before + 1);
+        assert!(s.mnk.worst >= 1200);
+    }
 }

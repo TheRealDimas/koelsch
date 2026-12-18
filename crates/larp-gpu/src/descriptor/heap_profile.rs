@@ -175,11 +175,13 @@ impl<'a> TimedMade<'a> {
     }
 
     /// Whether another holder made this acquisition wait.
+    #[allow(dead_code)]
     pub(crate) fn contended(&self) -> bool {
         self.contended
     }
 
     /// Ticks waited before this acquisition.
+    #[allow(dead_code)]
     pub(crate) fn waited_ticks(&self) -> u64 {
         self.waited
     }
