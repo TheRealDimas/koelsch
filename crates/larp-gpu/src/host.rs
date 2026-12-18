@@ -6878,11 +6878,11 @@ fn card_flights(flights: &[(u64, Option<&Touch>)], waited: u64) -> Option<(u64, 
 /// What a flight's lists touch: materialized eagerly when the other queue has
 /// flights in the air, or deferred until a cross-queue check actually inspects it.
 enum FlightTouch {
-    Ready(Box<Touch>),
+    Ready(Touch),
     Pending {
         noted: PreludeNotes,
         from: u64,
-        built: std::sync::OnceLock<Box<Touch>>,
+        built: std::sync::OnceLock<Touch>,
     },
 }
 
@@ -6890,7 +6890,7 @@ impl FlightTouch {
     fn get_or_build(&self, build: impl FnOnce(&PreludeNotes, u64) -> Touch) -> &Touch {
         match self {
             FlightTouch::Ready(t) => t,
-            FlightTouch::Pending { noted, from, built } => built.get_or_init(|| Box::new(build(noted, *from))),
+            FlightTouch::Pending { noted, from, built } => built.get_or_init(|| build(noted, *from)),
         }
     }
 }
@@ -13496,7 +13496,7 @@ impl Host {
         let touch = if late {
             let from = submitted[queue];
             if own {
-                let t = Box::new(Touch::of(runs, card.as_ref(), &noted, from));
+                let t = Touch::of(runs, card.as_ref(), &noted, from);
                 if queue == crate::queues::GRAPHICS {
                     self.graphics_lists(&t, floor);
                 } else {
@@ -13505,7 +13505,7 @@ impl Host {
                 Some(FlightTouch::Ready(t))
             } else if queue == crate::queues::GRAPHICS {
                 if self.has_flights(crate::queues::COMPUTE, floor) {
-                    let t = Box::new(Touch::of(runs, card.as_ref(), &noted, from));
+                    let t = Touch::of(runs, card.as_ref(), &noted, from);
                     self.graphics_lists(&t, floor);
                     Some(FlightTouch::Ready(t))
                 } else {
@@ -13516,7 +13516,7 @@ impl Host {
                     })
                 }
             } else if self.has_flights(crate::queues::GRAPHICS, floor) {
-                let t = Box::new(Touch::of(runs, card.as_ref(), &noted, from));
+                let t = Touch::of(runs, card.as_ref(), &noted, from);
                 self.compute_lists(&t, after[crate::queues::GRAPHICS], floor, setup);
                 Some(FlightTouch::Ready(t))
             } else {
@@ -21550,9 +21550,28 @@ mod lazy_touch_and_submit_tests {
 
     #[test]
     fn flight_touch_ready_returns_without_invoking_builder() {
-        let touch = FlightTouch::Ready(Box::new(Touch { from: 99, ..Touch::default() }));
+        let touch = FlightTouch::Ready(Touch { from: 99, ..Touch::default() });
         let got = touch.get_or_build(|_, _| panic!("Ready touch must not invoke builder"));
         assert_eq!(got.from, 99);
+        let FlightTouch::Ready(inline) = &touch else { panic!("expected Ready") };
+        assert!(std::ptr::eq(got, inline));
+    }
+
+    #[test]
+    fn flight_touch_keeps_touch_inline_without_boxing() {
+        let mut touch = Touch { from: 123, ..Touch::default() };
+        touch.held.insert(7);
+        touch.textures.insert(11, TexUse { write: true, bracket: false });
+        touch.reads.insert(5, TouchRanges::One((16, 32)));
+        let ready = FlightTouch::Ready(touch);
+        let got = ready.get_or_build(|_, _| panic!("Ready touch must not invoke builder"));
+        assert_eq!(got.from, 123);
+        assert!(got.held.contains(&7));
+        assert!(got.textures.get(&11).is_some_and(|u| u.write && !u.bracket));
+        assert_eq!(&*got.reads[&5], [(16, 32)]);
+        // Locks in inline storage: boxing `Touch` again would make the enum
+        // smaller than `Touch`.
+        assert!(std::mem::size_of::<FlightTouch>() >= std::mem::size_of::<Touch>());
     }
 
     #[test]
