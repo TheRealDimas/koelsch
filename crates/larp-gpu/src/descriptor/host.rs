@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+use super::heap_profile_stats as profile;
 use super::{VIEW_TAG, View, view_at};
 use crate::host::host;
 use crate::shadow::UploadUnavailable;
@@ -1568,6 +1569,11 @@ impl DynamicSlots {
 }
 
 impl HostHeap {
+    #[inline]
+    fn profile_side(&self) -> usize {
+        if self.sampler { profile::SAMPLER } else { profile::VIEW }
+    }
+
     /// `n` consecutive free dynamic slots (view heaps only), taken until
     /// [`HostHeap::release`]: the first's index.
     pub(crate) fn dynamic(&self, n: u32) -> Option<u32> {
@@ -1585,7 +1591,7 @@ impl HostHeap {
         let started = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
-        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = profile::TimedNext::lock(&self.next);
         let taken = guard.take_batch(n, preferred);
         let free = guard.free;
         let used = guard.len - free;
@@ -1778,7 +1784,7 @@ impl HostHeap {
         if index >= self.count {
             return false;
         }
-        let mut made = self.made.lock(index);
+        let mut made = profile::TimedMade::lock(&self.made, self.profile_side(), index);
         let shows = self.kept.get(index as usize).is_some_and(|k| {
             k.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|kept| kept.as_raw() == texture.as_raw())
         });
@@ -1814,7 +1820,7 @@ impl HostHeap {
             // A recording thread could have remade this slot after the
             // fast check. The title handle here is only a registry key.
             let index = i as u32;
-            let mut made = self.made.lock(index);
+            let mut made = profile::TimedMade::lock(&self.made, self.profile_side(), index);
             let locked = made.get();
             let kept = locked == key && self.keeps(index);
             let expired = kept && view_at(key as u32, (key >> 32) as u32).is_none();
@@ -1839,6 +1845,9 @@ impl HostHeap {
     /// note_buffer also invalidates the stride and the cached buffer picks.
     fn clear_stale(&self, made: &mut crate::renderopt::MadeSlot<'_>, index: u32) {
         let old_key = made.get();
+        if old_key != 0 {
+            profile::count(self.profile_side(), profile::CLEARED);
+        }
         made.set(0);
         self.made_ready[index as usize].store(0, std::sync::atomic::Ordering::Release);
         if self.radeon_descriptor_holds {
@@ -1866,14 +1875,11 @@ impl HostHeap {
         if index >= self.count {
             return f();
         }
-        let _made = match self.made.try_lock(index) {
-            Some(made) => made,
-            None => {
-                #[cfg(feature = "diagnostics")]
-                super::RECORDS[super::EVENT_WRITES_WAITED].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.made.lock(index)
-            }
-        };
+        let _made = profile::TimedMade::lock(&self.made, self.profile_side(), index);
+        #[cfg(feature = "diagnostics")]
+        if _made.contended() {
+            super::RECORDS[super::EVENT_WRITES_WAITED].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         f()
     }
 
@@ -1883,6 +1889,7 @@ impl HostHeap {
         if key == 0 {
             return;
         }
+        profile::count(self.profile_side(), profile::CLEARED);
         made.set(0);
         if let Some(slot) = self.made_ready.get(index as usize) {
             slot.store(0, std::sync::atomic::Ordering::Release);
@@ -2019,7 +2026,7 @@ impl HostHeap {
         if start >= end {
             return;
         }
-        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = profile::TimedNext::lock(&self.next);
         // Keep extraction and recycling under the same allocator lock so
         // the next owner can install its resource as soon as it takes the slot.
         let old = guard.take_kept(start, end, self.dynamic_base as usize, &self.kept_dynamic, &self.kept);
@@ -2584,6 +2591,7 @@ impl HostHeap {
     /// [`HostHeap::mirror_by`], with the record taken for changed
     /// ([`HostHeap::make_from`]'s `again`).
     pub(super) fn remake(&self, index: u32, handle: u64, by: By, batch: Option<&mut RemakeBatch>) {
+        profile::count(self.profile_side(), profile::REMAKE_CALLS);
         #[cfg(feature = "diagnostics")]
         super::RECORDS[super::REMADE].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = self.make_from(index, handle, by, true, batch);
@@ -2625,6 +2633,8 @@ impl HostHeap {
     /// any making of the record makes the slot, and a record of no view
     /// makes it null.
     fn make_from(&self, index: u32, handle: u64, by: By, again: bool, batch: Option<&mut RemakeBatch>) -> Mirrored {
+        let side = self.profile_side();
+        profile::count(side, profile::CALLS);
         let _zone = larp_tracy::zone_fine!("views: mirror a title slot");
         let for_draw = matches!(by, By::Draw | By::HeapPass);
         // Diagnostics: the title slots device calls write (they must lie
@@ -2663,26 +2673,23 @@ impl HostHeap {
                     && self.made_ready[index as usize].load(std::sync::atomic::Ordering::Acquire) == key
                     && let Some(view) = view_at(i, generation)
                 {
+                    profile::count(side, profile::FAST_PATHS);
                     return Mirrored::Resolved(Some(view));
                 }
             }
         }
-        #[cfg(not(feature = "diagnostics"))]
-        let mut made = self.made.lock(index);
-        // For a draw, the wait is timed only when another thread holds
-        // the lock.
-        #[cfg(feature = "diagnostics")]
         let mut made = {
-            let free = if for_draw {
+            #[cfg(feature = "diagnostics")]
+            if for_draw {
                 drawstat::add(drawstat::LOOKED, 1);
-                self.made.try_lock(index)
-            } else {
-                None
-            };
-            free.unwrap_or_else(|| {
-                let _blocked = for_draw.then(|| drawstat::span(drawstat::LOCK_WAITS, drawstat::LOCK_T));
-                self.made.lock(index)
-            })
+            }
+            let made = profile::TimedMade::lock(&self.made, side, index);
+            #[cfg(feature = "diagnostics")]
+            if for_draw && made.contended() {
+                drawstat::add(drawstat::LOCK_WAITS, 1);
+                drawstat::add(drawstat::LOCK_T, made.waited_ticks());
+            }
+            made
         };
         let [tag, i, generation] = super::read_record::<3>(handle);
         // Generations start at 1, so a made slot's key is never 0.
@@ -2696,9 +2703,11 @@ impl HostHeap {
         // the slot.
         let current = if view.is_some() { key } else { 0 };
         if (again || made.get() != current) && crate::texevents::freed_held(handle, view.as_ref(), for_draw) {
+            profile::count(side, profile::HELD);
             return Mirrored::Resolved(view);
         }
         if self.radeon_descriptor_holds && view.is_none() && crate::slotfree::waits(handle) {
+            profile::count(side, profile::HELD);
             return Mirrored::Held;
         }
         let Some(view) = view else {
@@ -2781,6 +2790,7 @@ impl HostHeap {
                 self.clear_stale(&mut made, index);
                 crate::texevents::not_shown(handle);
             } else {
+                profile::count(side, profile::UNCHANGED);
                 if for_draw || (by == By::Drain && self.radeon_descriptor_holds) {
                     // A deferred view can have a stride or CBV marker even
                     // when it never got a made key or a retained resource.
@@ -2793,12 +2803,17 @@ impl HostHeap {
             return Mirrored::Resolved(None);
         };
         if !again && made.get() == key {
+            profile::count(side, profile::UNCHANGED);
             // The title wrote back the view the slot shows: a hold of the
             // slot for another record is over.
             if !for_draw {
                 crate::texevents::record_as_made(handle);
             }
         } else {
+            profile::count(side, profile::REBUILDS);
+            if again {
+                profile::count(side, profile::REMAKE_REBUILDS);
+            }
             // A record of `crate::texevents` whose texture's copy may not
             // have run before a list that reads this slot: the slot keeps
             // showing the same texture at its old levels until it has
@@ -2819,8 +2834,12 @@ impl HostHeap {
                     _ => HoldFor::Write,
                 };
                 match crate::texevents::hold(handle, key, &view, reason) {
-                    crate::texevents::Hold::Unchanged => return Mirrored::Resolved(Some(view)),
+                    crate::texevents::Hold::Unchanged => {
+                        profile::count(side, profile::UNCHANGED);
+                        return Mirrored::Resolved(Some(view));
+                    }
                     crate::texevents::Hold::Keep => {
+                        profile::count(side, profile::HELD);
                         // Made again and kept: the slot shows what it was
                         // made of from this record, which names another
                         // texture now; the making that ends the hold makes
@@ -2896,6 +2915,9 @@ impl HostHeap {
                 }
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
+            if later {
+                profile::count(side, profile::DEFERRED);
+            }
             let sampler_slot = self.sampler_made.get(index as usize);
             if let Some(slot) = sampler_slot {
                 slot.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -2984,6 +3006,9 @@ impl HostHeap {
                 std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::Release);
                 self.note_buffer(index, Some((&view, by)));
             }
+            if publication.is_err() {
+                profile::count(side, profile::FAILED_UPLOADS);
+            }
             publish_mirror_key(&mut made, ready, &self.changed, index, publication);
             if let Some(slot) = sampler_slot
                 && matches!(view, View::Sampler(_) | View::ConsoleSampler(_))
@@ -3013,6 +3038,7 @@ impl HostHeap {
             let [tag, i, generation] = super::read_record::<3>(handle);
             let key = u64::from(generation) << 32 | u64::from(i);
             if tag == VIEW_TAG && key != 0 && slot.load(std::sync::atomic::Ordering::Acquire) == key {
+                profile::count(profile::SAMPLER, profile::FAST_PATHS);
                 return;
             }
         }
@@ -3037,7 +3063,7 @@ impl HostHeap {
         if index >= self.count {
             return None;
         }
-        let key = self.made.lock(index).get();
+        let key = profile::TimedMade::lock(&self.made, self.profile_side(), index).get();
         if key == 0 {
             return Some("null".into());
         }
@@ -3073,7 +3099,11 @@ impl HostHeap {
         if self.sampler || index >= self.count || (end != 0 && index >= end) {
             return (0, 0, 0, 4);
         }
-        let made = if index < self.count { self.made.lock(index).get() } else { 0 };
+        let made = if index < self.count {
+            profile::TimedMade::lock(&self.made, self.profile_side(), index).get()
+        } else {
+            0
+        };
         let kept = self
             .kept
             .get(index as usize)
@@ -3116,7 +3146,11 @@ impl HostHeap {
                 self.count
             );
         }
-        let made = if index < self.count { self.made.lock(index).get() } else { 0 };
+        let made = if index < self.count {
+            profile::TimedMade::lock(&self.made, self.profile_side(), index).get()
+        } else {
+            0
+        };
         let kept = self.kept.get(index as usize).and_then(|k| k.lock().unwrap_or_else(|e| e.into_inner()).clone());
         let mut text = String::new();
         match &kept {

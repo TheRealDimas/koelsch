@@ -13,8 +13,20 @@ use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, T
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
 pub(crate) mod host;
+#[path = "descriptor/heap_profile.rs"]
+mod heap_profile_stats;
 mod setnames;
 pub(crate) mod stage;
+
+/// The cumulative host descriptor heap profile since the start.
+pub(crate) fn heap_profile() -> heap_profile_stats::Profile {
+    heap_profile_stats::snapshot()
+}
+
+/// Logs the cumulative host descriptor heap profile as one info line.
+pub(crate) fn profile_line() {
+    heap_profile_stats::line(&heap_profile());
+}
 
 /// Offline translation as on a host whose view heap ends in the null slot
 /// `null_slot`: the translator gets the two clamps the game sets from its

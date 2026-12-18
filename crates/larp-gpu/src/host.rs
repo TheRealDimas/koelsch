@@ -17685,6 +17685,7 @@ impl Meter {
         crate::passrec::line(frames);
         #[cfg(feature = "diagnostics")]
         crate::descriptor::host::drawstat::line(frames);
+        crate::descriptor::profile_line();
         #[cfg(feature = "diagnostics")]
         crate::descriptor::stage::line(frames);
         #[cfg(feature = "diagnostics")]
