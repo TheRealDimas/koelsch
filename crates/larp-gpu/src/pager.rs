@@ -236,6 +236,7 @@ impl WarmPool {
         self.by_order[order].push_back(WarmBlock { page, committed, age: self.next_age });
         self.next_age += 1;
         self.bytes += u64::from(committed) * PAGE as u64;
+        PEAK_WARM.fetch_max(self.bytes, Relaxed);
     }
 
     fn pop_for(&mut self, order: usize) -> Option<WarmBlock> {
@@ -1061,6 +1062,11 @@ impl State {
     /// Only called for uncommitted pages, including the tail of a growing block.
     fn commit(&self, page: u32, pages: u32) -> bool {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
+        #[cfg(test)]
+        if tests::fail_commit() {
+            COMMIT_FAILURES.fetch_add(1, Relaxed);
+            return false;
+        }
         let _zone = larp_tracy::zone_fine!("streamed: arena pages committed");
         let started = std::time::Instant::now();
         let (at, len) = (self.address(page), pages as usize * PAGE);
@@ -1074,10 +1080,12 @@ impl State {
                 error = std::io::Error::last_os_error().to_string(),
                 "streamed memory: the host refused to commit pages of the arena; the hand-out is refused"
             );
+            COMMIT_FAILURES.fetch_add(1, Relaxed);
             return false;
         }
         add(COMMITS, 1);
-        COMMITTED.fetch_add(len as u64, Relaxed);
+        let committed = COMMITTED.fetch_add(len as u64, Relaxed) + len as u64;
+        PEAK_COMMITTED.fetch_max(committed, Relaxed);
         true
     }
 
@@ -1085,6 +1093,7 @@ impl State {
         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
         #[cfg(test)]
         if tests::FAIL_DECOMMIT.swap(false, Relaxed) {
+            DECOMMIT_FAILURES.fetch_add(1, Relaxed);
             return false;
         }
         let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
@@ -1101,6 +1110,7 @@ impl State {
                 error = std::io::Error::last_os_error().to_string(),
                 "streamed memory: the host refused to decommit pages of the arena; they stay committed"
             );
+            DECOMMIT_FAILURES.fetch_add(1, Relaxed);
             return false;
         }
         add(DECOMMITS, 1);
@@ -1119,6 +1129,7 @@ impl State {
         let page = self.take_pages(order, committed, attempt)?;
         self.blocks.insert(page, Block { order: order as u8, kind, committed });
         self.counted += u64::from(committed) * PAGE as u64;
+        PEAK_COUNTED.fetch_max(self.counted, Relaxed);
         Ok(self.address(page))
     }
 
@@ -1194,6 +1205,7 @@ impl State {
         let page = self.take_pages(0, 1, attempt)?;
         t.set_used(t.used() + PAGE as u64);
         self.counted += PAGE as u64;
+        PEAK_COUNTED.fetch_max(self.counted, Relaxed);
         self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16 });
         add(SMALL_PAGES, 1);
         Ok(self.address(page))
@@ -1868,8 +1880,15 @@ const COUNTS: usize = 30;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static BREACHES: AtomicU64 = AtomicU64::new(0);
-/// Bytes of the arena committed now.
+/// Bytes of the arena committed now, and the most committed at once.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
+static PEAK_COMMITTED: AtomicU64 = AtomicU64::new(0);
+/// The most handed out and the most kept in the warm pool at once.
+static PEAK_COUNTED: AtomicU64 = AtomicU64::new(0);
+static PEAK_WARM: AtomicU64 = AtomicU64::new(0);
+/// Host refusals to commit and decommit arena pages since the start.
+static COMMIT_FAILURES: AtomicU64 = AtomicU64::new(0);
+static DECOMMIT_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 fn add(i: usize, n: u64) {
     FRAME[i].fetch_add(n, Relaxed);
@@ -1911,6 +1930,32 @@ pub(crate) fn pressure_sample() -> Option<(u64, u64, u64, u64)> {
     }
     let (used, budget) = title_use();
     Some((REFUSED_FOR_BUDGET.load(Relaxed), REFUSED_FOR_SPACE.load(Relaxed), used, budget))
+}
+
+/// Streaming-memory pressure counters since the start, for 8 GB stability
+/// runs. None of them reset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PressureCounters {
+    pub refused_budget: u64,
+    pub refused_space: u64,
+    pub commit_failures: u64,
+    pub decommit_failures: u64,
+    pub peak_committed_bytes: u64,
+    pub peak_counted_bytes: u64,
+    pub peak_warm_bytes: u64,
+}
+
+/// The pressure counters since the start.
+pub(crate) fn pressure_counters() -> PressureCounters {
+    PressureCounters {
+        refused_budget: REFUSED_FOR_BUDGET.load(Relaxed),
+        refused_space: REFUSED_FOR_SPACE.load(Relaxed),
+        commit_failures: COMMIT_FAILURES.load(Relaxed),
+        decommit_failures: DECOMMIT_FAILURES.load(Relaxed),
+        peak_committed_bytes: PEAK_COMMITTED.load(Relaxed),
+        peak_counted_bytes: PEAK_COUNTED.load(Relaxed),
+        peak_warm_bytes: PEAK_WARM.load(Relaxed),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2040,7 +2085,15 @@ pub(crate) fn line(frames: f64) {
         unsafe { ((t.used as *const u64).read_volatile(), (t.budget as *const u64).read_volatile()) };
     let mb = |b: u64| b as f64 / (1 << 20) as f64;
     let (textures, texture_bytes, texture_pages) = crate::texevents::placed_in(base as u64, size as u64);
+    let totals = pressure_counters();
     tracing::debug!(
+        refused_budget_total = totals.refused_budget,
+        refused_space_total = totals.refused_space,
+        commit_failures = totals.commit_failures,
+        decommit_failures = totals.decommit_failures,
+        peak_committed_mb = format_args!("{:.1}", mb(totals.peak_committed_bytes)),
+        peak_counted_mb = format_args!("{:.1}", mb(totals.peak_counted_bytes)),
+        peak_warm_mb = format_args!("{:.1}", mb(totals.peak_warm_bytes)),
         "streamed memory per frame (the layer's allocator): handed out {:.1} CPU blocks, {:.1} GPU blocks, {:.1} CPU \
          slot runs, {:.1} GPU slot runs ({:.1} new small pages); given back {:.1} CPU blocks, {:.1} GPU blocks, \
          {:.1} CPU slot runs, {:.1} GPU slot runs ({:.1} small pages emptied, {:.2} trims, {:.2} blocks made small \
@@ -2096,6 +2149,7 @@ mod tests {
 
     fn with_map_pool(mut budget: u64, pages: u32, test: impl FnOnce(&Locked, &mut State)) {
         let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        FAIL_COMMIT_AFTER.store(usize::MAX, Relaxed);
         use windows_sys::Win32::System::Memory::{
             MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
         };
@@ -2424,6 +2478,20 @@ mod tests {
     static TEST_TITLE_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static TEST_WRITING: AtomicUsize = AtomicUsize::new(0);
     pub(super) static FAIL_DECOMMIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Commits to allow before failing the rest; `usize::MAX` is off.
+    pub(super) static FAIL_COMMIT_AFTER: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    pub(super) fn fail_commit() -> bool {
+        FAIL_COMMIT_AFTER.fetch_update(Relaxed, Relaxed, |left| {
+            if left == usize::MAX {
+                None
+            } else if left == 0 {
+                Some(usize::MAX)
+            } else {
+                Some(left - 1)
+            }
+        }) == Ok(0)
+    }
     static TEST_USED: AtomicU64 = AtomicU64::new(0);
     static TEST_BUDGET: AtomicU64 = AtomicU64::new(0);
     static TEST_STARVED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -2455,6 +2523,7 @@ mod tests {
             TEST_BUDGET.store(budget, Relaxed);
             TEST_STARVED.store(0, Relaxed);
             TEST_PEAK.store(0, Relaxed);
+            FAIL_COMMIT_AFTER.store(usize::MAX, Relaxed);
             install(
                 Title {
                     lock: std::ptr::addr_of!(TEST_TITLE_LOCK) as usize,
@@ -2482,6 +2551,7 @@ mod tests {
         fn drop(&mut self) {
             use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
             FAIL_DECOMMIT.store(false, Relaxed);
+            FAIL_COMMIT_AFTER.store(usize::MAX, Relaxed);
             TEST_WRITING.store(0, Relaxed);
             clear_arena();
             TEST_HEADROOM.store(u64::MAX, Relaxed);
@@ -2948,9 +3018,11 @@ mod tests {
         assert_eq!(query_page_state(arena.base), MEM_COMMIT);
         assert_eq!(COMMITTED.load(Relaxed), committed0 + 3 * PAGE as u64);
 
+        let decommits_before = pressure_counters().decommit_failures;
         TEST_HEADROOM.store(0, Relaxed);
         FAIL_DECOMMIT.store(true, Relaxed);
         unsafe { free_map(three.as_mut_ptr()) };
+        assert!(pressure_counters().decommit_failures > decommits_before);
         assert_eq!(query_page_state(arena.base), MEM_COMMIT);
         assert_eq!(COMMITTED.load(Relaxed), committed0 + 3 * PAGE as u64);
         assert!(state().as_ref().unwrap().buddy.free.iter().all(BTreeSet::is_empty));
@@ -2958,6 +3030,80 @@ mod tests {
         assert_eq!(COMMITTED.load(Relaxed), committed0 + 4 * PAGE as u64);
         unsafe { free_map(four.as_mut_ptr()) };
         assert_eq!(COMMITTED.load(Relaxed), committed0);
+    }
+
+    #[test]
+    fn forced_commit_failure_refuses_the_map_and_keeps_the_account_clean() {
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _arena = TestArena::open(4, 4 * PAGE as u64);
+        let committed_before = COMMITTED.load(Relaxed);
+        let before = pressure_counters();
+        let mut map = single_virtual_map(2 * PAGE as u64);
+        FAIL_COMMIT_AFTER.store(0, Relaxed);
+        assert!(!unsafe { alloc_map(map.as_mut_ptr()) });
+        let after = pressure_counters();
+        assert_eq!(after.commit_failures, before.commit_failures + 1);
+        assert!(after.refused_space > before.refused_space);
+        assert_eq!(COMMITTED.load(Relaxed), committed_before);
+        assert_eq!(TEST_USED.load(Relaxed), 0);
+        {
+            let guard = state();
+            let st = guard.as_ref().unwrap();
+            assert!(st.blocks.is_empty());
+            assert!(st.small.is_empty());
+            assert_eq!(st.counted, 0);
+        }
+        // The same map is handed out once the host commits pages again.
+        assert!(unsafe { alloc_map(map.as_mut_ptr()) });
+        assert!(pressure_counters().peak_counted_bytes >= 2 * PAGE as u64);
+        unsafe { free_map(map.as_mut_ptr()) };
+        reclaim_kept();
+        assert_eq!(TEST_USED.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn forced_commit_failure_on_the_second_chunk_rolls_back_the_first() {
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _arena = TestArena::open(4, 4 * PAGE as u64);
+        let committed_before = COMMITTED.load(Relaxed);
+        let before = pressure_counters();
+        let mut map = resource_map(2, &[PAGE as u64, PAGE as u64]);
+        // The first chunk commits; the second is refused by the host.
+        FAIL_COMMIT_AFTER.store(1, Relaxed);
+        assert!(!unsafe { alloc_map(map.as_mut_ptr().cast()) });
+        let after = pressure_counters();
+        assert_eq!(after.commit_failures, before.commit_failures + 1);
+        // The first chunk's page stays committed in the warm pool for reuse.
+        assert_eq!(COMMITTED.load(Relaxed), committed_before + PAGE as u64);
+        assert_eq!(TEST_USED.load(Relaxed), 0);
+        {
+            let guard = state();
+            let st = guard.as_ref().unwrap();
+            assert!(st.blocks.is_empty());
+            assert!(st.small.is_empty());
+            assert_eq!(st.counted, 0);
+        }
+        // The same map succeeds once the host commits pages again.
+        assert!(unsafe { alloc_map(map.as_mut_ptr().cast()) });
+        assert_eq!(TEST_USED.load(Relaxed), 2 * PAGE as u64);
+        unsafe { free_map(map.as_mut_ptr().cast()) };
+        reclaim_kept();
+        assert_eq!(TEST_USED.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn budget_refusal_on_a_small_pool_counts_and_keeps_no_hand_out() {
+        let page = PAGE as u64;
+        let before = pressure_counters();
+        with_map_pool(2 * page, 4, |t, st| {
+            let mut map = resource_map(1, &[3 * page]);
+            assert!(!unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(t.used(), 0);
+            assert_eq!(st.counted, 0);
+            assert!(st.blocks.is_empty());
+        });
+        let after = pressure_counters();
+        assert!(after.refused_budget > before.refused_budget);
     }
 
     #[test]

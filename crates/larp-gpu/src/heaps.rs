@@ -286,6 +286,17 @@ static POOLS: [Mutex<Pool>; KINDS] =
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
 static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Heap growth attempts, growth failures and refused pieces since the start.
+static GROW_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static GROW_FAILURES: AtomicU64 = AtomicU64::new(0);
+static TAKE_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+fn record_grow(succeeded: bool) {
+    GROW_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+    if !succeeded {
+        GROW_FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 fn pool(kind: Kind) -> std::sync::MutexGuard<'static, Pool> {
     POOLS[kind as usize].lock().unwrap_or_else(|e| e.into_inner())
@@ -550,11 +561,27 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         let ahead = one && kind == Kind::Upload && heap_size_of(kind) - len < 2 * MOST;
         Some((made, ahead))
     };
-    let (piece, ahead) = take_or_grow(kind, one, available, make)?;
+    let Some((piece, ahead)) = take_counted(one, kind, available, make) else {
+        return None;
+    };
     if ahead && upload_growth_allowed() {
         request_growth(device);
     }
     Some(piece)
+}
+
+/// [`take_or_grow`] counting a refusal (no heap had room and none could be made).
+fn take_counted<T>(
+    one: bool,
+    kind: Kind,
+    available: impl Fn() -> Option<Option<T>>,
+    make: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let result = take_or_grow(kind, one, available, make);
+    if result.is_none() {
+        TAKE_REFUSED.fetch_add(1, Ordering::Relaxed);
+    }
+    result
 }
 
 fn take_or_grow<T>(
@@ -587,7 +614,10 @@ fn heap_name(kind: Kind, size: u64) -> String {
 // heap must never blacklist normal allocations.
 fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     let size = heap_size_of(kind);
-    let free_bytes = size.checked_sub(len)?;
+    let Some(free_bytes) = size.checked_sub(len) else {
+        record_grow(false);
+        return None;
+    };
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: size,
         Properties: match kind {
@@ -611,6 +641,7 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
     let error = made.as_ref().err().map(|e| e.code());
     let Some(heap) = made.ok().and(heap) else {
+        record_grow(false);
         if len == 0 {
             return None;
         }
@@ -635,6 +666,7 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let mut pool = pool(kind);
     // A sweep may have run while a speculative CreateHeap was in the driver.
     if len == 0 && kind == Kind::Upload && !upload_growth_allowed() {
+        record_grow(false);
         drop(pool);
         release(kind, Some(made));
         return None;
@@ -652,6 +684,7 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             pool.heaps.len() - 1
         }
     };
+    record_grow(true);
     Some((heap, number, 0))
 }
 
@@ -1036,6 +1069,29 @@ mod tests {
     }
 
     #[test]
+    fn heap_growth_records_attempts_and_failures() {
+        let before = pressure_counters();
+        record_grow(false);
+        record_grow(true);
+        let after = pressure_counters();
+        assert_eq!(after.grow_attempts, before.grow_attempts + 2);
+        assert_eq!(after.grow_failures, before.grow_failures + 1);
+    }
+
+    #[test]
+    fn take_counted_reports_refusals_and_returns_none_when_every_source_refuses() {
+        let before = pressure_counters();
+        let refused = take_counted::<u64>(false, Kind::Card, || Some(None), || None);
+        assert_eq!(refused, None);
+        assert_eq!(pressure_counters().pieces_refused, before.pieces_refused + 1);
+        let grown = take_counted::<u64>(false, Kind::ReadBack, || None, || Some(4));
+        assert_eq!(grown, Some(4));
+        let spare = take_counted::<u64>(false, Kind::Card, || Some(Some(7)), || panic!("make must not run"));
+        assert_eq!(spare, Some(7));
+        assert_eq!(pressure_counters().pieces_refused, before.pieces_refused + 1);
+    }
+
+    #[test]
     #[ignore = "requires a D3D12 device and a fresh process for the global heap pool"]
     fn card_heap_places_largest_buffer_and_reuses_its_space() {
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
@@ -1331,6 +1387,24 @@ fn fixed_kind(kind: Kind, pool: crate::hostmem::Pool, len: u64) -> Kind {
             Kind::CardGeometryTiles
         }
         kind => kind,
+    }
+}
+
+/// Heap-pool pressure since the start: growth attempts and failures, pieces
+/// refused because no heap had room and none could be made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HeapPressure {
+    pub grow_attempts: u64,
+    pub grow_failures: u64,
+    pub pieces_refused: u64,
+}
+
+/// The heap-pool pressure counters since the start.
+pub(crate) fn pressure_counters() -> HeapPressure {
+    HeapPressure {
+        grow_attempts: GROW_ATTEMPTS.load(Ordering::Relaxed),
+        grow_failures: GROW_FAILURES.load(Ordering::Relaxed),
+        pieces_refused: TAKE_REFUSED.load(Ordering::Relaxed),
     }
 }
 

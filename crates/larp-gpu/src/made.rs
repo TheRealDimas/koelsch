@@ -50,15 +50,19 @@ pub(crate) fn log(frames: f64) {
         })
         .collect();
     let [placed, given, lost, heaps, released] = crate::heaps::counts();
+    let heap_pressure = crate::heaps::pressure_counters();
     let [paged, refused, views_waited, queue_waits] = crate::residency::async_counts();
     tracing::debug!(
         "host objects made a frame: {:.1} ({:.2} MB) at {} places: {}; buffers placed in heaps of ours since the start: \
          {placed} ({given} given back, {lost} whose piece is lost), in {heaps} heaps ({released} released since the start); \
          textures made resident by the paging queue: {paged} ({refused} refused, {views_waited} views waited, \
-         {queue_waits} queue waits)",
+         {queue_waits} queue waits); heap growth: {} attempts ({} failed), {} pieces refused",
         all as f64 / frames,
         bytes as f64 / frames / 1e6,
         sites.len(),
-        said.join(", ")
+        said.join(", "),
+        heap_pressure.grow_attempts,
+        heap_pressure.grow_failures,
+        heap_pressure.pieces_refused
     );
 }

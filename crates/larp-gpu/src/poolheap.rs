@@ -1868,6 +1868,14 @@ mod tiled_layout_tests {
     }
 
     #[test]
+    fn refused_placement_is_counted_for_the_pressure_report() {
+        let before = COUNT[REFUSED].load(Relaxed);
+        refused();
+        refused();
+        assert_eq!(COUNT[REFUSED].load(Relaxed), before + 2);
+    }
+
+    #[test]
     fn a_reserved_texture_is_made_in_tiles_and_a_buffer_as_it_is() {
         let texture = D3D12_RESOURCE_DESC {
             Dimension: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE2D,

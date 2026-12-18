@@ -462,6 +462,82 @@ fn shortage(refused: u64, space: u64, budget: u64, next_budget: Option<u64>) -> 
     if next_budget.is_some_and(|next| next > budget) { space } else { refused }
 }
 
+/// Pressure events since the start (never reset), for 8 GB stability runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PressureTotals {
+    pub budget_refusals: u64,
+    pub space_refusals: u64,
+    pub over_target_samples: u64,
+    pub at_budget_samples: u64,
+    pub raises: u64,
+    pub lowerings: u64,
+}
+
+/// One frame's change to [`PressureTotals`].
+fn total_deltas(
+    budget_refused: u64,
+    space_refused: u64,
+    card: Option<Figures>,
+    level_before: u32,
+    level_after: u32,
+) -> PressureTotals {
+    PressureTotals {
+        budget_refusals: budget_refused,
+        space_refusals: space_refused,
+        over_target_samples: u64::from(card.is_some_and(|f| f.used > f.target())),
+        at_budget_samples: u64::from(card.is_some_and(|f| f.budget != 0 && f.used >= f.budget)),
+        raises: u64::from(level_after > level_before),
+        lowerings: u64::from(level_after < level_before),
+    }
+}
+
+struct TotalCounters {
+    budget_refusals: AtomicU64,
+    space_refusals: AtomicU64,
+    over_target_samples: AtomicU64,
+    at_budget_samples: AtomicU64,
+    raises: AtomicU64,
+    lowerings: AtomicU64,
+}
+
+impl TotalCounters {
+    const NEW: Self = Self {
+        budget_refusals: AtomicU64::new(0),
+        space_refusals: AtomicU64::new(0),
+        over_target_samples: AtomicU64::new(0),
+        at_budget_samples: AtomicU64::new(0),
+        raises: AtomicU64::new(0),
+        lowerings: AtomicU64::new(0),
+    };
+
+    fn add(&self, d: PressureTotals) {
+        self.budget_refusals.fetch_add(d.budget_refusals, Relaxed);
+        self.space_refusals.fetch_add(d.space_refusals, Relaxed);
+        self.over_target_samples.fetch_add(d.over_target_samples, Relaxed);
+        self.at_budget_samples.fetch_add(d.at_budget_samples, Relaxed);
+        self.raises.fetch_add(d.raises, Relaxed);
+        self.lowerings.fetch_add(d.lowerings, Relaxed);
+    }
+
+    fn read(&self) -> PressureTotals {
+        PressureTotals {
+            budget_refusals: self.budget_refusals.load(Relaxed),
+            space_refusals: self.space_refusals.load(Relaxed),
+            over_target_samples: self.over_target_samples.load(Relaxed),
+            at_budget_samples: self.at_budget_samples.load(Relaxed),
+            raises: self.raises.load(Relaxed),
+            lowerings: self.lowerings.load(Relaxed),
+        }
+    }
+}
+
+static TOTAL: TotalCounters = TotalCounters::NEW;
+
+/// The pressure events since the start (none reset).
+pub(crate) fn pressure_totals() -> PressureTotals {
+    TOTAL.read()
+}
+
 /// Steps the pressure once for the title's frame `frame`; called as the
 /// frame begins (`crate::frame`). A second call for the same frame does
 /// nothing.
@@ -485,7 +561,10 @@ pub(crate) fn pressure_tick(frame: u64) {
     let card_floor = card.as_ref().map_or(0, Figures::pressure_floor);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     let shortage = shortage(refused, delta.space, budget, next_budget);
-    if let Some(level) = p.step(Sample { refused: shortage, pool_milli, card_floor }) {
+    let level_before = p.level;
+    let stepped = p.step(Sample { refused: shortage, pool_milli, card_floor });
+    TOTAL.add(total_deltas(delta.budget, delta.space, card, level_before, p.level));
+    if let Some(level) = stepped {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -570,6 +649,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
     #[cfg(not(windows))]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = [None::<u64>; 4];
+    let totals = pressure_totals();
     tracing::info!(
         pools = %pools,
         ram_mb,
@@ -585,6 +665,12 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         at_budget_samples = interval.at_budget,
         min_headroom_mb = interval.min_headroom_mb,
         window_refused = interval.refused,
+        budget_refusals_total = totals.budget_refusals,
+        space_refusals_total = totals.space_refusals,
+        over_target_samples_total = totals.over_target_samples,
+        at_budget_samples_total = totals.at_budget_samples,
+        pressure_raises_total = totals.raises,
+        pressure_lowerings_total = totals.lowerings,
         heaps_mb = mb(heaps),
         taken_mb = mb(taken),
         kept_mb = mb(crate::mips::kept_bytes()),
@@ -1279,5 +1365,53 @@ mod tests {
             run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
         }
         assert!(p.bounces <= MOST_BOUNCES);
+    }
+
+    #[test]
+    fn pressure_totals_count_eight_gb_refusals_and_over_target_samples() {
+        let card = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: EIGHT_GB_BUDGET };
+        let d = total_deltas(4, 2, Some(card), 0, 1);
+        assert_eq!(
+            d,
+            PressureTotals {
+                budget_refusals: 4,
+                space_refusals: 2,
+                over_target_samples: 1,
+                at_budget_samples: 1,
+                raises: 1,
+                lowerings: 0,
+            }
+        );
+        let down = total_deltas(0, 0, None, 2, 1);
+        assert_eq!(down, PressureTotals { lowerings: 1, ..PressureTotals::default() });
+        let totals = TotalCounters::NEW;
+        totals.add(d);
+        totals.add(down);
+        assert_eq!(
+            totals.read(),
+            PressureTotals {
+                budget_refusals: 4,
+                space_refusals: 2,
+                over_target_samples: 1,
+                at_budget_samples: 1,
+                raises: 1,
+                lowerings: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn an_eight_gb_card_refuses_growth_at_its_target() {
+        let budget = EIGHT_GB_BUDGET;
+        let base = Figures { budget, system: budget, used: 0 };
+        let target = base.target();
+        let f = Figures { used: target, ..base };
+        let at_target = Look { figures: Some(f), ..Look::default() };
+        assert!(!may_grow_after(at_target, None, 0, 1));
+        assert!(may_grow_after(at_target, None, 0, 0));
+        let over = Figures { used: target + 1, ..f };
+        let over_target = Look { figures: Some(over), ..Look::default() };
+        assert!(!may_grow_after(over_target, None, 0, 0));
+        assert!(!fits_growth(target, f.used, 0, 0, 0, 1));
     }
 }
