@@ -1269,8 +1269,8 @@ fn resolve_bindings_path(
             return (cand.clone(), true);
         }
     }
-    // None exist yet: prefer package root if `vodka.exe` lives in `bin\` beside
-    // `options.ini` or `series-x.cmd`, else beside `vodka.exe`, else `%LOCALAPPDATA%\larp`.
+    // None exist yet: prefer package root if `koelsch.exe` lives in `bin\` beside
+    // `options.ini` or `series-x.cmd`, else beside `koelsch.exe`, else `%LOCALAPPDATA%\larp`.
     if let Some(root) = parent_root
         && (root.join("options.ini").is_file() || root.join("series-x.cmd").is_file())
     {

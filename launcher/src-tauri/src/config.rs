@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::settings::{self, DEFAULT, SETTINGS};
 
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
+pub const CORE_EXE: &str = "koelsch.exe";
+pub const LEGACY_CORE_EXE: &str = "vodka.exe";
 pub const THEME_TOKENS: &[&str] = &[
     "bg",
     "bg-elevated",
@@ -36,7 +38,7 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub bindings: PathBuf,
     pub shader_replace: PathBuf,
-    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside vodka.exe.
+    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside koelsch.exe.
     pub mods_dir: PathBuf,
 }
 
@@ -602,29 +604,46 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(windows,test))]
-pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
-    let is_legacy_name = paths
-        .larp_exe
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
-    if is_legacy_name
+/// Move a saved legacy core path (`larp.exe` or `vodka.exe`) to its sibling
+/// `koelsch.exe` when that file exists. Shared by Windows and Linux startup.
+pub fn migrate_legacy_core(paths: &mut Paths) -> bool {
+    let saved = paths.larp_exe.file_name().and_then(|n| n.to_str());
+    let is_larp = saved.is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
+    let is_legacy = is_larp
+        || saved.is_some_and(|n| n.eq_ignore_ascii_case(LEGACY_CORE_EXE));
+    if is_legacy
         && let Some(parent) = paths.larp_exe.parent()
     {
-        let sibling = parent.join("vodka.exe");
-        if sibling.is_file() {
-            paths.larp_exe = sibling;
+        let core = parent.join(CORE_EXE);
+        if core.is_file() {
+            paths.larp_exe = core;
             return true;
         }
+        if is_larp {
+            let legacy = parent.join(LEGACY_CORE_EXE);
+            if legacy.is_file() {
+                paths.larp_exe = legacy;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(any(windows,test))]
+pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
+    if migrate_legacy_core(paths) {
+        return true;
     }
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
-        if beside_vodka.is_file() {
-            paths.larp_exe = beside_vodka;
-            return true;
+        for name in [CORE_EXE, LEGACY_CORE_EXE] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                paths.larp_exe = candidate;
+                return true;
+            }
         }
     }
     false
@@ -643,7 +662,7 @@ mod tests {
         assert!(check_runner_names(game, Some(alias)).is_err());
         assert!(check_runner_names(alias, Some(launcher)).is_err());
         assert!(check_runner_names(launcher, None).is_err());
-        assert!(check_runner_names(alias, Some(Path::new("vodka.exe"))).is_ok());
+        assert!(check_runner_names(alias, Some(Path::new(CORE_EXE))).is_ok());
     }
 
     #[test]
@@ -799,18 +818,24 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_larp_exe_to_vodka_exe() {
+    fn migrates_legacy_larp_and_vodka_exe_to_koelsch_exe() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("larp.exe");
         let vodka = dir.path().join("vodka.exe");
+        let koelsch = dir.path().join(CORE_EXE);
         fs::write(&legacy, b"old").unwrap();
         fs::write(&vodka, b"new").unwrap();
         let mut paths = Paths {
-            larp_exe: legacy,
+            larp_exe: vodka.clone(),
             ..Paths::default()
         };
+        assert!(!migrate_core_exe(&mut paths, None));
+        fs::write(&koelsch, b"newest").unwrap();
         assert!(migrate_core_exe(&mut paths, None));
-        assert_eq!(paths.larp_exe, vodka);
+        assert_eq!(paths.larp_exe, koelsch);
+        paths.larp_exe = legacy;
+        assert!(migrate_core_exe(&mut paths, None));
+        assert_eq!(paths.larp_exe, dir.path().join(CORE_EXE));
     }
 
     #[test]

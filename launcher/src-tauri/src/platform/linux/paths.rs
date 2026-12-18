@@ -240,7 +240,7 @@ impl Install {
             );
         }
         ensure!(
-            dev || root.join("vodka.exe").is_file(),
+            dev || root.join("koelsch.exe").is_file(),
             "Extract the complete Linux package beside the launcher"
         );
         let mut install = Self {
@@ -264,7 +264,7 @@ impl Install {
         ensure!(
             paths.next().is_none()
                 && install.core.canonicalize()? == install.core
-                && (dev || install.core == root.join("vodka.exe")),
+                && (dev || install.core == root.join("koelsch.exe")),
             "The runtime is outside this installation"
         );
         if !dev && pack.as_os_str().is_empty() && env.value("LARP_SHADER_REPLACE").is_none() {
@@ -379,9 +379,14 @@ pub(crate) fn check_path(key: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// When a package is moved, refresh a missing core from the trusted layout.
-/// A still-present external selection requires explicit user resolution.
+/// Move a legacy saved core path to the sibling `koelsch.exe` after an
+/// in-place upgrade. When a package is moved, refresh a missing core from the
+/// trusted layout. A still-present external selection requires explicit user
+/// resolution.
 pub(crate) fn migrate_core(paths: &mut crate::config::Paths, _: Option<&Path>) -> bool {
+    if crate::config::migrate_legacy_core(paths) {
+        return true;
+    }
     if paths.larp_exe.is_file() {
         return false;
     }

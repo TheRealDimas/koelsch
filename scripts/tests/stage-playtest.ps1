@@ -92,7 +92,7 @@ class Local(Offline):
         game = self.root / "game"
         game.mkdir()
         (game / GAME).write_bytes(b"inert")
-        self.paths = dict(larpExe=str(self.old / "vodka.exe"), gameDir=str(game),
+        self.paths = dict(larpExe=str(self.old / "koelsch.exe"), gameDir=str(game),
                           cacheDir=str(self.root / "cache"), dataDir=str(self.root / "data"), shaderReplace="")
         self.config = self.base / CONFIG
         self.original = b"\xef\xbb\xbf" + proof.canonical(dict(paths=self.paths, extra=[2**60 + 1, "\u03bb"])) + b"\r\n"
@@ -277,7 +277,7 @@ class Local(Offline):
     def test_restore_identity(self):
         receipt = self.execute(code=0)
         journal = proof.read(receipt)
-        for file in [receipt.parent / BACKUP, self.old / "vodka.exe", self.old / "shader-replace" / SHADOW,
+        for file in [receipt.parent / BACKUP, self.old / "koelsch.exe", self.old / "shader-replace" / SHADOW,
                      Path(journal["new"]), self.config]:
             original = file.read_bytes()
             file.write_bytes(original + b"x")
@@ -286,7 +286,7 @@ class Local(Offline):
             self.assertEqual(self.config.read_bytes(), before)
             file.write_bytes(original)
         self.execute(receipt, 0)
-        (self.old / "vodka.exe").unlink()
+        (self.old / "koelsch.exe").unlink()
         self.execute(receipt)
 
     def test_interrupted_swap(self):

@@ -92,7 +92,7 @@ def provenance(build, pkg):
 def translation(dist, manifest):
     # Compare the checked private shader-manifest output with the embedded table.
     # The shader-key subcommand verifies table checksums and the source digest.
-    exe = dist / "vodka-win64/vodka.exe"
+    exe = dist / "vodka-win64/koelsch.exe"
     with tempfile.TemporaryDirectory() as temp:
         out = native([exe, "shader-key", "--diff", manifest.parent, "--require-equal"], cwd=temp)
     require(re.search(r"key manifest [0-9a-f]{16} profiles \S+ programs [1-9]\d*", out),

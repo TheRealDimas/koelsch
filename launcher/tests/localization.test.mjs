@@ -562,8 +562,8 @@ function requiredMessages() {
     "Enabled in Windows settings but still inactive on this card. You may need to restart Windows.",
     "Enabled in Windows settings. The current state could not be checked.",
     "Disabled in Windows settings. The current state could not be checked.",
-    "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets).",
-    "Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
+    "The driver's shader heap is raised for koelsch.exe (fewer 0x887A0005 device resets).",
+    "Missing shader-replace folder next to koelsch.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
     "Downloading official archive",
     "Verifying archive files",
     "Installing verified files",
@@ -585,7 +585,7 @@ function requiredMessages() {
   const finished = completion.match(/format!\("([^"]+)", kind\.label\(\)\)/)[1]
   const kindLabels = processSource.match(/fn label\(self\).*?match self \{([^}]+)}/s)[1]
   for (const [, label] of kindLabels.matchAll(/Self::\w+ => "([^"]+)"/g)) required.add(finished.replace('{}', label))
-  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NVIDIA Reflex|KOELSCH|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|MB|GB|MiB|GiB|vodka\.exe)$/
+  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NVIDIA Reflex|KOELSCH|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|MB|GB|MiB|GiB|(?:koelsch|vodka)\.exe)$/
   return [...required].filter(key => /[a-z]/i.test(key) && !brands.test(key))
 }
 
@@ -621,7 +621,7 @@ test('startup recovery renders localized notices and opens only the relevant des
     commitCapturedKey: token => calls.push(['binding', token]),
     t, esc, backendText, tx: (...args) => esc(t(...args)), icons: {}, notice: undefined,
     setupChecks: [{ fix: true }], isBulkSetupFix: () => true,
-    config: { paths: { gameDir: 'F:/old', larpExe: 'F:/vodka.exe' } },
+    config: { paths: { gameDir: 'F:/old', larpExe: 'F:/koelsch.exe' } },
     pathFields: [{ key: 'gameDir', label: 'Game Folder' }], updateInstalling: false, updateRevision: 0,
     tab: 'Play', capturingBind: {}, runtimeBusy: false, runtimeRequest: 0, renderPane() {},
     el(id) {
@@ -1013,11 +1013,11 @@ test('Bindings: saving a stale edit explains how to recover in each language', a
 })
 
 test('Play: the missing shader-replace launch error is localized and keeps its path', async () => {
-  const literal = /"(Missing 'shader-replace' folder next to vodka\.exe \(\{\}\)\.[^"]*)"/.exec(read('../src-tauri/src/process/environment.rs'))?.[1]
+  const literal = /"(Missing 'shader-replace' folder next to koelsch\.exe \(\{\}\)\.[^"]*)"/.exec(read('../src-tauri/src/process/environment.rs'))?.[1]
   assert.ok(literal, 'The launch environment no longer sends this message')
   const path = 'F:\\Games (SSD)\\KOELSCH\\shader-replace'
   const message = literal.replace('{}', path)
-  const key = 'Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.'
+  const key = 'Missing shader-replace folder next to koelsch.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.'
   await setLanguage('en', null)
   assert.equal(backendText(message), message)
   for (const code of languages) {

@@ -256,7 +256,7 @@ impl Look {
 /// Theme palette for all in-game overlays (F9 performance HUD, F10 settings
 /// menu, and pipeline compilation banner). Mirrors the VODKA launcher's CSS
 /// design tokens (`launcher/src/theme.css`), defaulting to **Ember** (dark
-/// volcanic charcoal & orange) and overridable via `LARP_OVERLAY_THEME`.
+/// volcanic charcoal & red) and overridable via `LARP_OVERLAY_THEME`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverlayPalette {
     bg: [u8; 3],
@@ -300,7 +300,7 @@ impl OverlayPalette {
         fg: [0xf5, 0xf2, 0xee],
         fg_muted: [0xa8, 0x9f, 0x96],
         fg_subtle: [0x73, 0x6a, 0x62],
-        accent: [0xf9, 0x73, 0x16],
+        accent: [0xef, 0x44, 0x44],
         ok: [0x4a, 0xde, 0x80],
         warn: [0xfb, 0xbf, 0x24],
         danger: [0xf8, 0x71, 0x71],
@@ -1533,6 +1533,7 @@ mod theme_tests {
 
     #[test]
     fn overlay_palette_parses_presets_and_token_overrides() {
+        assert_eq!(OverlayPalette::EMBER.accent, [0xef, 0x44, 0x44]);
         assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);

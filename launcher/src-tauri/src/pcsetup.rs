@@ -178,8 +178,8 @@ impl SidecarRepair {
         match self {
             Self::Nothing | Self::Restored(_) => None,
             Self::OtherRuntime(runtime) => Some(format!(
-                ". Missing declarations were not restored because the selected vodka.exe is {} and this launcher is build {}. \
-                 Select vodka.exe and shader-replace from the same release as this launcher.",
+                ". Missing declarations were not restored because the selected koelsch.exe is {} and this launcher is build {}. \
+                 Select koelsch.exe and shader-replace from the same release as this launcher.",
                 runtime.describe(),
                 env!("VODKA_BUILD_ID"),
             )),
@@ -991,7 +991,7 @@ mod shared_tests {
         remove_sidecars(&bundled);
         let before = listing(&bundled);
         config.paths.shader_replace.clear();
-        config.paths.larp_exe = temp.path().join("vodka.exe");
+        config.paths.larp_exe = temp.path().join("koelsch.exe");
         repair_bundled_promoted_sidecars(&config, temp.path());
         assert_eq!(listing(&bundled), before);
         let check = check_shader_replace(&config, temp.path());

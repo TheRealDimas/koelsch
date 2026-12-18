@@ -652,7 +652,7 @@ mod sampler {
     /// A pool's colour, harmonized with the VODKA launcher theme palette.
     fn colour(pool: Pool) -> [u8; 3] {
         match pool {
-            Pool::Streamed => [0xf9, 0x73, 0x16],   // Ember orange
+            Pool::Streamed => [0xef, 0x44, 0x44],   // Ember red
             Pool::Textures => [0xfb, 0xbf, 0x24],   // Warm amber
             Pool::Copies => [0x4a, 0xde, 0x80],     // Ready green
             Pool::FedHeap => [0x38, 0xbd, 0xf8],    // Crisp sky

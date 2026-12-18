@@ -34,7 +34,7 @@ FRAME = re.compile(
 )
 WORLD_CAPTURE = re.compile(r"capture: the first frame of 500 draws or more")
 FIELD = re.compile(r'(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=("(?:[^"\\]|\\.)*"|[^\s]+)')
-BUILD = re.compile(r"vodka build")
+BUILD = re.compile(r"(?:koelsch|vodka) build")
 
 
 def parse_stamp(text):

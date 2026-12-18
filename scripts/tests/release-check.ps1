@@ -118,7 +118,7 @@ class Release(Offline):
             self.assertEqual((code, doc["exitCode"], doc["verdict"]), (2, 2, "INVALID"))
             self.assertEqual(doc["reasons"], ["release/" + check], doc["checks"])
             self.assertEqual(doc["checks"][-1]["id"], check)
-        for file in (archive, tree / "vodka.exe", tree / "shader-replace/nvidia-od" / SHADOW):
+        for file in (archive, tree / "koelsch.exe", tree / "shader-replace/nvidia-od" / SHADOW):
             original = file.read_bytes()
             file.write_bytes(original + b"x")
             rejected(CASES["REBUILD"]["reason"])
@@ -147,7 +147,7 @@ class Release(Offline):
         dist = self.root / "dist"
         archive = distribution(dist)
         inc = dist / "delete.nsh"
-        inc.write_text('Delete "$INSTDIR\\vodka.exe"\n')
+        inc.write_text('Delete "$INSTDIR\\koelsch.exe"\n')
         icon = REPO / "launcher/src-tauri/icons/icon.ico"
         native([nsis, "/V2", "/DVERSION=0.7.8", f"/DPAYLOAD={dist / 'vodka-win64'}",
                 f"/DICON={icon}", f"/DOUTFILE={dist / SETUP}", f"/DUNINSTALL_FILES={inc}",

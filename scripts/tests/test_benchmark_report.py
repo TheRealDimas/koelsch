@@ -31,7 +31,7 @@ def interval_line(frames, shortest, median, p95, p99, longest, total_us):
 
 
 LOG = (
-    "2026-12-18T12:00:00.000000Z  INFO larp: vodka build version=0.8.0 build=abc123\r\n"
+    "2026-12-18T12:00:00.000000Z  INFO larp: koelsch build version=0.8.0 build=abc123\r\n"
     "2026-12-18T12:00:02.000000Z  INFO larp_gpu: " + frame_line(30.0, 33.3, 12.0, 14.0, 120, 3, 1, 7).strip() + "\r\n"
     "2026-12-18T12:00:05.000000Z  INFO larp_gpu: " + interval_line(120, 28.0, 32.0, 40.0, 55.0, 90.0, 3_840_000).strip() + "\r\n"
     "2026-12-18T12:00:10.500000Z  INFO larp_gpu::capture: capture: the first frame of 500 draws or more frame=900 frames 902 and 906 are captured\r\n"

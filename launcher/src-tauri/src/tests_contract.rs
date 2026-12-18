@@ -126,21 +126,21 @@ fn initial_paths_distinguish_working_directory_portable_and_base() {
             assert!(!use_legacy_directory(&install, false));
             fs::create_dir(install.join("cache")).unwrap();
             fs::create_dir(install.join("data")).unwrap();
-            fs::write(install.join("vodka.exe"), "").unwrap();
+            fs::write(install.join("koelsch.exe"), "").unwrap();
             fs::write(install.join(GAME_EXE), "").unwrap();
             assert_eq!(initial().game_dir, install);
             assert_eq!(initial().data_dir, install.join("data"));
 
             fs::write(game.join(GAME_EXE), "").unwrap();
             fs::write(game.join("bindings.ini"), "").unwrap();
-            fs::write(game.join("vodka.exe"), "").unwrap();
+            fs::write(game.join("koelsch.exe"), "").unwrap();
             fs::create_dir(game.join("data")).unwrap();
             fs::create_dir(game.join("cache")).unwrap();
             assert_eq!(
                 initial(),
                 Paths {
                     game_dir: game.clone(),
-                    larp_exe: install.join("vodka.exe"),
+                    larp_exe: install.join("koelsch.exe"),
                     bindings: game.join("bindings.ini"),
                     data_dir: game.join("data"),
                     cache_dir: install.join("cache"),
@@ -199,7 +199,7 @@ fn initial_environment_beats_discovery_but_saved_paths_win_on_reload() {
 
 #[test]
 #[cfg(windows)]
-fn migration_prefers_legacy_sibling_and_persists_repairs() {
+fn migration_prefers_koelsch_and_keeps_legacy_sibling_fallback() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let file = root.join("launcher-config.json");
@@ -217,6 +217,13 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
     paths.larp_exe = old.join("missing.exe");
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
     assert_eq!(paths.larp_exe, root.join("vodka.exe"));
+    fs::write(root.join("koelsch.exe"), "").unwrap();
+    paths.larp_exe = old.join("missing.exe");
+    assert!(config::migrate_core_exe(&mut paths, Some(root)));
+    assert_eq!(paths.larp_exe, root.join("koelsch.exe"));
+    paths.larp_exe = root.join("vodka.exe");
+    assert!(config::migrate_core_exe(&mut paths, Some(root)));
+    assert_eq!(paths.larp_exe, root.join("koelsch.exe"));
 
     for (workers, clamped) in [(0, 0), (1, 5), (5, 5), (6, 6), (7, 7), (8, 8), (99, 8)] {
         fs::write(
