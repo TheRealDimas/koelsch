@@ -989,7 +989,11 @@ fn header(body: &[u8]) -> Option<(Shaders, Option<&[u8]>)> {
 }
 
 fn record_key(shaders: &[(&str, String)], graphics: Option<&GraphicsState>) -> String {
-    super::make::key_of(shaders.iter().map(|(stage, hash)| (*stage, hash.as_str())), graphics)
+    let names: Vec<_> = shaders
+        .iter()
+        .map(|(stage, hash)| (*stage, crate::lighting::variant_hash(hash)))
+        .collect();
+    super::make::key_of(names.iter().map(|(stage, hash)| (*stage, hash.as_ref())), graphics)
 }
 
 /// The save index reuses the record buffer. Decode directly from that borrow.

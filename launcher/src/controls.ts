@@ -678,7 +678,7 @@ export const postfxFields: string[] = [
 ]
 
 /** World detail & population: lower to cut CPU load in the city (applied live). */
-export const worldFields: string[] = ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']
+export const worldFields: string[] = ['texture_streaming_speed', 'texture_detail', 'draw_scale', 'crowd_density', 'traffic_density', 'lighting_raytracing_quality']
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
@@ -755,6 +755,7 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler: '',
   upscaler_mode: 'Auto selects Quality on Series S and Performance on Series X.',
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
+  lighting_raytracing_quality: 'Standard is fastest. High smooths more ray-tracing noise. Ultra / Path-Enhanced uses the strongest denoising and halo cleanup on supported RT hardware.',
   neural_rendering: 'Experimental DLSS 5 lighting and detail, off by default. Requires native Windows, a current driver and an active upscaler. Get Runtimes under System. RTX 50 uses NVIDIA-signed dlss/nvngx_dlssnr.dll. RTX 20/30/40 uses unsigned openNR dlss-nr-compat/nvngx_dlssnr.dll, verified by SHA-256. Reduces FPS and uses more VRAM.',
   neural_rendering_scale: 'At 25%, the model processes fewer pixels, but lighting and fine detail may look softer. Display resolution stays the same.',
   upscaler_sharpening: '',
@@ -764,6 +765,7 @@ export const friendlyDescriptions: Record<string, string> = {
   reflex: 'Reduces the delay between input and what you see.',
   frame_warp: 'Experimental. Adjusts the camera just before display without moving the HUD. Requires an NVIDIA RTX GPU, nvngx_latewarp.dll (install via Get Runtimes under System) and an active upscaler. Works without Frame Generation or with DLSS Frame Generation. FSR and XeSS Frame Generation are unsupported. Off by default.',
   frame_warp_reach: 'Limits how far Frame Warp can rotate each frame. The default of 1.9° matches the NGX single-pass gather kernel. Higher values may cause artifacts at the edges of the screen.',
+  texture_streaming_speed: 'Uses free video memory and disk speed to load textures sooner. Balanced saves VRAM, Fast / SSD loads ahead, and Ultra / NVMe + ReBAR uses zero-copy uploads when supported.',
   texture_detail: 'Lower this if you run out of video memory.',
   decoration_resolution_shift: '0 keeps tattoos and decals at full resolution. Each step halves the resolution, down to 1/8 at 3. Restart the game to apply.',
   motion_blur: '',
@@ -881,6 +883,11 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'off', label: 'Off' },
     { value: 'on', label: 'On' },
     { value: 'boost', label: 'Boost' },
+  ],
+  texture_streaming_speed: [
+    { value: 'default', label: 'Balanced', matches: ['default', 'balanced'] },
+    { value: 'fast / ssd', label: 'Fast / SSD' },
+    { value: 'ultra / nvme + rebar', label: 'Ultra / NVMe + ReBAR' },
   ],
   texture_detail: [
     { value: 'default', label: 'Full', matches: ['default', 'full'] },

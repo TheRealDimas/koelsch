@@ -25,6 +25,12 @@ const profiles = [
 ]
 
 // Adapted from recompdev/tequila v0.3.0 (49973e7, GPL-3.0) and LMB v0.6.3.
+// Series X and PS5 Pro enable smooth PCSS penumbra filtering; Pro adds the full detail set.
+export const seriesXDetail: Values = {
+  shadow_soft_shadows: 'high',
+  lighting_raytracing_quality: 'high',
+}
+
 // Only the console selector owns these detail overrides.
 export const proDetail: Values = {
   bvh_quality: 'ultra',
@@ -37,6 +43,7 @@ export const proDetail: Values = {
   directional_shadow_quality: 'high',
   local_shadow_quality: 'high',
   shadow_soft_shadows: 'high',
+  lighting_raytracing_quality: 'ultra / path-enhanced',
   directional_screen_space_shadow_quality: '2',
   lighting_quality: 'high',
   particle_quality: 'high',
@@ -99,7 +106,10 @@ export function consoleProfileEdit(id: string, from = activeConsoleProfile()): G
   }
   const pro = id === 'ps5-pro'
   if (!pro && from !== 'ps5-pro') {
-    return { launch: { console: id }, settings: {} }
+    return {
+      launch: { console: id },
+      settings: id === 'series-x' ? { ...seriesXDetail } : {},
+    }
   }
   const nvidia = isNvidiaGpu()
   const dlss = nvidia && ['default', 'dlss'].includes(settingValue('upscaler'))

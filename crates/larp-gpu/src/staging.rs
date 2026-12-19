@@ -28,10 +28,27 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 use crate::host::host;
 
-/// Bytes of an upload arena.
+/// Bytes of an upload arena on cards below 10 GiB.
 const ARENA: u64 = 16 << 20;
+/// Dedicated VRAM from which the copy-queue upload ring grows fourfold.
+const VRAM_LARGE: u64 = 10 << 30;
 /// An upload of more than this gets a buffer of its own.
 const ARENA_PIECE_MOST: u64 = 4 << 20;
+
+/// Ring-buffer arena bytes for `base` at `vram` bytes of dedicated memory:
+/// four times `base` from 10 GiB (64 MiB, giving 256-320 MiB rings once
+/// spares are counted).
+pub(crate) fn upload_arena_bytes(base: u64, vram: u64) -> u64 {
+    if vram >= VRAM_LARGE { base * 4 } else { base }
+}
+
+/// Arena bytes for a `Staging` of this kind: only the dedicated copy-queue
+/// upload ring ([`Staging::ring`]) grows on large cards. The fed-heap
+/// shards and coalescers keep the 16 MiB base so their many owners do not
+/// multiply the ring.
+fn arena_bytes_for(ring: bool, vram: u64) -> u64 {
+    if ring { upload_arena_bytes(ARENA, vram) } else { ARENA }
+}
 /// Maximum number of idle spare arenas retained per [`Staging`] after each sweep (#1403).
 const MAX_IDLE_ARENAS: usize = 4;
 const IDLE_MS: u64 = 5_000;
@@ -60,7 +77,7 @@ struct Arena<B = ID3D12Resource> {
 impl<B> Arena<B> {
     fn append(&mut self, piece: u64) -> u64 {
         let at = self.used;
-        debug_assert!(at + piece <= ARENA);
+        debug_assert!(at + piece <= ARENA * 4);
         self.used += piece;
         self.usage.waiting += 1;
         self.usage.idle_since = None;
@@ -98,6 +115,8 @@ pub(crate) struct Staging<B = ID3D12Resource> {
     name: &'static str,
     /// Told of every upload buffer made: whether an arena, and its bytes.
     made: fn(bool, u64),
+    /// Whether this is the dedicated copy-queue ring, which grows on large cards.
+    ring: bool,
 }
 
 // SAFETY: the arenas' mappings are written only by the holder of the
@@ -106,6 +125,10 @@ pub(crate) struct Staging<B = ID3D12Resource> {
 unsafe impl<B: Send> Send for Staging<B> {}
 
 impl<B> Staging<B> {
+    fn arena_bytes(&self) -> u64 {
+        arena_bytes_for(self.ring, crate::host::adapter_vram())
+    }
+
     /// Adapted from @frizzynero's Whiskey v0.1.1. When the current arena
     /// fills, prefer the tightest unused tail over restarting a free arena.
     /// A waiting or in-flight prefix is never rewound, even for an exact fit.
@@ -121,7 +144,7 @@ impl<B> Staging<B> {
                 if !tails {
                     break;
                 }
-            } else if tails && a.used + piece <= ARENA && best.is_none_or(|(_, used)| a.used >= used) {
+            } else if tails && a.used + piece <= self.arena_bytes() && best.is_none_or(|(_, used)| a.used >= used) {
                 best = Some((i, a.used));
             }
         }
@@ -134,14 +157,14 @@ impl<B> Staging<B> {
     }
 
     fn has_room(&self, piece: u64) -> bool {
-        self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= ARENA)
+        self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= self.arena_bytes())
     }
 
     /// Select backing for the aligned cut. Keep the original length for
     /// a dedicated allocation if an arena cannot be made.
     fn prepare_cut(&mut self, len: u64) -> Result<u64, Want> {
-        let (name, made) = (self.name, self.made);
-        let want = |own| Want { len, own, name, made };
+        let (name, made, arena) = (self.name, self.made, self.arena_bytes());
+        let want = |own| Want { len, own, name, made, arena };
         if len > ARENA_PIECE_MOST {
             return Err(want(true));
         }
@@ -203,7 +226,13 @@ impl Staging {
     /// No arenas yet. `name`: what its arenas are called on the host;
     /// `made`: told of each upload buffer made (whether an arena, bytes).
     pub(crate) const fn new(name: &'static str, made: fn(bool, u64)) -> Staging {
-        Staging { arenas: Vec::new(), current: None, name, made }
+        Staging { arenas: Vec::new(), current: None, name, made, ring: false }
+    }
+
+    /// The dedicated copy-queue upload ring, whose arenas grow fourfold from
+    /// 10 GiB of dedicated VRAM ([`upload_arena_bytes`]).
+    pub(crate) const fn ring(name: &'static str, made: fn(bool, u64)) -> Staging {
+        Staging { arenas: Vec::new(), current: None, name, made, ring: true }
     }
 
     /// Upload memory for `len` bytes: from an arena, or a buffer of its own
@@ -279,11 +308,12 @@ pub(crate) struct Want {
     own: bool,
     name: &'static str,
     made: fn(bool, u64),
+    arena: u64,
 }
 
 impl Want {
     fn bytes(&self) -> u64 {
-        if self.own { self.len } else { ARENA }
+        if self.own { self.len } else { self.arena }
     }
 
     /// A close must capture the bytes now, before the caller reuses them.
@@ -349,6 +379,7 @@ mod tests {
             current: Some(0),
             name: "tail test",
             made: |_, _| {},
+            ring: false,
         };
         let i = staging.next_arena(32, 8, true).unwrap();
         assert_eq!(i, 3);
@@ -371,6 +402,7 @@ mod tests {
             current: None,
             name: "tail selection",
             made: |_, _| {},
+            ring: false,
         };
         assert_eq!(staging.next_arena(32, 2, true), Some(4));
         assert_eq!(staging.arenas[1].as_ref().unwrap().used, ARENA - 8);
@@ -388,6 +420,7 @@ mod tests {
             current: None,
             name: "tail test",
             made: |_, _| {},
+            ring: false,
         };
         assert_eq!(staging.next_arena(32, 12, true), Some(0));
         assert_eq!(staging.arenas[0].as_mut().unwrap().append(32), ARENA - 32);
@@ -413,6 +446,7 @@ mod tests {
             current: Some(0),
             name: "tail test",
             made: |_, _| {},
+            ring: false,
         };
         let want = staging.prepare_cut(17).unwrap_err();
         let mut attempts = Vec::new();
@@ -424,6 +458,16 @@ mod tests {
         assert_eq!(size, Some(17));
         assert_eq!(staging.current, Some(0));
         assert_eq!(staging.arenas[1].as_ref().unwrap().used, ARENA - 16);
+    }
+
+    #[test]
+    fn large_cards_get_fourfold_copy_queue_upload_arenas() {
+        assert_eq!(arena_bytes_for(true, 0), ARENA);
+        assert_eq!(arena_bytes_for(true, (10 << 30) - 1), ARENA);
+        assert_eq!(arena_bytes_for(true, 10 << 30), ARENA * 4);
+        assert_eq!(arena_bytes_for(true, 12 << 30), 64 << 20);
+        // The fed-heap shards and coalescers keep the base arena.
+        assert_eq!(arena_bytes_for(false, 24 << 30), ARENA);
     }
 
     #[test]
@@ -490,6 +534,7 @@ mod tests {
             current: Some(3),
             name: "test upload",
             made: |_, _| {},
+            ring: false,
         };
         let released = staging.trim(10, IDLE_MS + 1);
         assert_eq!(released, vec![4, 9, 10]);

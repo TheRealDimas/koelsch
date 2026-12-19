@@ -929,7 +929,10 @@ fn spawn_workers<'scope, 'env: 'scope>(
     work: impl Fn() + Copy + Send + 'scope,
 ) -> std::io::Result<()> {
     for _ in 0..threads {
-        larp_gpu::pipeline::worker_builder().spawn_scoped(scope, work)?;
+        larp_gpu::pipeline::worker_builder().spawn_scoped(scope, move || {
+            larp_gpu::pipeline::mark_offline_worker();
+            work();
+        })?;
     }
     Ok(())
 }
@@ -970,7 +973,7 @@ mod prepare;
 mod warm;
 pub(crate) use journal::{activate_startup_journal, install_startup_journal};
 pub use prepare::{PrepareMode, prepare_shaders};
-pub use warm::warm;
+pub use warm::{PrewarmLevel, warm};
 
 // Adapted from readmet3xt-lab/Beer-by-Foxhound 3a862ed (GPL-3.0-or-later).
 #[derive(Default)]

@@ -5,6 +5,7 @@ import { backendText } from './backend-text'
 import { confirmAction } from './confirm'
 import { fovSetting, hdrSliderFields, pathsReady, percentageKeys, titleSwitchOff } from './controls'
 import { setNotice } from './feedback'
+import { ShaderStats } from './shaderStats'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
 import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
@@ -31,7 +32,7 @@ import { activeConsoleProfile, applyConsoleProfile, applyHandheldProfile, applyP
 import { applyHandheldUi, initHandheld, updateHandheldPill, handheldOnBattery } from './handheld'
 import { clearTrimUndo } from './vram-fit'
 import { focusActiveCopy, pathKey } from './pages/library'
-import { copyNeedsPrewarm, prewarmMode, updatePrewarmProgress } from './prewarm'
+import { copyNeedsPrewarm, prewarmLevel, prewarmMode, updatePrewarmProgress } from './prewarm'
 import { refreshSaveSources } from './pages/saves'
 import {
   selectSettingsSection,
@@ -93,6 +94,7 @@ import {
   type LogFilter,
   type Paths,
   type PresetId,
+  type PrewarmLevel,
   type ProcessKind,
   type RuntimeProgress,
   type SettingsTab,
@@ -240,6 +242,41 @@ function prewarmBusy(): boolean {
   return !!state.prewarmPath || !!state.process?.active || state.starting || state.stopping || state.updateInstalling || !!state.setupBusy || state.runtimeBusy
 }
 
+let clearingPrewarmCache = false
+
+async function clearPrewarmCache(): Promise<void> {
+  if (prewarmBusy() || clearingPrewarmCache) return
+  clearingPrewarmCache = true
+  try {
+    await flushPendingWrites()
+    await invoke<void>('clear_prewarm_cache', { path: state.config.paths.cacheDir })
+    const copies = state.config.library ?? []
+    for (const copy of copies) {
+      copy.shaders = 'needed'
+      copy.prepared = 0
+      copy.preparedAt = undefined
+      copy.prepareMode = undefined
+      copy.coreTextures = false
+    }
+    state.prewarmQueue = []
+    state.prewarmPaused = false
+    state.prewarmAutoStarted = false
+    state.shaderStats = new ShaderStats()
+    await saveConfig(t(copies.length
+      ? 'Texture and shader cache cleared. Prewarm rebuild started.'
+      : 'Texture and shader cache cleared. Run prewarm to rebuild it.'))
+    if (copies.length) {
+      state.prewarmQueue = copies.map(copy => copy.path)
+      await startNextPrewarm()
+    }
+    if (state.tab === 'System') renderPane()
+  } catch (error) {
+    setNotice(error, true)
+  } finally {
+    clearingPrewarmCache = false
+  }
+}
+
 async function startNextPrewarm(): Promise<void> {
   if (state.prewarmPath || prewarmBusy()) return
   while (state.prewarmQueue.length) {
@@ -248,20 +285,26 @@ async function startNextPrewarm(): Promise<void> {
     if (!copy) continue
     try {
       await flushPendingWrites()
-      const requestedMode = prewarmMode()
+      const requestedLevel = prewarmLevel()
+      const requestedMode = prewarmMode(requestedLevel)
       state.prewarmPath = copy.path
+      state.prewarmRunLevel = requestedLevel
       state.prewarmRunMode = requestedMode
       state.prewarmFallback = false
       state.prewarmPaused = false
-      const actualMode = await invoke<'full' | 'balanced' | undefined>('prewarm_start', { config: state.config, path: copy.path, changes: {} })
-      if (actualMode === 'full' || actualMode === 'balanced') state.prewarmRunMode = actualMode
-      state.prewarmFallback = requestedMode === 'full' && state.prewarmRunMode === 'balanced'
+      const actualLevel = await invoke<PrewarmLevel | undefined>('prewarm_start', { config: state.config, path: copy.path, changes: {} })
+      if (actualLevel === 'essential' || actualLevel === 'complete' || actualLevel === 'complete-core') {
+        state.prewarmRunLevel = actualLevel
+        state.prewarmRunMode = prewarmMode(actualLevel)
+      }
+      state.prewarmFallback = requestedLevel !== 'essential' && state.prewarmRunLevel === 'essential'
       if (state.tab === 'Play') renderPane()
       updateChrome()
       return
     } catch (error) {
       state.prewarmPath = null
       state.prewarmRunMode = null
+      state.prewarmRunLevel = null
       state.prewarmFallback = false
       setNotice(libraryError(error), true)
     }
@@ -274,7 +317,9 @@ async function runPrewarmAction(action: string, value: string): Promise<void> {
   if (state.updateInstalling) return
   if (action === 'level') {
     if (prewarmBusy()) return
-    const level = value === 'essential' ? 'essential' : 'complete'
+    const level: PrewarmLevel = value === 'essential'
+      ? 'essential'
+      : value === 'complete-core' ? 'complete-core' : 'complete'
     if (state.config.prewarmLevel === level) return
     state.config.prewarmLevel = level
     await saveConfig(t('Prewarm level'))
@@ -308,16 +353,22 @@ async function finishPrewarm(): Promise<void> {
   const path = state.prewarmPath
   if (!path) return
   const mode = state.prewarmRunMode ?? prewarmMode()
+  const runLevel = state.prewarmRunLevel ?? prewarmLevel()
   const fallback = state.prewarmFallback
   const stats = state.shaderStats
   const status = state.process
   const done = stats.done ?? status?.done ?? 0
   const skipped = stats.skipped ?? 0
   const pipelines = stats.pipelines ?? 0
-  const prepared = Math.max(0, done - skipped)
+  const prepared = stats.prewarmLevel != null && stats.prepared != null
+    ? stats.prepared
+    : Math.max(0, done - skipped)
   const cancelled = !!status?.cancelled || !!stats.cancelled
   const failed = !!status?.failed
-  const hasReport = !stats.compatibility && stats.newlyTranslated != null
+  const hasReport = !stats.compatibility && (stats.newlyTranslated != null || stats.prewarmLevel != null)
+  const unifiedComplete = stats.prewarmLevel != null && stats.prewarmComplete
+  const coreReady = runLevel === 'complete-core' && stats.prewarmLevel === 'complete-core'
+    && unifiedComplete && !stats.stages?.[2]?.skipped
   let shaders: 'needed' | 'partial' | 'ready'
   if (cancelled || failed) {
     shaders = prepared > 0 ? 'partial' : 'needed'
@@ -325,18 +376,21 @@ async function finishPrewarm(): Promise<void> {
     shaders = done > 0 ? 'partial' : 'needed'
   } else if (fallback) {
     shaders = done > 0 || prepared > 0 ? 'partial' : 'needed'
+  } else if (stats.prewarmLevel != null) {
+    shaders = unifiedComplete ? 'ready' : (done > 0 || prepared > 0 ? 'partial' : 'needed')
   } else {
     shaders = stats.preparedComplete ? 'ready' : done > 0 || prepared > 0 ? 'partial' : 'needed'
   }
   let recordFailed = false
   try {
-    await recordPrewarm(path, shaders, pipelines, prepared, mode)
+    await recordPrewarm(path, shaders, pipelines, prepared, mode, coreReady)
   } catch (error) {
     recordFailed = true
     setNotice(libraryError(error), true)
   } finally {
     state.prewarmPath = null
     state.prewarmRunMode = null
+    state.prewarmRunLevel = null
     state.prewarmFallback = false
     state.prewarmPaused = false
   }
@@ -345,7 +399,7 @@ async function finishPrewarm(): Promise<void> {
       state.prewarmQueue = []
       setNotice(t('Operation canceled'))
     } else if (fallback && !failed) {
-      setNotice(t('No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.'))
+      setNotice(t('No pipeline manifest found. Prepared known shaders instead. Play once, then run Complete prewarm again.'))
     } else if (shaders === 'ready') {
       setNotice(t('Shader preparation finished'))
     } else if (!failed) {
@@ -447,6 +501,8 @@ function wireEvents(): void {
           state.prewarmPaused = false
           updatePrewarmProgress()
         }
+      } else if (button.dataset.action === 'clear-prewarm-cache') {
+        await clearPrewarmCache()
       } else if (button.dataset.action) {
         await runAction(button.dataset.action, button)
         if (button.dataset.action.startsWith('setup-') && state.firstRunPending && state.tab === 'Play') renderPane()

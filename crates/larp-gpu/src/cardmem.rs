@@ -123,11 +123,11 @@ pub(crate) struct Figures {
 }
 
 impl Figures {
-    /// What the layer aims to stay under: the budget less a thirty-second
-    /// of it, at least [`MARGIN_LEAST`].
-    /// (LarpCity PR #5691.)
+    /// High-watermark the layer aims to stay under: 88% of the DXGI budget.
+    /// Recently streamed environment mips stay cached below this mark, and
+    /// pressure or cache trimming starts only above it.
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+        self.budget.saturating_mul(88) / 100
     }
 
     /// Respect a lower launch budget. A zero DXGI budget gives no usable limit.
@@ -157,12 +157,6 @@ impl Figures {
     }
 }
 
-/// The least margin between the budget and the target. (A sixteenth of the
-/// budget, at least 256 MB, held a 6 GB card at 4.7-4.8 GB of a budget of
-/// 5226 MB that never moved, with streamed textures thinned for want of
-/// room.)
-/// (LarpCity PR #5691.)
-const MARGIN_LEAST: u64 = 160 << 20;
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
@@ -1138,7 +1132,7 @@ mod tests {
                 assert_eq!(copy_placement_cap(budget, upscaler, Some(u64::MAX)), budget / 2);
                 assert_eq!(copy_placement_cap(budget, upscaler, Some(1 << 20)), base - (1 << 20));
                 assert_eq!(compaction_threshold_for(f, upscaler), legacy);
-                assert_eq!(f.target(), budget - budget / 32);
+                assert_eq!(f.target(), budget * 88 / 100);
             }
         }
         assert_eq!(copy_placement_cap(GIB, true, None), GIB / 2);
@@ -1154,9 +1148,8 @@ mod tests {
 
     #[test]
     fn the_target_is_unchanged_by_the_upscaler_room() {
-        // (LarpCity PR #5691: the margin is a thirty-second now.)
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
-        assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 32);
+        assert_eq!(f.target(), EIGHT_GB_BUDGET * 88 / 100);
     }
 
     #[test]
@@ -1275,14 +1268,12 @@ mod tests {
     }
 
     #[test]
-    fn a_small_cards_target_leaves_a_thirty_second_of_its_budget() {
+    fn the_target_is_eighty_eight_percent_of_the_budget() {
         let f = |budget: u64| Figures { budget, system: budget, used: 0 };
-        // A 6 GB laptop's budget: 5226 MB, the target 163 MB under it.
-        assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 32 - 1);
-        // A small budget keeps the least margin.
-        assert_eq!(f(4096 << 20).target(), (4096 - 160) << 20);
-        // A large one a thirty-second.
-        assert_eq!(f(16 << 30).target(), (16 << 30) - (512 << 20));
+        // Small, mid and large budgets all keep the 88% high-watermark.
+        for budget in [5226 << 20, 4096 << 20, 8 << 30, 16 << 30] {
+            assert_eq!(f(budget).target(), budget * 88 / 100);
+        }
     }
 
     #[test]

@@ -24,7 +24,7 @@ export type AutoCenterMode = 'auto' | 'off' | 'on'
 export type LogFilter = 'all' | 'game' | 'shaders' | 'launcher' | 'problems'
 export type LibrarySort = 'recent' | 'name'
 
-export type PrewarmLevel = 'essential' | 'complete'
+export type PrewarmLevel = 'essential' | 'complete' | 'complete-core'
 export type PrewarmState = 'never' | 'needed' | 'partial' | 'ready'
 
 export interface GameCopy {
@@ -39,6 +39,7 @@ export interface GameCopy {
   prepared?: number
   preparedAt?: number
   prepareMode?: string
+  coreTextures?: boolean
 }
 
 export interface LibraryArt {

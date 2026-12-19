@@ -47,6 +47,8 @@ pub struct GameCopy {
     pub prepared_at: u64,
     /// Preparation mode used by the last prewarm run.
     pub prepare_mode: String,
+    /// Complete + Core Textures manifest was built by the last run.
+    pub core_textures: bool,
 }
 
 impl Default for GameCopy {
@@ -63,6 +65,7 @@ impl Default for GameCopy {
             prepared: 0,
             prepared_at: 0,
             prepare_mode: String::new(),
+            core_textures: false,
         }
     }
 }
@@ -457,6 +460,10 @@ fn sanitize(config: &mut Config) -> bool {
         }
         if !matches!(copy.prepare_mode.as_str(), "" | "full" | "balanced" | "fast") {
             copy.prepare_mode.clear();
+            copy.core_textures = false;
+            changed = true;
+        } else if copy.prepare_mode != "full" && copy.core_textures {
+            copy.core_textures = false;
             changed = true;
         }
         clean.push(copy);
@@ -627,6 +634,7 @@ pub(crate) fn record_prewarm(
     pipelines: u64,
     prepared: u64,
     prepare_mode: &str,
+    core_textures: bool,
 ) -> Result<()> {
     ensure!(
         matches!(shaders, "never" | "needed" | "partial" | "ready"),
@@ -643,6 +651,7 @@ pub(crate) fn record_prewarm(
     entry.pipelines = pipelines;
     entry.prepared = prepared;
     entry.prepare_mode = prepare_mode.into();
+    entry.core_textures = core_textures && prepare_mode == "full";
     entry.prepared_at = now();
     Ok(())
 }
@@ -908,20 +917,25 @@ mod tests {
         let folder = game(root.path(), "One", None);
         let mut config = Config::default();
         add(&mut config, &folder).unwrap();
-        record_prewarm(&mut config, &folder, "ready", 1200, 80, "full").unwrap();
+        record_prewarm(&mut config, &folder, "ready", 1200, 80, "full", true).unwrap();
         let entry = &config.library[0];
         assert_eq!(entry.shaders, "ready");
         assert_eq!(entry.pipelines, 1200);
         assert_eq!(entry.prepared, 80);
         assert_eq!(entry.prepare_mode, "full");
+        assert!(entry.core_textures);
         assert!(entry.prepared_at > 0);
-        assert!(record_prewarm(&mut config, &folder, "bad", 0, 0, "full").is_err());
-        assert!(record_prewarm(&mut config, &folder, "ready", 0, 0, "bad").is_err());
+        assert!(record_prewarm(&mut config, &folder, "bad", 0, 0, "full", false).is_err());
+        assert!(record_prewarm(&mut config, &folder, "ready", 0, 0, "bad", false).is_err());
+        record_prewarm(&mut config, &folder, "ready", 10, 5, "balanced", true).unwrap();
+        assert!(!config.library[0].core_textures);
         config.library[0].shaders = "broken".into();
         config.library[0].prepare_mode = "broken".into();
+        config.library[0].core_textures = true;
         assert!(sync(&mut config));
         assert_eq!(config.library[0].shaders, "never");
         assert_eq!(config.library[0].prepare_mode, "");
+        assert!(!config.library[0].core_textures);
     }
 
     #[test]

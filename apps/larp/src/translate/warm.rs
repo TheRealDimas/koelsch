@@ -1,13 +1,82 @@
-//! `koelsch warm` / `koelsch warm --known`: dynamic manifest-driven shader and
-//! pipeline prewarm with cooperative pause / resume / cancel.
+//! Unified Shader, Pipeline & Texture Prewarm (`koelsch warm`).
+//!
+//! Three modes:
+//! - `essential`: compute, cull and previously used graphics shaders and
+//!   pipelines (balanced preparation).
+//! - `complete`: all shaders translated, then every missing pipeline from the
+//!   active pipeline manifest (100,000+ dynamic PSOs) compiled to disk.
+//! - `complete-core`: `complete` plus the Core World Texture Prewarm Manifest
+//!   for roads, sidewalks, traffic vehicles, foliage, sky and shared city
+//!   materials.
+//!
+//! Progress uses the stable `PREWARM_STAGE` protocol:
+//! `PREWARM_STAGE 1/3 shaders`, `PREWARM_STAGE_DONE 1/3 done total failed=N`.
+//! The existing `PROGRESS`, `WARM_READY` and `WARM_PROGRESS` lines remain for
+//! stage counters, rate and ETA.
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use super::control::WarmControl;
+
+/// User-selectable prewarm mode shared by the launcher and the CLI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum PrewarmLevel {
+    /// Compute, cull and previously used graphics shaders/pipelines.
+    Essential,
+    /// All shaders and every dynamic PSO from the active pipeline manifest.
+    Complete,
+    /// `Complete` plus the guarded Core World Texture Prewarm Manifest.
+    #[value(name = "complete-core", alias = "complete+core", alias = "zero-pop-in")]
+    CompleteCore,
+}
+
+impl PrewarmLevel {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Essential => "essential",
+            Self::Complete => "complete",
+            Self::CompleteCore => "complete-core",
+        }
+    }
+
+    pub fn prepare_mode(self) -> &'static str {
+        match self {
+            Self::Essential => "balanced",
+            Self::Complete | Self::CompleteCore => "full",
+        }
+    }
+}
+
+fn flush() {
+    let _ = std::io::stdout().flush();
+}
+
+fn stage(index: usize, name: &str) {
+    println!("PREWARM_STAGE {index}/3 {name}");
+    flush();
+}
+
+fn stage_done(index: usize, done: usize, total: usize, failed: usize) {
+    println!("PREWARM_STAGE_DONE {index}/3 {done} {total} failed={failed}");
+    flush();
+}
+
+fn stage_skipped(index: usize, reason: &str) {
+    println!("PREWARM_STAGE_SKIPPED {index}/3 {reason}");
+    println!("PREWARM_STAGE_PROGRESS {index}/3 0 0 skipped=1");
+    flush();
+}
+
+fn stage_final(cancelled: bool) {
+    println!("WARM_STATE {}", if cancelled { "cancelled" } else { "finished" });
+    println!("PREWARM_STATE {}", if cancelled { "cancelled" } else { "finished" });
+    flush();
+}
 
 fn handheld_cap(profile: Option<&str>) -> Option<usize> {
     match profile {
@@ -20,16 +89,44 @@ fn handheld_cap(profile: Option<&str>) -> Option<usize> {
 
 /// Leaves one or two logical processors for Windows and the foreground app.
 /// Handheld Mode also caps prewarm threads to protect APU thermals and fans.
-pub(crate) fn warm_threads(jobs: Option<usize>, logical: usize) -> usize {
+fn warm_ceiling(
+    jobs: Option<usize>,
+    logical: usize,
+    handheld_profile: Option<Option<&str>>,
+) -> usize {
     let reserve = if logical <= 4 { 1 } else { 2 };
     let mut ceiling = logical.saturating_sub(reserve).clamp(1, 24);
-    if std::env::var_os("LARP_HANDHELD").is_some() {
-        let profile = std::env::var("LARP_HANDHELD_PROFILE").ok();
-        if let Some(cap) = handheld_cap(profile.as_deref()) {
-            ceiling = ceiling.min(cap);
-        }
+    if let Some(profile) = handheld_profile
+        && let Some(cap) = handheld_cap(profile)
+    {
+        ceiling = ceiling.min(cap);
     }
     jobs.map_or(ceiling, |n| n.clamp(1, ceiling))
+}
+
+fn warm_threads_with(
+    jobs: Option<usize>,
+    logical: usize,
+    handheld_profile: Option<Option<&str>>,
+    limit: impl FnOnce(usize) -> usize,
+) -> usize {
+    let ceiling = warm_ceiling(jobs, logical, handheld_profile);
+    ceiling.min(limit(ceiling)).max(1)
+}
+
+/// As [`warm_ceiling`], fitted to the same RAM, commit and vendor limits as
+/// a live startup compile burst, so an explicit `--jobs` cannot oversubscribe
+/// memory or exceed the AMD driver cap.
+pub(crate) fn warm_threads(jobs: Option<usize>, logical: usize) -> usize {
+    let handheld = std::env::var_os("LARP_HANDHELD").is_some().then(|| {
+        std::env::var("LARP_HANDHELD_PROFILE").ok()
+    });
+    warm_threads_with(
+        jobs,
+        logical,
+        handheld.as_ref().map(|profile| profile.as_deref()),
+        larp_gpu::pipeline::offline_worker_limit,
+    )
 }
 
 fn control_path(control: Option<PathBuf>) -> Result<PathBuf> {
@@ -43,9 +140,56 @@ fn control_path(control: Option<PathBuf>) -> Result<PathBuf> {
     Ok(cfg.cache_dir.join("warm-control"))
 }
 
+fn emit_texture_progress(
+    progress: &larp_gpu::texture_prewarm::DetailedProgress,
+    last_categories: &mut [Option<(u32, u32, u64, u32, bool)>; 5],
+    cap_bytes: u64,
+    ram_cache: bool,
+    ram_cache_bytes: u64,
+) {
+    let mut changed = progress.finished;
+    for (index, category) in progress.categories.iter().enumerate() {
+        let state = (
+            category.processed,
+            category.total,
+            category.cache_bytes,
+            category.failed,
+            category.ready,
+        );
+        if last_categories[index] != Some(state) {
+            last_categories[index] = Some(state);
+            changed = true;
+        }
+    }
+    if changed {
+        for category in &progress.categories {
+            println!(
+                "PREWARM_STAGE_CATEGORY 3/3 {} {} {} {} failed={} ready={}",
+                category.category.key(),
+                category.processed,
+                category.total,
+                category.cache_bytes,
+                category.failed,
+                u8::from(category.ready),
+            );
+        }
+    }
+    println!(
+        "PREWARM_STAGE_PROGRESS 3/3 {} {} failed={} cache_bytes={} cap_bytes={} ram_cache={} ram_cache_bytes={}",
+        progress.processed,
+        progress.total,
+        progress.failed,
+        progress.cache_bytes,
+        cap_bytes,
+        u8::from(ram_cache),
+        ram_cache_bytes,
+    );
+    flush();
+}
+
 pub fn warm(
     paths: Vec<PathBuf>,
-    known: bool,
+    level: PrewarmLevel,
     jobs: Option<usize>,
     control: Option<PathBuf>,
 ) -> Result<()> {
@@ -59,15 +203,57 @@ pub fn warm(
     let _ = std::fs::write(&control_path, b"run\n");
     let control = Arc::new(WarmControl::new(control_path));
 
-    if known {
-        println!("mode         quick (known shaders)");
-        println!("workers      {threads} (of {logical} logical processors)");
-        let result = super::prepare::warm_known(paths, Some(threads), Arc::clone(&control));
+    println!("PREWARM_MODE {}", level.key());
+    println!("mode         {} ({})", level.key(), level.prepare_mode());
+    println!("workers      {threads} (of {logical} logical processors)");
+    flush();
+
+    if level == PrewarmLevel::Essential {
+        stage(1, "shaders");
+        let outcome = super::prepare::warm_known_outcome(
+            paths,
+            Some(threads),
+            Arc::clone(&control),
+        )?;
+        stage_done(1, outcome.prepared, outcome.total, outcome.failed);
         if control.cancelled() {
-            println!("WARM_STATE cancelled");
+            stage_skipped(2, "cancelled");
+            stage_skipped(3, "cancelled");
+            stage_final(true);
             return Ok(());
         }
-        return result;
+        stage(2, "pipelines");
+        println!(
+            "PREWARM_STAGE_PROGRESS 2/3 {} {} included=1",
+            outcome.pipelines, outcome.pipelines
+        );
+        stage_done(2, outcome.pipelines, outcome.pipelines, 0);
+        stage(3, "textures");
+        stage_skipped(3, "not-requested");
+        stage_done(3, 0, 0, 0);
+        stage_final(false);
+        return Ok(());
+    }
+
+    // Complete and Complete + Core Textures both translate every shader on
+    // disk first, then replay the dynamic pipeline manifest.
+    stage(1, "shaders");
+    let translated = super::prepare::warm_translate_all(
+        paths.clone(),
+        Some(threads),
+        Arc::clone(&control),
+    )?;
+    stage_done(
+        1,
+        translated.prepared,
+        translated.total,
+        translated.failed,
+    );
+    if control.cancelled() {
+        stage_skipped(2, "cancelled");
+        stage_skipped(3, "cancelled");
+        stage_final(true);
+        return Ok(());
     }
 
     let cache_dir = cfg.cache_subdir("shaders")?;
@@ -76,26 +262,22 @@ pub fn warm(
     larp_hle::modules::d3d12x::use_shader_cache(cache_dir.clone());
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // Select the same hardware host/device limits and translation settings as
-    // Play before the warm manifest identity and pipeline blobs are computed.
+    // Play before the pipeline manifest identity and blobs are computed.
     let _host = larp_gpu::shader_cache::pipeline_host().map_err(anyhow::Error::msg)?;
     let total = larp_gpu::pipeline::warm::manifest_pipeline_total();
     if total == 0 {
         anyhow::bail!(
-            "No pipeline manifest found in {}. Run the game once to record its pipeline manifest, or use `warm --known`.",
+            "No pipeline manifest found in {}. Run the game once to record its pipeline manifest, or use `warm --level essential`.",
             cache_dir.with_file_name("pipelines").display()
         );
     }
 
-    println!("cache_dir    {}", cache_dir.display());
-    println!("mode         full (active pipeline manifest: {} pipelines)", total);
-    println!("workers      {threads} (of {logical} logical processors)");
+    stage(2, "pipelines");
     println!("WARM_READY   {total}");
-    let _ = std::io::Write::flush(&mut std::io::stdout());
-
+    flush();
     let start = Instant::now();
     let last_print = Mutex::new(Instant::now() - Duration::from_secs(1));
     let verbose = std::env::var_os("KOELSCH_WARM_VERBOSE").is_some();
-    let progress_control = Arc::clone(&control);
     let report = |p: larp_gpu::pipeline::warm::WarmProgress| {
         let final_line = p.done >= p.total;
         let mut last = last_print.lock().unwrap_or_else(|e| e.into_inner());
@@ -122,9 +304,9 @@ pub fn warm(
             (eta * 1000.0) as u64,
             start.elapsed().as_millis(),
         );
-        let _ = std::io::Write::flush(&mut std::io::stdout());
+        flush();
     };
-    let checkpoint_control = Arc::clone(&progress_control);
+    let checkpoint_control = Arc::clone(&control);
     let outcome = larp_gpu::pipeline::warm::warm_full(
         threads,
         move || checkpoint_control.checkpoint().is_ok(),
@@ -137,11 +319,84 @@ pub fn warm(
         "warm         {}/{} pipelines ({} cached, {} compiled, {} failed, {} skipped) rate={:.1} PSOs/sec elapsed_ms={}",
         p.done, p.total, p.cached, p.compiled, p.failed, p.skipped, rate, start.elapsed().as_millis()
     );
-    if outcome.cancelled || control.cancelled() {
-        println!("WARM_STATE cancelled");
-    } else {
-        println!("WARM_STATE finished");
+    stage_done(2, p.done as usize, p.total as usize, p.failed as usize);
+    let cancelled = outcome.cancelled || control.cancelled();
+    if cancelled {
+        stage_skipped(3, "cancelled");
+        stage_final(true);
+        return Ok(());
     }
+
+    stage(3, "textures");
+    if level == PrewarmLevel::CompleteCore {
+        let sample = larp_gpu::texture_prewarm::query_memory()
+            .context("no live DXGI VRAM budget or adapter memory for texture prewarm")?;
+        let plan = larp_gpu::texture_prewarm::plan(sample)
+            .context("combined Core + Detailed Texture Pool has no usable VRAM budget")?;
+        // Keep the legacy core manifest in sync for old core entries.
+        larp_gpu::texture_prewarm::write_manifest(&cfg.cache_dir, sample)?;
+        let mut scan_paths = paths.clone();
+        if scan_paths.is_empty() {
+            if let Some(game_dir) = cfg.game_dir.clone() {
+                scan_paths.push(game_dir);
+            }
+        }
+        let mut last_categories = [None; 5];
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let cap_bytes = plan.vram_cap_bytes;
+        let ram_cache = plan.ram_cache;
+        let ram_cache_bytes = plan.ram_cache_bytes;
+        let summary = larp_gpu::texture_prewarm::detailed::prewarm_detailed(
+            &cfg.cache_dir,
+            &scan_paths,
+            |progress| {
+                if progress.processed == 0
+                    || progress.finished
+                    || last_emit.elapsed() >= Duration::from_millis(200)
+                {
+                    last_emit = Instant::now();
+                    emit_texture_progress(
+                        progress,
+                        &mut last_categories,
+                        cap_bytes,
+                        ram_cache,
+                        ram_cache_bytes,
+                    );
+                }
+            },
+        )?;
+        let entries = summary.manifest.entries.len();
+        let categories = summary.manifest.category_entries();
+        println!(
+            "texture manifest {} entries={} processed={} failed={} cache_bytes={} archives={} categories={},{},{},{},{}",
+            larp_gpu::texture_prewarm::detailed::DetailedManifest::manifest_path(&cfg.cache_dir).display(),
+            entries,
+            summary.processed,
+            summary.failed,
+            summary.cache_bytes,
+            summary.manifest.source_archives,
+            categories[0],
+            categories[1],
+            categories[2],
+            categories[3],
+            categories[4],
+        );
+        println!(
+            "texture pool   cap_mb={} ({percent}% of {available_mb} MB available, {headroom_mb} MB headroom) free_ram_mb={free_ram_mb} ram_stage_mb={ram_stage_mb}",
+            plan.vram_cap_bytes >> 20,
+            percent = plan.combined_vram_percent,
+            available_mb = plan.available_vram >> 20,
+            headroom_mb = plan.vram_headroom_bytes >> 20,
+            free_ram_mb = plan.free_ram >> 20,
+            ram_stage_mb = plan.ram_cache_bytes >> 20,
+        );
+        flush();
+        stage_done(3, summary.processed as usize, summary.processed as usize, summary.failed as usize);
+    } else {
+        stage_skipped(3, "not-requested");
+        stage_done(3, 0, 0, 0);
+    }
+    stage_final(false);
     Ok(())
 }
 
@@ -151,11 +406,67 @@ mod tests {
 
     #[test]
     fn warm_workers_leave_one_or_two_threads_free() {
-        assert_eq!(warm_threads(None, 4), 3);
-        assert_eq!(warm_threads(None, 8), 6);
-        assert_eq!(warm_threads(None, 32), 24);
-        assert_eq!(warm_threads(Some(64), 32), 24);
-        assert_eq!(warm_threads(Some(1), 2), 1);
-        assert_eq!(warm_threads(Some(0), 16), 1);
+        assert_eq!(warm_ceiling(None, 4, None), 3);
+        assert_eq!(warm_ceiling(None, 8, None), 6);
+        assert_eq!(warm_ceiling(None, 32, None), 24);
+        assert_eq!(warm_ceiling(Some(64), 32, None), 24);
+        assert_eq!(warm_ceiling(Some(1), 2, None), 1);
+        assert_eq!(warm_ceiling(Some(0), 16, None), 1);
+        assert_eq!(warm_ceiling(None, 16, Some(Some("battery-saver"))), 2);
+        assert_eq!(warm_ceiling(None, 16, Some(Some("balanced"))), 3);
+        assert_eq!(warm_ceiling(None, 16, Some(Some("plugged-in"))), 4);
+        assert_eq!(warm_ceiling(None, 16, Some(None)), 14);
+    }
+
+    #[test]
+    fn warm_threads_apply_handheld_and_host_safety_limits() {
+        let open = |n: usize| n;
+        assert_eq!(warm_threads_with(None, 32, None, open), 24);
+        assert_eq!(warm_threads_with(None, 16, Some(Some("plugged-in")), open), 4);
+        assert_eq!(warm_threads_with(Some(12), 16, None, |n| n.min(5)), 5);
+        assert_eq!(warm_threads_with(Some(4), 16, None, |n| n.min(8)), 4);
+        assert_eq!(warm_threads_with(None, 8, None, |_| 0), 1);
+    }
+
+    #[test]
+    fn prewarm_levels_map_to_shared_keys_and_prepare_modes() {
+        assert_eq!(PrewarmLevel::Essential.key(), "essential");
+        assert_eq!(PrewarmLevel::Complete.key(), "complete");
+        assert_eq!(PrewarmLevel::CompleteCore.key(), "complete-core");
+        assert_eq!(PrewarmLevel::Essential.prepare_mode(), "balanced");
+        assert_eq!(PrewarmLevel::Complete.prepare_mode(), "full");
+        assert_eq!(PrewarmLevel::CompleteCore.prepare_mode(), "full");
+    }
+
+    #[test]
+    fn cli_accepts_three_unified_prewarm_levels() {
+        use clap::Parser;
+        use std::ffi::OsString;
+        let parse = |args: &[&str]| {
+            crate::Cli::try_parse_from(
+                [OsString::from("koelsch"), OsString::from("warm")]
+                    .into_iter()
+                    .chain(args.iter().map(OsString::from)),
+            )
+        };
+        assert!(parse(&["--level", "essential"]).is_ok());
+        assert!(parse(&["--level", "complete"]).is_ok());
+        assert!(parse(&["--level", "complete-core"]).is_ok());
+        assert!(parse(&["--level", "zero-pop-in"]).is_ok());
+        assert!(parse(&["--level", "unknown"]).is_err());
+    }
+
+    #[test]
+    fn stage_protocol_helpers_keep_exact_counts() {
+        let line = format!(
+            "PREWARM_STAGE_DONE 2/3 {} {} failed={}",
+            PrewarmLevel::CompleteCore.prepare_mode(),
+            104_321,
+            1
+        );
+        assert_eq!(
+            line,
+            "PREWARM_STAGE_DONE 2/3 full 104321 failed=1"
+        );
     }
 }

@@ -795,6 +795,18 @@ fn handheld_play_and_prewarm_cap_workers_and_export_profile() {
         .collect();
     let jobs = args.iter().position(|arg| *arg == "--jobs").expect("--jobs");
     assert_eq!(args[jobs + 1], "2");
+    let level = args.iter().position(|arg| *arg == "--level").expect("--level");
+    assert_eq!(args[level + 1], "complete");
+    for expected in ["essential", "complete", "complete-core"] {
+        let mut selected = prewarm.clone();
+        selected.prewarm_level = expected.into();
+        let args: Vec<_> = action(&selected, root, Kind::Shaders, false)
+            .get_args()
+            .filter_map(|arg| arg.to_str().map(str::to_owned))
+            .collect();
+        let level = args.iter().position(|arg| arg == "--level").expect("--level");
+        assert_eq!(args[level + 1], expected);
+    }
     let env: BTreeMap<_, _> = shader
         .get_envs()
         .filter_map(|(key, value)| Some((key.to_str()?, value?.to_str()?)))

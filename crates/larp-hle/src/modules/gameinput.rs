@@ -482,9 +482,10 @@ fn alert_key_waits_for_the_settings_menu() {
     // F10 open: F11 is the menu's (its key rebinding hears it), never
     // the advisor's or the title's.
     assert_eq!(press(&[0x79]), Vec::<u8>::new());
-    // Tab three times to Controls, then move to the first binding and press Enter.
+    // Tab four times to Controls (Picture, HDR & FX, NVIDIA RTX, Untested, Controls),
+    // then move to the first binding and press Enter.
     let downs = std::iter::repeat_n(0x28, crate::settings::first_binding_row());
-    for vk in [0x09; 3].into_iter().chain(downs).chain([0x0d]) {
+    for vk in [0x09; 4].into_iter().chain(downs).chain([0x0d]) {
         assert!(press(&[vk]).is_empty());
     }
     assert_eq!(press(&[ALERT_KEY]), Vec::<u8>::new());

@@ -1372,6 +1372,7 @@ static INGAME_TICK: AtomicUsize = AtomicUsize::new(0);
 extern "system" fn ingame_ticking(state: usize) -> usize {
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
+    larp_gpu::pipeline::gameplay_started();
     #[cfg(feature = "diagnostics")]
     larp_gpu::ticks::entered();
     larp_gpu::antilag::tick_start();
@@ -2016,6 +2017,7 @@ pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
     };
     let _ = VIEWPORTS.set((viewports, base, tls_index));
     larp_hle::dlssfg::set_camera_source(camera);
+    larp_gpu::frame::mip_limits::set_camera_source(camera);
     true
 }
 
@@ -2297,7 +2299,12 @@ pub fn view_pool_free(blake3_hex: &str, base: usize) {
 /// levels through its own jobs and sets its own views; a texture whose
 /// class has fewer levels is capped by the title after this, as before.
 extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f32) -> u32 {
-    let x = d2 * scale;
+    // Velocity and field-of-view prefetch: while the camera moves forward,
+    // the thresholds reach farther so textures ahead get their crisp band
+    // before close range; stationary cameras keep the title's distance.
+    let lead = larp_gpu::frame::mip_limits::prefetch_lead().max(1.0);
+    // `d2` is a squared distance, so the distance lead scales it by lead^2.
+    let x = d2 * scale / (lead * lead);
     // With none the title reads nothing (the pointer need not be one).
     let i = if n == 0 {
         0
@@ -2308,9 +2315,13 @@ extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f
         thresholds.iter().position(|&t| t > x).unwrap_or(n as usize)
     };
     let band = 3u32.saturating_sub(i as u32);
+    // Multi-mip jump promotion: with more than 1.5 GB free VRAM, ask for the
+    // target high-resolution band in one job instead of stepping one mip per
+    // frame. The title caps the result by the texture's own level count.
+    let promoted = larp_gpu::frame::mip_limits::promoted_band(band);
     // The player's texture detail, or the streaming pressure's thinning by
     // distance where that asks for more (`larp_hle::cardmem::band_drop`).
-    band.saturating_sub(larp_hle::cardmem::band_drop(band))
+    promoted.saturating_sub(larp_hle::cardmem::band_drop(promoted))
 }
 
 /// Replaces the title's band choice of streamed textures in the image at
@@ -3092,7 +3103,11 @@ extern "system" fn mip_set_band(owner: u64, band: u64) -> u64 {
 /// Install one eligibility detour for adaptive limits and/or diagnostics.
 /// Only diagnostics follow the other decisions. Call before the title runs.
 pub fn mip_counts(blake3_hex: &str, base: usize) {
-    let adaptive = std::env::var("LARP_ADAPTIVE_MIP_LIMITS").as_deref() == Ok("1");
+    // Adaptive limits are on by default (gated on more than 1.5 GB free
+    // VRAM); LARP_ADAPTIVE_MIP_LIMITS=0 stops them for A/B testing.
+    let value = std::env::var("LARP_ADAPTIVE_MIP_LIMITS").ok();
+    let disabled = value.as_deref().map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off"));
+    let adaptive = !disabled;
     if !adaptive && !cfg!(feature = "diagnostics") {
         return;
     }

@@ -1172,6 +1172,11 @@ extern "system" fn present(
         }
     }
     let world = crate::draw::presented(total_draws);
+    if world {
+        // Fallback when the title's in-game tick hook is unavailable.
+        crate::pipeline::gameplay_started();
+    }
+    crate::host::low_velocity_maintenance(frame, world);
     crate::capture::frame_drew(frame, world);
     #[cfg(feature = "diagnostics")]
     if crate::capture::listed(frame) {

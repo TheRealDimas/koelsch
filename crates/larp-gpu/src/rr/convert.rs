@@ -122,6 +122,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= width || id.y >= height) {
         return;
     }
+    // Flags bits 8..9 carry the live lighting quality (1 Standard, 2 High, 3 Ultra).
+    uint quality = (flags >> 8u) & 3u;
     if ((flags & 1u) != 0u) {
         uint2 hit_size;
         hit_in.GetDimensions(hit_size.x, hit_size.y);
@@ -131,7 +133,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 c = color_in[id.xy].rgb;
         float3 safe = all(isfinite(c)) ? max(c, 0.0) : float3(0.0, 0.0, 0.0);
         float luma = dot(safe, float3(0.2126, 0.7152, 0.0722));
-        reactive_out[id.xy] = saturate((luma - 4.0) / 12.0) * 0.85;
+        float reactive_weight = quality >= 3u ? 0.96 : (quality >= 2u ? 0.91 : 0.85);
+        reactive_out[id.xy] = saturate((luma - 4.0) / 12.0) * reactive_weight;
     }
     float4 normal_texel = normals_in[id.xy];
     float3 albedo = albedo_in[id.xy].rgb;
@@ -166,6 +169,15 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if SPECULAR != 0
     specular = EnvBRDFApprox2(specular, roughness * roughness, n_dot_v);
 #endif
+    // Soft firefly ceiling on the specular guide keeps bright chrome and wet-road
+    // reflections from injecting single-pixel spikes into the temporal denoiser.
+    // Higher lighting quality keeps a higher ceiling for stable reflections.
+    float peak = max(specular.r, max(specular.g, specular.b));
+    float knee = quality >= 3u ? 48.0 : (quality >= 2u ? 32.0 : 24.0);
+    if (peak > knee && isfinite(peak)) {
+        float limited = knee + (peak - knee) / (1.0 + (peak - knee) / knee);
+        specular *= limited / peak;
+    }
     albedo_out[id.xy] = float4(albedo, 1.0);
     specular_out[id.xy] = float4(specular, 1.0);
     normals_out[id.xy] = float4(n, roughness);
@@ -524,7 +536,9 @@ const GUIDES: [Guide; 5] = [Guide::Albedo, Guide::Specular, Guide::Normals, Guid
 
 fn constants(render: [u32; 2], view: Option<super::View>, hit: bool, reactive: bool) -> [u32; 16] {
     let camera = view.filter(|v| v.scale[0] > 0.0 && v.scale[1] > 0.0);
-    let flags = u32::from(hit) | (u32::from(reactive) << 1);
+    let flags = u32::from(hit)
+        | (u32::from(reactive) << 1)
+        | (u32::from(crate::lighting::quality().code()) << 8);
     let mut words = [render[0], render[1], NOV.to_bits(), u32::from(camera.is_some()), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, flags];
     if let Some(v) = camera {
         for (row, axis) in v.view_to_world.iter().take(3).enumerate() {

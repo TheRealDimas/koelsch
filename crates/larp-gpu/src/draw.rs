@@ -13372,7 +13372,12 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
         format!("DEPTH BOUNDS {min}..{max}")
     });
     if crate::host::host().is_some_and(|h| h.depth_bounds()) {
+        // Bind both vendor extension paths alongside the core D3D12 call:
+        // NVIDIA via NvAPI_D3D12_SetDepthBoundsTestValues and AMD via
+        // agsDriverExtensionsDX12_SetDepthBounds. Each stays guarded and
+        // silently falls back to OMSetDepthBounds when unavailable.
         let _ = crate::nvapi::set_depth_bounds_test_values(&list.list, min, max);
+        let _ = crate::amd::set_depth_bounds(&list.list, min, max);
         // The list's `ID3D12GraphicsCommandList7`, already held, has
         // `OMSetDepthBounds` (from List1): no QueryInterface per call.
         // SAFETY: an open list on a device that supports depth bounds.

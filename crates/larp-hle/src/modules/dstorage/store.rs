@@ -29,9 +29,10 @@
 //! by default, minimum 2 GiB).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::io::Write as _;
 use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
@@ -49,6 +50,9 @@ pub(crate) fn check() -> bool {
 }
 
 const MAGIC: &[u8; 16] = b"larp dstorage\0\0\0";
+/// Archive texture request metadata for offline detailed-texture prewarm.
+const CATALOG_FILE: &str = "requests-v1.tsv";
+const CATALOG_HEADER: &[u8] = b"# larp dstorage request catalog v1\n";
 /// The layout of the two files.
 const FORMAT: u32 = 1;
 /// Magic and identity.
@@ -155,10 +159,20 @@ struct Store {
     pending: AtomicU64,
     dropped: AtomicU64,
     over_cap: AtomicU64,
+    catalog: Mutex<Catalog>,
+}
+
+#[derive(Default)]
+struct Catalog {
+    seen: HashSet<Key>,
+    file: Option<std::fs::File>,
+    failed: bool,
 }
 
 impl Store {
     fn new(dir: &Path, cap: u64) -> Self {
+        // Keep the archive request catalog bounded to the current game run.
+        let _ = std::fs::remove_file(dir.join(CATALOG_FILE));
         Self {
             data: dir.join("data.bin"),
             bcpack_cap: cap,
@@ -178,6 +192,7 @@ impl Store {
             pending: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             over_cap: AtomicU64::new(0),
+            catalog: Mutex::new(Catalog::default()),
         }
     }
 
@@ -821,6 +836,86 @@ impl Key {
             key[32 + i * 4..36 + i * 4].copy_from_slice(&w.to_le_bytes());
         }
         Key(key)
+    }
+}
+
+/// Records a compressed file-backed request for the offline detailed-texture
+/// pass. The catalog lives beside the decoded store and lists the archive,
+/// title request name and decode parameters. Missing or unwritable catalogs
+/// never affect request execution.
+pub(crate) fn observe(request: &Request, file: Option<&FileId>) {
+    if request.options & (ZLIB | BCPACK) == 0
+        || request.options & MEMORY_SOURCE != 0
+    {
+        return;
+    }
+    let Some(store) = STORE.get() else {
+        return;
+    };
+    let Some(file) = file else {
+        return;
+    };
+    let key = Key::of(file, request);
+    let mut catalog = store.catalog.lock().unwrap_or_else(|e| e.into_inner());
+    if catalog.failed || !catalog.seen.insert(key) {
+        return;
+    }
+    if catalog.file.is_none() {
+        let path = store
+            .data
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(CATALOG_FILE);
+        let mut file = match OpenOptions::new()
+            .create(true)
+            .append(true)
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) => {
+                catalog.failed = true;
+                tracing::debug!(%error, path = %path.display(), "dstorage catalog: cannot open");
+                return;
+            }
+        };
+        if file.metadata().is_ok_and(|meta| meta.len() == 0)
+            && file.write_all(CATALOG_HEADER).is_err()
+        {
+            catalog.failed = true;
+            return;
+        }
+        catalog.file = Some(file);
+    }
+    let sanitize = |text: String| -> String {
+        text.chars()
+            .map(|c| if matches!(c, '\t' | '\n' | '\r') { ' ' } else { c })
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    let archive = sanitize(file.path.to_string());
+    let mut name = sanitize(super::text(request.name));
+    if name.is_empty() {
+        name = file.basename().unwrap_or_default().to_owned();
+    }
+    let decoding = request.options & (ZLIB | BCPACK);
+    let line = format!(
+        "{archive}\t{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{:#x}\n",
+        file.size,
+        file.time,
+        request.offset,
+        request.source_size,
+        request.intermediate_size,
+        request.destination_size,
+        decoding,
+    );
+    if let Some(file) = catalog.file.as_mut() {
+        if file.write_all(line.as_bytes()).is_err() || file.flush().is_err() {
+            catalog.failed = true;
+            catalog.file = None;
+        }
     }
 }
 

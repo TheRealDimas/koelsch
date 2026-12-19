@@ -470,6 +470,30 @@ fn fallback(why: &str) -> Option<Guides> {
     None
 }
 
+/// G-buffer guide coverage for the FidelityFX ray-denoiser path (AMD).
+/// Uses the bound title G-buffer slots and the depth/reactive resources the
+/// upscaler dispatch supplies, without requiring DLSS Ray Reconstruction.
+pub(crate) fn guide_coverage(render: [u32; 2], depth_present: bool, reactive_present: bool) -> crate::lighting::DenoiseGuides {
+    let bound = gbuffer::latest_for(render);
+    let Some(map) = map().and_then(Result::ok) else {
+        return crate::lighting::DenoiseGuides {
+            linear_depth: depth_present,
+            reactive: reactive_present,
+            ..Default::default()
+        };
+    };
+    let present = |slot: usize| bound.as_ref().is_some_and(|b| b.slots.get(slot).is_some_and(|&addr| addr != 0));
+    let normals = present(map.normals);
+    let roughness = map.roughness == Roughness::Packed || present(map.roughness_slot());
+    crate::lighting::DenoiseGuides {
+        world_normals: normals,
+        view_normals: normals,
+        roughness,
+        linear_depth: depth_present,
+        reactive: reactive_present,
+    }
+}
+
 fn prepared_texture(
     list: &HostList,
     resource: usize,

@@ -69,11 +69,6 @@
 .settings-sections button:hover,
 .settings-sections button[aria-selected="true"] { color: var(--fg); background: var(--raise); }
 .settings-sections button:focus-visible { outline: 2px solid var(--accent); }
-.settings-sections button.vendor-match {
-  color: var(--fg);
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
 .settings-group .flat-rows.vendor-match .setting-row {
   border-inline-start: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
   padding-inline-start: 10px;

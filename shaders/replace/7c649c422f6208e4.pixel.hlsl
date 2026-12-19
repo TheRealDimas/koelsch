@@ -73,6 +73,13 @@ float med3(float x, float a, float b)
     return clamp(x, min(a, b), max(a, b));
 }
 
+// Interleaved gradient noise (Jimenez 2014) for subtle final quantisation dither.
+float interleaved_gradient_noise(float2 pixel)
+{
+    float2 p = pixel + float2(5.588238f, 5.588238f);
+    return frac(52.9829189f * frac(mad(0.06711056f, p.x, 0.00583715f * p.y)));
+}
+
 float3 safe_log2(float3 x)
 {
     float3 result = select((x > 0.0f) & isfinite(x), log2(x), -126.0f);
@@ -521,15 +528,20 @@ float4 main(PSInput inp) : SV_Target0
                               mad(0.2125000059604644775390625f, color.r,
                                   0.7153999805450439453125f * color.g));
     const bool isSDR = (cb500.Load(min(cb500Base + 12u, RAW_MAX_OFFSET)) == 0u);
+    // Subtle interleaved gradient noise before 8-bit SDR / 10-bit HDR10 quantisation.
+    // It removes dark-scene banding without adding visible grain to bright detail.
+    const float ign = interleaved_gradient_noise(inp.svPos.xy) - 0.5f;
 
     [branch]
     if (isSDR)
     {
-        return float4(saturate(mad(r180, noiseA, color)), saturate(outLuma));
+        float dither = ign / 255.0f;
+        return float4(saturate(mad(r180, noiseA, color) + dither), saturate(outLuma));
     }
     else
     {
         float triNoise = (1.0f - sqrt(1.0f - abs(noiseA))) * sign(noiseA);
-        return float4(mad(r180, triNoise, color), outLuma);
+        float dither = ign / 1023.0f;
+        return float4(mad(r180, triNoise, color) + dither, outLuma);
     }
 }

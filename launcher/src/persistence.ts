@@ -227,13 +227,14 @@ function recordPrewarm(
   pipelines: number,
   prepared: number,
   prepareMode: string,
+  coreTextures = false,
 ): Promise<void> {
   state.savingCount++
   updateSyncPill()
   const write = state.configQueue.then(async () => {
     const snapshot = structuredClone(state.config)
     const next = await invoke<Config>('library_prewarm_record', {
-      config: snapshot, path, shaders, pipelines, prepared, prepareMode,
+      config: snapshot, path, shaders, pipelines, prepared, prepareMode, coreTextures,
     })
     if (next?.library) state.config.library = next.library
   })

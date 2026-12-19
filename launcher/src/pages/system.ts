@@ -468,6 +468,8 @@ function renderSetupRow(check: SetupCheck): string {
 }
 
 function renderSetup(): string {
+  const cacheLocked = state.prewarmPath || state.process?.active || state.updateInstalling ||
+    !!state.setupBusy || !!state.runtimeBusy || !!state.modsBusy || state.starting || state.stopping
   const fixable = state.setupChecks.filter(isBulkSetupFix)
   const recommendations = state.setupChecks.filter(check => check.id !== 'setup' || !state.boot?.platform?.runnerChoices.length)
   const passed = recommendations.filter(check => check.status === 'ok')
@@ -494,6 +496,13 @@ function renderSetup(): string {
         </details>` : ''}
       </section>
       ${renderRuntimes()}
+      <section class="system-cache" aria-labelledby="cache-heading">
+        <div class="card-head">
+          <h2 class="card-title" id="cache-heading">${tx('Cache')}</h2>
+          <button type="button" class="btn sm" data-action="clear-prewarm-cache"${cacheLocked ? ' disabled' : ''}>${icons.refresh}<span>${tx('Clear / Rebuild Texture & Shader Cache')}</span></button>
+        </div>
+        <p class="runtime-detail">${tx('Clear the prepared shader, pipeline and detailed texture cache. The next prewarm rebuilds it for the current driver and game version.')}</p>
+      </section>
       <div><button type="button" class="btn sm ghost" data-tab="Saves">${icons.folder}<span>${tx('Saves')}</span></button></div>
     </div>`
 }

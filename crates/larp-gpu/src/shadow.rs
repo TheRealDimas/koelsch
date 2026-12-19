@@ -4618,7 +4618,7 @@ struct Sends {
 
 static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
     sends: Vec::new(),
-    staging: crate::staging::Staging::new("upload memory of buffer objects and taken buffers", crate::bufobj::upload_memory),
+    staging: crate::staging::Staging::ring("upload memory of buffer objects and taken buffers", crate::bufobj::upload_memory),
 });
 
 pub(crate) fn trim_uploads(finished: u64, now: u64) {

@@ -2514,6 +2514,11 @@ struct Store {
     kept: BTreeMap<u64, Name>,
     tick: u64,
     kept_bytes: u64,
+    /// Names selected by the Core World Texture Prewarm Manifest. These
+    /// kept textures are pinned up to `core_cap` bytes (35% of live VRAM).
+    core_names: HashSet<Name>,
+    core_cap: u64,
+    core_bytes: u64,
     /// Bytes dropped that the system may count still: submissions started
     /// and the frame at the drop, the bytes.
     going: VecDeque<(u64, u64, u64)>,
@@ -2576,6 +2581,9 @@ impl Store {
         if s.users == 0 {
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+            if self.core_names.contains(&name) {
+                self.core_bytes = self.core_bytes.saturating_sub(s.bytes);
+            }
             add(FROM_KEPT, 1);
         } else {
             add(FROM_SHOWN, 1);
@@ -2597,6 +2605,9 @@ impl Store {
             }
             self.kept.remove(&s.since);
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+            if self.core_names.contains(&name) {
+                self.core_bytes = self.core_bytes.saturating_sub(s.bytes);
+            }
             add(SUPERSEDED, 1);
         }
         self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes });
@@ -2620,6 +2631,9 @@ impl Store {
         (s.since, s.bytes) = (self.tick, bytes);
         self.kept.insert(self.tick, name);
         self.kept_bytes += bytes;
+        if self.core_names.contains(&name) {
+            self.core_bytes = self.core_bytes.saturating_add(bytes);
+        }
         add(KEPT_ENTERED, 1);
         self.trim();
     }
@@ -2694,8 +2708,17 @@ impl Store {
     }
 
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
-        let (_, name) = self.kept.pop_first()?;
-        self.drop_named(frame, name)
+        let prefer_core = self.core_bytes > self.core_cap;
+        // Prefer the side with slack first, but never refuse to free memory
+        // when only pinned entries remain: the hard pool/VRAM ceilings win.
+        let picked = self
+            .kept
+            .iter()
+            .find(|(_, name)| preference(prefer_core, self.core_names.contains(name)))
+            .or_else(|| self.kept.iter().next())
+            .map(|(&since, &name)| (since, name))?;
+        self.kept.remove(&picked.0);
+        self.drop_named(frame, picked.1)
     }
 
     /// Kept texture `name`, out of [`Store::kept`] already, leaves the store
@@ -2704,6 +2727,9 @@ impl Store {
     fn drop_named(&mut self, frame: u64, name: Name) -> Option<u64> {
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+        if self.core_names.contains(&name) {
+            self.core_bytes = self.core_bytes.saturating_sub(s.bytes);
+        }
         self.note_drop(crate::host::started(), frame, s.bytes);
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
@@ -2713,9 +2739,17 @@ impl Store {
     }
 }
 
-/// An explicit launch limit takes precedence over the target-based ceiling.
+#[inline]
+fn preference(core_over_cap: bool, is_core: bool) -> bool {
+    if core_over_cap { is_core } else { !is_core }
+}
+
+/// An explicit launch limit takes precedence. Without one, kept mips are
+/// retained up to the 88% high-watermark target instead of being evicted at
+/// a small fixed cap; the dynamic free-space check in [`Store::trim`] still
+/// drops the oldest entries when total VRAM use reaches the watermark.
 fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
-    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
+    cap.unwrap_or(target)
 }
 
 /// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
@@ -2732,6 +2766,26 @@ fn kept_cap() -> Option<u64> {
 /// The bytes of the kept textures (`crate::hostmem`'s line), read lock-free.
 pub(crate) fn kept_bytes() -> u64 {
     KEPT_BYTES.load(Relaxed)
+}
+
+/// Installs the Core World Texture Prewarm selection. Kept textures whose
+/// content name is listed are retained ahead of ordinary cached mips, up to
+/// `cap` bytes (the 35% live-VRAM pool cap). Called before the world renders.
+pub fn configure_core_pool(entries: &[(u32, u32, u32)], cap: u64) {
+    with_mips(|m| {
+        let store = &mut m.store;
+        store.core_names = entries
+            .iter()
+            .map(|&(path, index, first)| Name { path, index, first })
+            .collect();
+        store.core_cap = cap;
+        store.core_bytes = store
+            .by_name
+            .iter()
+            .filter(|(name, stored)| stored.users == 0 && store.core_names.contains(*name))
+            .map(|(_, stored)| stored.bytes)
+            .sum();
+    });
 }
 
 /// The store's look at the card's memory once per frame (`Host::mips_send`,
@@ -3403,7 +3457,12 @@ pub(crate) fn land_needed() {
     if !NEEDED_ANY.load(Acquire) {
         return;
     }
-    let deadline = Instant::now() + LAND_WAIT;
+    // During the first frames of a cutscene, cap the publication wait to a
+    // short slice so non-critical mip uploads do not stall the frame; the
+    // rest stay on the worker queue.
+    let cutscene = crate::frame::mip_limits::in_cutscene();
+    let patience = if cutscene { std::time::Duration::from_millis(1) } else { LAND_WAIT };
+    let deadline = Instant::now() + patience;
     let jobs = {
         let mut jobs = NEEDED.lock().unwrap_or_else(|e| e.into_inner());
         // Views made during this drain belong to the next one, even if
@@ -5051,9 +5110,9 @@ mod kept_limit_tests {
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
-        assert_eq!(kept_limit(0, None), 128 << 20);
-        assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
-        assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
+        assert_eq!(kept_limit(0, None), 0);
+        assert_eq!(kept_limit(7680 << 20, None), 7680 << 20);
+        assert_eq!(kept_limit(u64::MAX, None), u64::MAX);
         assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
         assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
     }

@@ -886,7 +886,9 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                     float s88_half_pos = mul_legacy(s88_slope,  0.5f);
                     float cl_bias = med3_f32(mul_legacy(ndotv, v35_rough_bias), s88_half_neg, s88_half_pos);
                     float base_bias = (mat_id != 6u) ? fmul(vmin(abs(v35_rough_bias), s88_half_pos), 0.5f) : 0.0f;
-                    float recv_bias = fmad(1.5f, abs(cl_bias), base_bias);
+                    // Near cascades use a slightly tighter receiver bias to stop peter-panning;
+                    // the per-cascade ramp is applied once the active cascade is known.
+                    float recv_bias = fmad(1.35f, abs(cl_bias), base_bias);
 
                     uint2 w_e0_336 = cbv_at(e_1_e0, 336u);
                     float p336_0 = view_float(w_e0_336, 0u);
@@ -952,6 +954,9 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                     bool is_c2 = (cas == 2u);
                     bool is_c3 = (cas == 3u);
                     float cas_f = float(int(cas));
+                    // Tighter near cascades stop peter-panning; far cascades keep
+                    // slightly more receiver bias so fine texels do not shimmer.
+                    recv_bias = fmul(recv_bias, saturate(fmad(0.12f, cas_f, 0.88f)));
 
                     float3 sel_p = c0_p;
                     if (is_c1) sel_p = c1_p;
@@ -981,16 +986,18 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
                     float ndotl_pos = fmad(light_dir.z, norm.z,
                         fmad(light_dir.x, norm.x, mul_legacy(light_dir.y, norm.y)));
                     bool lit_side_m8 = (0.0f < ndotl_pos);
-                    float slope_bias = vmin(
-                        fmad(mul_legacy(saturate(fadd(ndotl_pos, 1.0f)), inv_p336), b_hi, b_lo),
-                        b_mx);
+                    // Normalised slope bias with a gentle cascade ramp: enough to avoid
+                    // edge shimmering, without lifting contacts off their receivers.
+                    float slope_k = mul_legacy(saturate(fadd(ndotl_pos, 1.0f)), inv_p336);
+                    float cascade_slope_ramp = saturate(fmad(0.18f, cas_f, 0.82f));
+                    float slope_bias = fmul(vmin(fmad(slope_k, b_hi, b_lo), b_mx), cascade_slope_ramp);
 
                     sm_z = fmad(fneg(mul_legacy(inv_cas_scale, recv_bias)), cas_z_scale, sm_z);
                     float bias_mul = jitter;
                     float extra_bias = b_lo;
                     if (is_c0 && (ent_f1 != 0u) && lit_side_m8)
                     {
-                        float k_ang = fmad(7.0f, fsub(1.0f, abs(ndotl_pos)), 2.0f);
+                        float k_ang = fmad(5.0f, fsub(1.0f, abs(ndotl_pos)), 1.5f);
                         bias_mul = fadd(k_ang, jitter);
                         extra_bias = mul_legacy(k_ang, b_lo);
                     }
@@ -1180,10 +1187,14 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
 
                             float avg_z = fmad(rcp_(pmax(0.000010f, sum_w)), fneg(sum_wd), sm_z);
                             float pen = ((0.0f < sum_w) || (0.0f > sum_w)) ? mul_legacy(avg_z, pcss_z_mul) : 0.0f;
-                            pen = pmax(0.031250f, saturate(mul_legacy(pen, inv_pen_r)));
-                            float pen_r2 = mul_legacy(pen, pen);
+                            // Smooth penumbra filtering: raise the minimum filter footprint
+                            // and soften the PCSS/PCF transition so thin rings do not crawl.
+                            pen = pmax(0.0625f, saturate(fmul(1.12f, mul_legacy(pen, inv_pen_r))));
+                            // Smooth penumbra filter weight in native half precision.
+                            float16_t pen_h = (float16_t)pen;
+                            float pen_r2 = mul_legacy((float)pen_h, (float)pen_h);
                             float inv_pen_r2 = rcp_(pen_r2);
-                            float blend_k = mul_legacy(saturate(fmul(3.0f, pen)), pcss_blend);
+                            float blend_k = mul_legacy(saturate(fmul(2.6f, mad((float)pen_h, 0.35f, 0.15f))), pcss_blend);
                             float acc_lit = lit_side_m8 ? asfloat(0x3a800000u) : fmul(0.000325520843f, cmp_sum);
 
                             [loop]

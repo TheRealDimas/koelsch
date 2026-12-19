@@ -1942,6 +1942,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         frame_ms,
     );
     if let Some(fsr) = &ctx.fsr {
+        // FidelityFX (AMD) ray denoiser runs in the title, but validate that
+        // the same full G-buffer guide set is bound before its dispatch.
+        let guides = crate::rr::guide_coverage(render, !depth.is_null(), !title_mask.is_null());
+        crate::lighting::report_amd_guides(guides);
         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
     }
     if let Some(xess) = &ctx.xess {
@@ -2066,6 +2070,27 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 let vtc = view_to_clip(planes, fov, render[0] as f32 / render[1].max(1) as f32, depth_inverted);
                 let rr_reset = reset || crate::rr::switching(true);
                 let rr_reactive = bias_mask::for_dispatch(true, reactive, guides.reactive.as_ref().map(Interface::as_raw));
+                // Verify the complete G-buffer guide contract sent to the denoiser.
+                // Normals are always present in the gathered guide set; the
+                // camera matrix is needed to derive view-space normals and N·V.
+                let guide_cover = crate::lighting::DenoiseGuides {
+                    world_normals: true,
+                    view_normals: guides.view.is_some(),
+                    roughness: guides.packed || guides.roughness.is_some(),
+                    linear_depth: !depth.is_null(),
+                    reactive: rr_reactive.is_some(),
+                };
+                if guide_cover.complete() {
+                    static SAID: AtomicBool = AtomicBool::new(false);
+                    if !SAID.swap(true, Relaxed) {
+                        tracing::info!(?guide_cover, "DLSS Ray Reconstruction: complete G-buffer guide set");
+                    }
+                } else {
+                    static WARNED: AtomicBool = AtomicBool::new(false);
+                    if !WARNED.swap(true, Relaxed) {
+                        tracing::warn!(?guide_cover, "DLSS Ray Reconstruction: incomplete G-buffer guide set; using available inputs");
+                    }
+                }
                 let result = {
                     let _held = lock();
                     evaluate_with_history(&feature.last_evaluated, dispatch, rr_reset, |reset| {

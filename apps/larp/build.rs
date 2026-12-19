@@ -106,8 +106,16 @@ fn dxc() -> PathBuf {
 /// never sees half a file, and on failure the old output stays.
 fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, opt: &str) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
+    let mut args = vec!["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt, "-Qstrip_reflect"];
+    // Native 16-bit math is enabled only for the compatible deferred
+    // lighting, shadow and volumetric compute programs.
+    let hash = from.file_name().and_then(|n| n.to_str()).and_then(|n| n.split_once('.')).map(|(h, _)| h);
+    // 6697 is retired but still compiled here; e71c is the active froxel pass.
+    if matches!(hash, Some("34fb51b8a0312e82" | "191ecaed66eea3b1" | "6697dff15287e544" | "e71c92f2a86c8760")) {
+        args.push("-enable-16bit-types");
+    }
     let run = Command::new(dxc)
-        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt, "-Qstrip_reflect"])
+        .args(&args)
         .arg(from)
         .arg("-Fo")
         .arg(&part)

@@ -218,15 +218,19 @@ enum Command {
         #[arg(long)]
         jobs: Option<usize>,
     },
-    /// Dynamic manifest-driven Shader & Pipeline Prewarm. The full tier
-    /// compiles every missing pipeline from the active manifest; --known
-    /// prepares the known-shader subset only.
+    /// Unified Shader, Pipeline & Texture Prewarm. `essential` prepares
+    /// compute, cull and previously used shaders/pipelines; `complete`
+    /// translates all shaders and compiles the full pipeline manifest;
+    /// `complete-core` also builds the Core World Texture Manifest.
     Warm {
-        /// Game folder to scan for --known. Defaults to the configured game.
+        /// Game folder to scan. Defaults to the configured game.
         paths: Vec<PathBuf>,
-        /// Quick tier: known shaders only, not the full pipeline manifest.
+        /// Legacy alias for `--level essential` (known shaders only).
         #[arg(long)]
         known: bool,
+        /// Unified prewarm level: essential, complete or complete-core.
+        #[arg(long, value_enum)]
+        level: Option<translate::PrewarmLevel>,
         /// Worker threads. Leaves 1-2 logical CPUs free for Windows.
         #[arg(long)]
         jobs: Option<usize>,
@@ -401,9 +405,14 @@ fn main() -> Result<()> {
             let mode = prepare_mode.unwrap_or(if pipelines { PrepareMode::Full } else { PrepareMode::Fast });
             translate::prepare_shaders(paths, mode, jobs)
         }
-        Command::Warm { paths, known, jobs, control } => {
+        Command::Warm { paths, known, level, jobs, control } => {
             larp_loader::report_unhandled_crashes();
-            translate::warm(paths, known, jobs, control)
+            let level = if known {
+                translate::PrewarmLevel::Essential
+            } else {
+                level.unwrap_or(translate::PrewarmLevel::Complete)
+            };
+            translate::warm(paths, level, jobs, control)
         }
         Command::Run {
             exe,

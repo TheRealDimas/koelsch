@@ -68,6 +68,9 @@ pub(crate) struct Shader {
     pub(crate) hash: String,
     /// Builds or consumes data in the title's culling chain.
     cull: bool,
+    /// Vehicle, glass/headlight, or cutscene post-processing shader:
+    /// classified once per container for essential prewarm priority.
+    pub(crate) essential: bool,
     container: Vec<u8>,
     /// Cached [`Shader::is_builder_spilled`] result (#1700).
     builder_spilled: OnceLock<bool>,
@@ -177,10 +180,12 @@ fn shared_shader(stage: &'static str, full: blake3::Hash, bytes: Cow<'_, [u8]>) 
         Entry::Vacant(entry) => {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            let essential = make::essential_container(&bytes);
             let shader = Arc::new(Shader {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, &bytes),
+                essential,
                 container: bytes.into_owned(),
                 builder_spilled: OnceLock::new(),
                 translated: OnceLock::new(),
@@ -682,6 +687,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         // (not a program's hash: nothing is found by it)
         hash: format!("{}-quad-mask", first.hash),
         cull: false,
+        essential: first.essential,
         container: Vec::new(),
         builder_spilled: OnceLock::new(),
         translated,
@@ -1408,12 +1414,26 @@ pub fn wait_until_all_made() {
     make::wait_until_all_made();
 }
 
+/// Called on the title's first in-game frame: ends the startup burst so the
+/// in-world worker cap, priority and background-core placement apply even
+/// when the pipeline queue is still large.
+pub fn gameplay_started() {
+    make::gameplay_started();
+}
+
 /// How many of `max` threads compiling host pipelines may compile at once
 /// with the available commit and physical memory (`make::effective_compile_slots`):
 /// for an offline warm of the cache, by the same line a run's bulk
 /// compile is throttled at.
 pub fn compile_slots(max: usize) -> usize {
     compile_budget(max).0
+}
+
+/// Safe worker ceiling for an offline `warm` or `prepare-shaders` run on this
+/// host, from installed and free RAM, the vendor driver cap and current
+/// memory headroom (`make::offline_pipeline_workers`). At least one.
+pub fn offline_worker_limit(requested: usize) -> usize {
+    make::offline_pipeline_workers(requested)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1445,6 +1465,13 @@ fn offline_limit_only_reports_reduced_parallelism() {
     assert_eq!(budget_for(8, Some((8192 << 20, 800 << 20))), (1, Some(MemoryLimit::Ram)));
     assert_eq!(budget_for(2, low), (2, None));
     assert_eq!(budget_for(8, None), (8, None));
+}
+
+/// Whether a shader container is an essential prewarm priority: vehicle
+/// materials, transparent glass and headlight shaders, and cutscene depth of
+/// field and composite shaders. Essential shaders compile first.
+pub fn essential_shader(container: &[u8]) -> bool {
+    make::essential_container(container)
 }
 
 /// Graphics shader hashes worth a host pipeline check in balanced offline
@@ -1496,6 +1523,14 @@ pub fn worker_builder() -> std::thread::Builder {
     if mb == 0 { builder } else { builder.stack_size(mb << 20) }
 }
 
+/// Marks an offline preparation worker (`prepare-shaders`, Prewarm, or an
+/// offline translation batch). Its compiled pipeline blobs wait briefly
+/// (100 ms) for room in the writers' queue so they flush to disk instead of
+/// being dropped and compiled again.
+pub fn mark_offline_worker() {
+    blobs::waits_briefly_for_room();
+}
+
 fn worker_stack_mb(wine: bool, asked: Option<&str>) -> usize {
     asked.and_then(|s| s.trim().parse().ok()).unwrap_or(if wine { 64 } else { 8 }).min(1024)
 }
@@ -1528,6 +1563,14 @@ pub(crate) fn prepare_host() {
 /// (`created::save`).
 pub fn save_pipeline_cache() {
     blobs::end();
+    blobs::save_created();
+}
+
+/// At the end of an offline `prepare-shaders` or Prewarm run: like
+/// [`save_pipeline_cache`], but waits longer for a large writers' queue to
+/// flush before the process exits.
+pub fn save_pipeline_cache_offline() {
+    blobs::end_offline();
     blobs::save_created();
 }
 
@@ -1643,7 +1686,7 @@ mod shed_tests {
         let _ = translated.set(normal);
         let quad_lock = OnceLock::new();
         let _ = quad_lock.set(quad);
-        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock }
+        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, essential: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock }
     }
     fn rebalance(t: &Translated) {
         if let Some(bytes) = t.dxil.lock().unwrap().take() {

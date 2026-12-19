@@ -18,13 +18,17 @@ pub(super) fn handheld_worker_cap(profile: &str) -> usize {
     }
 }
 
+fn prewarm_base(mode: &str, logical: usize) -> Option<usize> {
+    match mode {
+        "gentle" => Some((logical / 4).max(1).min(24)),
+        "quiet" => Some((logical.saturating_mul(3) / 8).max(1).min(24)),
+        _ => None,
+    }
+}
+
 fn prewarm_jobs(mode: &str, config: &Config) -> Option<usize> {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let base = match mode {
-        "gentle" => Some((logical / 2).max(1)),
-        "quiet" => Some(logical.saturating_sub(2).max(2).min(24)),
-        _ => None,
-    };
+    let base = prewarm_base(mode, logical);
     if config.launch.handheld_mode {
         let cap = handheld_worker_cap(&config.launch.handheld_profile);
         return Some(base.map_or(cap, |jobs| jobs.min(cap)));
@@ -44,11 +48,17 @@ pub(super) fn append_action_args(
             crate::platform::prepare(child, config, translate);
             #[cfg(windows)]
             if config.prewarm_active && !translate {
-                // Two-tier manifest engine: Quick = known shaders, Full = the
-                // active pipeline manifest (100,000+ pipelines on Series S/X).
-                if config.launch.prepare_mode == "balanced" {
-                    child.arg("--known");
-                }
+                // Unified engine: essential = compute/cull/used, complete =
+                // all shaders + 100,000+ manifest PSOs, complete-core = also
+                // the Core World Texture Prewarm Manifest.
+                let level = match config.prewarm_level.as_str() {
+                    "essential" | "complete" | "complete-core" => {
+                        config.prewarm_level.as_str()
+                    }
+                    _ if config.launch.prepare_mode == "balanced" => "essential",
+                    _ => "complete",
+                };
+                child.args(["--level", level]);
                 if let Some(jobs) = prewarm_jobs(&config.prewarm_mode, config) {
                     child.args(["--jobs", &jobs.to_string()]);
                 }
@@ -204,10 +214,27 @@ mod handheld_tests {
             let mut config = Config::default();
             config.launch.handheld_mode = true;
             config.launch.handheld_profile = profile.into();
-            for mode in ["gentle", "quiet", "fast"] {
-                assert_eq!(prewarm_jobs(mode, &config), Some(cap), "{profile} {mode}");
+            for mode in ["gentle", "quiet"] {
+                let jobs = prewarm_jobs(mode, &config).unwrap();
+                assert!(jobs >= 1 && jobs <= cap, "{profile} {mode}: {jobs}");
             }
+            assert_eq!(prewarm_jobs("fast", &config), Some(cap), "{profile} fast");
         }
         assert_eq!(prewarm_jobs("fast", &Config::default()), None);
+    }
+
+    #[test]
+    fn desktop_prewarm_modes_are_ordered_below_fast() {
+        for logical in [6, 8, 12, 16, 32] {
+            let gentle = prewarm_base("gentle", logical).unwrap();
+            let quiet = prewarm_base("quiet", logical).unwrap();
+            assert!(gentle < quiet, "{logical}: {gentle} < {quiet}");
+            // Fast leaves no --jobs override, so its core ceiling is
+            // `logical - 2` (clamped to 24); keep Quiet below that.
+            assert!(quiet < logical - 2, "{logical}: {quiet} < {}", logical - 2);
+        }
+        assert_eq!(prewarm_base("fast", 16), None);
+        assert_eq!(prewarm_base("gentle", 16), Some(4));
+        assert_eq!(prewarm_base("quiet", 16), Some(6));
     }
 }

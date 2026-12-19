@@ -335,7 +335,9 @@ pub struct Config {
     pub remember_window_state: bool,
     /// Local library of game copies; `paths.game_dir` points at the active one.
     pub library: Vec<crate::library::GameCopy>,
-    /// Prewarm level: `essential` (compute and used pipelines) or `complete` (all pipelines).
+    /// Prewarm level: `essential` (compute, cull and used pipelines),
+    /// `complete` (all shaders and 100k+ pipelines) or `complete-core`
+    /// (complete plus the guarded Core World Texture Manifest).
     #[serde(rename = "prewarmLevel")]
     pub prewarm_level: String,
     /// Prewarm copies automatically when the launcher starts.
@@ -450,7 +452,10 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
-                if !matches!(config.prewarm_level.as_str(), "essential" | "complete") {
+                if !matches!(
+                    config.prewarm_level.as_str(),
+                    "essential" | "complete" | "complete-core"
+                ) {
                     config.prewarm_level = "complete".into();
                     dirty = true;
                 }
@@ -582,7 +587,10 @@ impl Config {
             "Choose a supported shader preparation mode"
         );
         ensure!(
-            matches!(self.prewarm_level.as_str(), "essential" | "complete"),
+            matches!(
+                self.prewarm_level.as_str(),
+                "essential" | "complete" | "complete-core"
+            ),
             "Choose a supported prewarm level"
         );
         ensure!(

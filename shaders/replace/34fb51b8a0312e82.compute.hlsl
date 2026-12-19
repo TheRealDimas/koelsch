@@ -93,6 +93,25 @@ static const uint NULL_VIEW_SLOT = 999999u;
 
 static const float3 LUMA_WEIGHTS = float3(0.212500006f, 0.715399981f, 0.0720999986f);
 
+// Soft HDR firefly knee before temporal/upscaler accumulation. A single very
+// bright wet-road or chrome specular sample is compressed smoothly instead of
+// clipping or flickering as a white dot.
+float3 soft_spec_firefly_clamp(float3 c)
+{
+    c = max(c, 0.0f);
+    float peak = max(c.r, max(c.g, c.b));
+    const float knee = 24.0f;
+    if (peak > knee && isfinite(peak))
+    {
+        float headroom = peak - knee;
+        float limited = mad(headroom, rcp(1.0f + headroom / knee), knee);
+        // Native 16-bit ratio: the knee weight needs no float32 precision.
+        float16_t ratio = (float16_t)(limited / peak);
+        c *= (float)ratio;
+    }
+    return c;
+}
+
 uint srv_bias(uint idx)
 {
     return ((ud[1].w >> (idx << 1u)) & 3u) << 2u;
@@ -484,7 +503,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // 7. Specular GI temporal accumulation.
     if (hasSpec)
     {
-        float3 curSpec = curSpecTex.Load(int3(pix, 0)).xyz * expCur.x;
+        float3 curSpec = soft_spec_firefly_clamp(curSpecTex.Load(int3(pix, 0)).xyz * expCur.x);
         float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
 
         if (blendFactor > 0.0f)
@@ -492,12 +511,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
-            float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
+            float3 prevSpec = soft_spec_firefly_clamp(weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp);
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
             tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
         }
 
-        float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;
+        float3 specFinal = soft_spec_firefly_clamp(tonemap_inv(tmSpec, tonemapScale) * expCur.y);
 
         if (packSpecFlag != 0u)
         {
@@ -540,7 +559,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             }
         }
 
-        transFinal = transVal * expCur.y;
+        transFinal = soft_spec_firefly_clamp(transVal * expCur.y);
     }
 
     if (packSpecFlag != 0u)

@@ -106,9 +106,14 @@ const BUFFER: u32 = 1;
 /// bytes are read and detiled at the drain instead.
 const BOUND: u64 = 256 << 20;
 /// Upload memory is cut from buffers of this size; a request over
-/// [`OWN_UPLOAD`] gets a buffer of its own.
-const ARENA: u64 = 32 << 20;
+/// [`OWN_UPLOAD`] gets a buffer of its own. The base matches the 256 MiB
+/// ring on smaller cards; dedicated VRAM scales the ring to 384/512 MiB.
+const ARENA: u64 = 64 << 20;
 const OWN_UPLOAD: u64 = 8 << 20;
+
+fn arena_bytes() -> u64 {
+    crate::texture_stream::ring_for(crate::host::adapter_vram()).arena_bytes.max(ARENA)
+}
 /// `D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`.
 const PLACEMENT: u64 = 512;
 /// The host's shader-read state for textures.
@@ -1442,11 +1447,11 @@ fn make_upload(want: Want) -> Option<Made> {
     let host = crate::host::host()?;
     Some(match want {
         Want::Own(len) => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, len)?;
+            let (buffer, data) = host.texture_upload_buffer(crate::hostmem::Pool::Upload, len)?;
             Made::Own(buffer, data)
         }
         Want::Arena => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, ARENA)?;
+            let (buffer, data) = host.texture_upload_buffer(crate::hostmem::Pool::Upload, arena_bytes())?;
             crate::host::name(&buffer, || "texture events' upload memory".into());
             Made::Arena(Arena { buffer, data, used: 0 })
         }
@@ -1478,7 +1483,7 @@ impl Queue {
             };
         }
         let len = len.next_multiple_of(PLACEMENT);
-        let spare = if self.arena.as_ref().is_none_or(|a| a.used + len > ARENA) {
+        let spare = if self.arena.as_ref().is_none_or(|a| a.used + len > arena_bytes()) {
             match made {
                 Some(Made::Arena(a)) => self.arena.replace(a).map(Made::Arena),
                 _ => return Err(Want::Arena),
@@ -1496,9 +1501,9 @@ impl Queue {
 
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
 
-/// Spare arenas kept at most ([`Queue::spares`]): each holds 32 MiB of a
-/// heap of upload memory.
-const SPARES: usize = 2;
+/// Spare arenas kept at most ([`Queue::spares`]): with the current arena,
+/// four arenas make up the persistent 256-512 MiB upload ring.
+const SPARES: usize = 3;
 /// How long a cut short of room waits for another thread's arena before it
 /// makes one itself (a creation that never ends must not stop the uploads).
 const ARENA_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -1532,7 +1537,8 @@ fn ahead(used: Option<u64>, spares: usize, making: bool) -> bool {
     if making || spares >= SPARES {
         return false;
     }
-    used.is_some_and(|used| spares > 0 || used > ARENA / 4)
+    let arena = arena_bytes();
+    used.is_some_and(|used| spares > 0 || used > arena / 4)
 }
 
 impl Queue {
@@ -6840,7 +6846,7 @@ mod filled_tests {
 
 #[cfg(test)]
 mod arena_tests {
-    use super::{ARENA, SPARES, Short, ahead, short};
+    use super::{ARENA, SPARES, Short, ahead, arena_bytes, short};
 
     #[test]
     fn dedicated_uploads_bypass_an_in_progress_arena() {
@@ -6866,10 +6872,11 @@ mod arena_tests {
 
     #[test]
     fn early_ahead_asks_at_a_quarter_and_tops_the_spares_up() {
+        let arena = arena_bytes();
         assert!(!ahead(None, 0, false), "the first arena is the first cut's");
         assert!(!ahead(Some(0), 0, false));
-        assert!(!ahead(Some(ARENA / 4), 0, false));
-        assert!(ahead(Some(ARENA / 4 + 512), 0, false), "past a quarter");
+        assert!(!ahead(Some(arena / 4), 0, false));
+        assert!(ahead(Some(arena / 4 + 512), 0, false), "past a quarter");
         // A spare short of the target is made again at once, however little
         // of the current arena is cut (a spare was just installed).
         assert!(ahead(Some(0), SPARES - 1, false));

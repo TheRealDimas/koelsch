@@ -44,7 +44,8 @@ mod prebind;
 
 /// Startup preload priority tiers for graphics pipelines kept resident in RAM.
 const TIER_NONE: u8 = 0;
-/// Previously drawn in an earlier session (`drawn-pipelines.txt`), bake, or cull.
+/// Previously drawn in an earlier session (`drawn-pipelines.txt`), bake, cull,
+/// or an essential vehicle/glass/headlight/cutscene-post shader.
 const TIER_DRAWN: u8 = 1;
 /// Depth-only shadow casters (`graphics_no_depth` with `NumRenderTargets == 0`).
 const TIER_NO_DEPTH_SHADOW: u8 = 2;
@@ -494,6 +495,9 @@ pub(crate) struct Pending {
     owner: AtomicU64,
     /// Startup preload tier ([`TIER_NONE`]..=[`TIER_PREDICTED`]).
     preload_tier: AtomicU8,
+    /// Vehicle, glass/headlight, or cutscene post-processing shader: make
+    /// ahead of all other preloads.
+    essential: bool,
     made: OnceLock<Option<HostPipeline>>,
     /// What identifies it across runs (shader containers and state).
     key: String,
@@ -546,13 +550,16 @@ unsafe impl Sync for Pending {}
 
 impl Pending {
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Arc<GraphicsState>>) -> Pending {
-        let key = key_of(shaders.iter().map(|s| (s.stage, s.hash.as_str())), graphics.as_deref());
+        let hashes: Vec<_> = shaders.iter().map(|s| crate::lighting::variant_hash(&s.hash)).collect();
+        let key = key_of(shaders.iter().zip(&hashes).map(|(s, hash)| (s.stage, hash.as_ref())), graphics.as_deref());
         let is_compute = matches!(shaders.as_slice(), [only] if only.stage == "compute");
+        let essential = !is_compute && shaders.iter().any(|s| s.essential);
         let tier = if is_compute {
             TIER_NONE
-        } else if shaders
-            .iter()
-            .any(|s| s.cull || crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
+        } else if essential
+            || shaders
+                .iter()
+                .any(|s| s.cull || crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
         {
             TIER_DRAWN
         } else if graphics
@@ -574,6 +581,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             owner: AtomicU64::new(0),
             preload_tier: AtomicU8::new(tier),
+            essential,
             made: OnceLock::new(),
             key,
             asked: AtomicU64::new(u64::MAX),
@@ -600,6 +608,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             owner: AtomicU64::new(0),
             preload_tier: AtomicU8::new(TIER_NONE),
+            essential: base.essential,
             made: OnceLock::new(),
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
@@ -639,6 +648,11 @@ impl Pending {
 
     fn preload_tier(&self) -> u8 {
         self.preload_tier.load(Ordering::Relaxed)
+    }
+
+    /// Whether this is a vehicle, glass/headlight, or cutscene post shader.
+    pub(crate) fn essential(&self) -> bool {
+        self.essential
     }
 
     fn mark_preload_drawn(&self) {
@@ -1027,9 +1041,32 @@ fn forget_described() {
     let _ = super::samplers::take_run_own();
 }
 
+/// Essential prewarm shader name tokens (case-insensitive): vehicle
+/// materials, transparent glass/headlight/tail-light shaders, and cutscene
+/// depth-of-field/composite post shaders.
+const ESSENTIAL_NAME_TOKENS: &[&str] = &[
+    "vehicle", "veh_", "carpaint", "car_", "headlight", "headlamp", "taillight", "taillamp", "glass",
+    "transparent", "composite", "coc", "dof", "depthoffield", "depth_of_field", "bokeh", "tilegrid", "cutscene",
+];
+
+/// Distinctive tokens searched in raw containers without a `_Wrapped` name.
+const ESSENTIAL_RAW_TOKENS: &[&[u8]] = &[
+    b"Vehicle", b"Headlight", b"HeadLamp", b"Glass", b"Transparent", b"Composite", b"DepthOfField", b"Bokeh",
+    b"TileGrid", b"Cutscene",
+];
+
+/// Whether a shader container is an essential prewarm priority.
+pub(crate) fn essential_container(container: &[u8]) -> bool {
+    if let Some(name) = entry_name(container) {
+        let name = name.to_ascii_lowercase();
+        return ESSENTIAL_NAME_TOKENS.iter().any(|token| name.contains(token));
+    }
+    let probe = &container[..container.len().min(32 << 10)];
+    ESSENTIAL_RAW_TOKENS.iter().any(|token| probe.windows(token.len()).any(|w| w == *token))
+}
+
 /// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
-/// container holds it (diagnostics).
-#[cfg(feature = "diagnostics")]
+/// container holds it (diagnostics and essential classification).
 fn entry_name(container: &[u8]) -> Option<&str> {
     const END: &[u8] = b"_Wrapped";
     let end = container.windows(END.len()).position(|w| w == END)? + END.len();
@@ -2055,11 +2092,16 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// it was first resolved under, which can differ from this record's stage.
 /// Reuse the completed key only for identical inputs (mlmarcus, LarpCity #2905).
 fn listed_quad_key<'a>(recorded: &[(&str, String)], p: &'a Pending) -> Cow<'a, str> {
-    let names = recorded.iter().map(|(stage, hash)| (*stage, hash.as_str()));
-    if names.clone().eq(p.shaders.iter().map(|s| (s.stage, s.hash.as_str()))) {
+    let same = recorded.iter().map(|(stage, hash)| (*stage, hash.as_str()))
+        .eq(p.shaders.iter().map(|s| (s.stage, s.hash.as_str())));
+    if same {
         Cow::Borrowed(p.key())
     } else {
-        Cow::Owned(key_of(names, p.graphics.as_deref()))
+        let names: Vec<_> = recorded
+            .iter()
+            .map(|(stage, hash)| (*stage, crate::lighting::variant_hash(hash)))
+            .collect();
+        Cow::Owned(key_of(names.iter().map(|(stage, hash)| (*stage, hash.as_ref())), p.graphics.as_deref()))
     }
 }
 
@@ -2288,12 +2330,47 @@ pub(super) fn startup_active() -> bool {
     HOLD.load(Ordering::Relaxed)
 }
 
-fn end_startup() {
+static GAMEPLAY_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Clears the startup hold once. Returns `false` when it was already cleared.
+fn take_hold(hold: &AtomicBool) -> bool {
+    hold.compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
+/// One-time transition out of startup. Runs on the progress thread (or at
+/// shutdown), never on a title frame thread, because `shed_dxil` and the
+/// driver compiler scan can take time.
+fn finish_startup(reason: &'static str, made: u64) -> bool {
+    if !take_hold(&HOLD) {
+        return false;
+    }
     set_worker_phase(&HOLD, false);
+    sync_driver_compiler_priority(false);
+    super::blobs::startup_drained();
     if let Some(observer) = super::PSO_OBSERVER.get() {
         (observer.drained)();
     }
     prebind::finish();
+    tracing::info!(
+        made,
+        reason,
+        skipped_with_blob = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
+        manifest_skipped = super::manifest::SKIPPED.load(Ordering::Relaxed),
+        kept_compute = KEPT_COMPUTE.load(Ordering::Relaxed),
+        kept_preloaded = KEPT_PRELOADED.load(Ordering::Relaxed),
+        preload_ram_skipped = PRELOAD_RAM_SKIPPED.load(Ordering::Relaxed),
+        "pipelines: startup hold ended, switching to steady workers"
+    );
+    super::shed_dxil();
+    report_measures(reason);
+    true
+}
+
+/// The title's first in-game frame or world present. Only sets a flag; the
+/// progress thread ends the hold and performs cleanup without blocking the
+/// frame thread.
+pub(super) fn gameplay_started() {
+    GAMEPLAY_STARTED.store(true, Ordering::Release);
 }
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
@@ -2698,6 +2775,9 @@ fn progress(baseline: ProgressCounts) {
             let finished = FINISHED.load(Ordering::Relaxed);
             let made = finished.saturating_sub(batch_from);
             let of = made.saturating_add(waiting);
+            if GAMEPLAY_STARTED.load(Ordering::Acquire) && HOLD.load(Ordering::Relaxed) {
+                finish_startup("gameplay started", made);
+            }
             // Advance even while hidden so one batch cannot label the next.
             let text = window.tick(ProgressCounts::sample(), waiting, of, LISTING.load(Ordering::Acquire));
             let hold = HOLD.load(Ordering::Relaxed);
@@ -2706,20 +2786,7 @@ fn progress(baseline: ProgressCounts) {
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && !phases_pending(&LISTING, &WAITING) && since.elapsed() >= HOLD_EMPTY {
-                    end_startup();
-                    sync_driver_compiler_priority(false);
-                    super::blobs::startup_drained();
-                    tracing::info!(
-                        made,
-                        skipped_with_blob = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
-                        manifest_skipped = super::manifest::SKIPPED.load(Ordering::Relaxed),
-                        kept_compute = KEPT_COMPUTE.load(Ordering::Relaxed),
-                        kept_preloaded = KEPT_PRELOADED.load(Ordering::Relaxed),
-                        preload_ram_skipped = PRELOAD_RAM_SKIPPED.load(Ordering::Relaxed),
-                        "pipelines: startup queue drained, switching to steady workers"
-                    );
-                    super::shed_dxil();
-                    report_measures("startup drained");
+                    finish_startup("startup drained", made);
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
@@ -2761,7 +2828,7 @@ fn progress(baseline: ProgressCounts) {
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
-        end_startup();
+        finish_startup("progress unavailable", 0);
     }
 }
 
@@ -2885,8 +2952,10 @@ struct Queue {
     /// Compute pipelines, made ahead of the graphics variants: the slowest
     /// to make start with every worker free, not as the last few.
     compute_queued: VecDeque<Arc<Pending>>,
-    /// Previously drawn, bake, and cull graphics pipelines (highest graphics
-    /// preload priority).
+    /// Essential vehicle, glass, headlight and cutscene post shaders
+    /// (highest graphics preload priority).
+    preload_essential: VecDeque<Arc<Pending>>,
+    /// Previously drawn, bake, and cull graphics pipelines.
     preload_drawn: VecDeque<Arc<Pending>>,
     /// Depth-only shadow casters (`graphics_no_depth`, `rts == 0`).
     preload_shadows: VecDeque<Arc<Pending>>,
@@ -2913,6 +2982,7 @@ impl Queue {
     const fn new() -> Self {
         Self {
             compute_queued: VecDeque::new(),
+            preload_essential: VecDeque::new(),
             preload_drawn: VecDeque::new(),
             preload_shadows: VecDeque::new(),
             preload_other: VecDeque::new(),
@@ -2934,8 +3004,8 @@ impl Queue {
 
     fn has_jobs(&self) -> bool {
         !(self.requested.is_empty() && self.compute_queued.is_empty()
-            && self.preload_drawn.is_empty() && self.preload_shadows.is_empty()
-            && self.preload_other.is_empty() && self.queued.is_empty())
+            && self.preload_essential.is_empty() && self.preload_drawn.is_empty()
+            && self.preload_shadows.is_empty() && self.preload_other.is_empty() && self.queued.is_empty())
     }
 
     fn finish_spawning(&mut self, initial: usize, started: usize) {
@@ -3076,6 +3146,10 @@ impl Queue {
         } else if p.computes() {
             self.compute_queued.push_back(p.clone());
         } else {
+            if p.essential() {
+                self.preload_essential.push_back(p.clone());
+                return Some(prev == NOT_QUEUED);
+            }
             match p.preload_tier() {
                 TIER_DRAWN => self.preload_drawn.push_back(p.clone()),
                 TIER_NO_DEPTH_SHADOW => self.preload_shadows.push_back(p.clone()),
@@ -3128,6 +3202,7 @@ impl Queue {
                 std::iter::from_fn(|| self.compute_queued.pop_front())
                     .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
             })
+            .or_else(|| Self::pop_from_graphics(&mut self.preload_essential, &self.compiling))
             .or_else(|| Self::pop_from_graphics(&mut self.preload_drawn, &self.compiling))
             .or_else(|| Self::pop_from_graphics(&mut self.preload_shadows, &self.compiling))
             .or_else(|| Self::pop_from_graphics(&mut self.preload_other, &self.compiling))
@@ -3568,6 +3643,43 @@ fn worker_count() -> WorkerPlan {
         "host pipeline workers: started"
     );
     plan
+}
+
+/// Safe worker ceiling for an offline pipeline run (`warm`, `prepare-shaders`),
+/// from the same limits as a live startup burst: installed and free RAM, the
+/// vendor driver cap, and current memory headroom. Never returns zero.
+fn offline_limit(
+    requested: usize,
+    logical: usize,
+    ram_gib: Option<u64>,
+    cap: Option<usize>,
+    avail_phys: Option<u64>,
+    headroom: Option<u64>,
+) -> usize {
+    let (_, burst) = fit_to_free_ram(worker_limits(logical, ram_gib, None, cap), avail_phys);
+    requested.max(1).min(burst.min(effective_compile_slots(burst, headroom)).max(1))
+}
+
+/// Fits an offline worker request to the live startup burst limits for this
+/// host. Explicit prewarm `--jobs` values pass through here too, so they
+/// cannot oversubscribe memory or exceed the AMD driver cap.
+pub(crate) fn offline_pipeline_workers(requested: usize) -> usize {
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let status = memory_status();
+    let ram_gib = status
+        .as_ref()
+        .filter(|m| m.ull_total_phys > 0)
+        .map(|m| m.ull_total_phys >> 30);
+    let avail_phys = status.as_ref().map(|m| m.ull_avail_phys);
+    let headroom = status.as_ref().map(|m| m.ull_avail_page_file.min(m.ull_avail_phys));
+    offline_limit(
+        requested,
+        logical,
+        ram_gib,
+        crate::vendor::policy().pipeline_worker_cap,
+        avail_phys,
+        headroom,
+    )
 }
 
 /// Tightest of Windows virtual commit headroom (`ullAvailPageFile`) and
@@ -4426,6 +4538,16 @@ mod tests {
     }
 
     #[test]
+    fn startup_hold_ends_only_once() {
+        let hold = AtomicBool::new(false);
+        assert!(!take_hold(&hold));
+        hold.store(true, Ordering::Relaxed);
+        assert!(take_hold(&hold));
+        assert!(!take_hold(&hold));
+        assert!(!hold.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn pipeline_banner_startup_follows_the_render_wait_after_hold() {
         let startup = |hold, at_phases, waiting, of| {
             pipeline_banner_visible("startup", false, hold, at_phases, waiting, of)
@@ -4682,6 +4804,7 @@ mod tests {
             stage,
             hash: hash.to_owned(),
             cull: false,
+            essential: false,
             container: Vec::new(),
             builder_spilled: OnceLock::new(),
             compile_started: Default::default(),
@@ -4951,6 +5074,27 @@ mod tests {
             let (steady, held) = fit_to_free_ram((12, 16), Some(avail));
             assert!(held >= steady, "{avail}");
         }
+    }
+
+    #[test]
+    fn offline_worker_limit_matches_runtime_safety_limits() {
+        let limit = |requested, logical, ram, cap, avail, headroom| {
+            offline_limit(requested, logical, ram, cap, avail, headroom)
+        };
+        // 32 GiB caps 16 logical processors at 8; 16 GiB at 4.
+        assert_eq!(limit(24, 16, Some(32), None, Some(64 * GIB), Some(32 * GIB)), 8);
+        assert_eq!(limit(24, 16, Some(16), None, Some(64 * GIB), Some(32 * GIB)), 4);
+        // The AMD driver cap applies to offline workers too.
+        assert_eq!(limit(24, 16, Some(32), Some(8), Some(64 * GIB), Some(32 * GIB)), 8);
+        assert_eq!(limit(24, 32, Some(128), Some(8), Some(64 * GIB), Some(32 * GIB)), 8);
+        // Free RAM fits one worker per 1.5 GiB, never under two.
+        assert_eq!(limit(24, 16, Some(32), None, Some(3 * GIB), Some(32 * GIB)), 2);
+        // Low commit headroom drops to two or one; never zero.
+        assert_eq!(limit(24, 16, Some(32), None, Some(64 * GIB), Some(COMMIT_LOW_BYTES - 1)), 2);
+        assert_eq!(limit(24, 16, Some(32), None, Some(64 * GIB), Some(CRITICAL_BYTES - 1)), 1);
+        assert_eq!(limit(0, 16, Some(32), None, Some(64 * GIB), Some(32 * GIB)), 1);
+        // Requests below the safe ceiling are kept.
+        assert_eq!(limit(3, 16, Some(32), None, Some(64 * GIB), Some(32 * GIB)), 3);
     }
 
     #[test]
@@ -5337,6 +5481,27 @@ mod tests {
         assert!(queue.preload_delay(floor, after, || Some((8 * GIB, 2294 << 20))).is_some());
         assert_eq!(queue.preload_delay(floor, after, || Some((8 * GIB, 3 * GIB))), None);
         assert_eq!(queue.preload_delay(floor, start + Duration::from_secs(3), low), None);
+    }
+
+    #[test]
+    fn essential_vehicle_glass_headlight_and_cutscene_shaders_are_tagged() {
+        for name in [
+            &b"PS_VehiclePaint_0123456789abcdef_Wrapped"[..],
+            b"PS_TransparentGlass_0123456789abcdef_Wrapped",
+            b"PS_HeadlightBeam_0123456789abcdef_Wrapped",
+            b"PS_DepthOfFieldComposite_0123456789abcdef_Wrapped",
+            b"PS_CopyColorAndCoC_0123456789abcdef_Wrapped",
+            b"\0VS_TileGridDefaultPass\0",
+        ] {
+            assert!(essential_container(name), "{:?}", String::from_utf8_lossy(name));
+        }
+        for name in [
+            &b"PS_AsphaltRoad_0123456789abcdef_Wrapped"[..],
+            b"PS_ShadowDepth_0123456789abcdef_Wrapped",
+            b"\0ComputeLuminanceBilateralGrid\0",
+        ] {
+            assert!(!essential_container(name), "{:?}", String::from_utf8_lossy(name));
+        }
     }
 
     #[test]

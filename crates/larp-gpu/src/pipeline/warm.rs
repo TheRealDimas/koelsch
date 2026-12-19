@@ -10,6 +10,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::make::{Pending, WarmMake};
 use super::{blobs, created, manifest};
@@ -28,6 +29,29 @@ pub struct WarmProgress {
 pub struct WarmOutcome {
     pub progress: WarmProgress,
     pub cancelled: bool,
+}
+
+/// Limits active offline compiles to the live bulk compile admission, so a
+/// long warm run backs off when Windows commit or physical RAM runs low.
+#[derive(Default)]
+struct SlotGate {
+    active: Mutex<usize>,
+}
+
+impl SlotGate {
+    fn try_acquire(&self, limit: usize) -> bool {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if *active >= limit.max(1) {
+            return false;
+        }
+        *active += 1;
+        true
+    }
+
+    fn release(&self) {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+    }
 }
 
 /// Number of entries in the active pipeline manifest. Uses the title pipeline
@@ -95,6 +119,8 @@ where
         pending.mark_warm_only();
         entries.push(Some(Arc::new(pending)));
     }
+    // Essential vehicle/glass/headlight/cutscene-post shaders compile first.
+    entries.sort_by_key(|entry| !entry.as_ref().is_some_and(|p| p.essential()));
     total = entries.len();
 
     let next = AtomicUsize::new(0);
@@ -106,9 +132,11 @@ where
     let cancelled = AtomicBool::new(false);
     let snapshot = Mutex::new(WarmProgress { total: total as u64, ..WarmProgress::default() });
     let threads = threads.max(1);
+    let gate = SlotGate::default();
 
     std::thread::scope(|scope| {
         for worker in 0..threads {
+            let gate = &gate;
             let entries = &entries;
             let next = &next;
             let done = &done;
@@ -122,51 +150,68 @@ where
             let report = &report;
             let _ = super::worker_builder()
                 .name(format!("larp-warm-{worker}"))
-                .spawn_scoped(scope, move || loop {
-                    if !checkpoint() {
-                        cancelled.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= entries.len() {
-                        break;
-                    }
-                    let result = match &entries[index] {
-                        None => WarmMake::Failed,
-                        Some(pending) => {
-                            let on_disk = manifest::expected(pending.key())
-                                .is_some_and(|name| blobs::on_disk(&name));
-                            if on_disk {
-                                WarmMake::Cached
-                            } else {
-                                pending.warm_make()
-                            }
+                .spawn_scoped(scope, move || {
+                    // Offline preparation waits briefly for the writers' queue
+                    // so compiled blobs are flushed to disk, not dropped.
+                    super::mark_offline_worker();
+                    loop {
+                        if !checkpoint() {
+                            cancelled.store(true, Ordering::SeqCst);
+                            break;
                         }
-                    };
-                    match result {
-                        WarmMake::Cached => cached.fetch_add(1, Ordering::Relaxed),
-                        WarmMake::Compiled => compiled.fetch_add(1, Ordering::Relaxed),
-                        WarmMake::Failed => failed.fetch_add(1, Ordering::Relaxed),
-                        WarmMake::Skipped => skipped.fetch_add(1, Ordering::Relaxed),
-                    };
-                    let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    let progress = {
-                        let mut state = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                        state.done = finished;
-                        state.cached = cached.load(Ordering::Relaxed);
-                        state.compiled = compiled.load(Ordering::Relaxed);
-                        state.failed = failed.load(Ordering::Relaxed);
-                        state.skipped = skipped.load(Ordering::Relaxed);
-                        *state
-                    };
-                    report(progress);
+                        loop {
+                            if gate.try_acquire(super::compile_slots(threads)) {
+                                break;
+                            }
+                            if !checkpoint() {
+                                cancelled.store(true, Ordering::SeqCst);
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        if index >= entries.len() {
+                            gate.release();
+                            break;
+                        }
+                        let result = match &entries[index] {
+                            None => WarmMake::Failed,
+                            Some(pending) => {
+                                let on_disk = manifest::expected(pending.key())
+                                    .is_some_and(|name| blobs::on_disk(&name));
+                                if on_disk {
+                                    WarmMake::Cached
+                                } else {
+                                    pending.warm_make()
+                                }
+                            }
+                        };
+                        match result {
+                            WarmMake::Cached => cached.fetch_add(1, Ordering::Relaxed),
+                            WarmMake::Compiled => compiled.fetch_add(1, Ordering::Relaxed),
+                            WarmMake::Failed => failed.fetch_add(1, Ordering::Relaxed),
+                            WarmMake::Skipped => skipped.fetch_add(1, Ordering::Relaxed),
+                        };
+                        let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                        gate.release();
+                        let progress = {
+                            let mut state = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                            state.done = finished;
+                            state.cached = cached.load(Ordering::Relaxed);
+                            state.compiled = compiled.load(Ordering::Relaxed);
+                            state.failed = failed.load(Ordering::Relaxed);
+                            state.skipped = skipped.load(Ordering::Relaxed);
+                            *state
+                        };
+                        report(progress);
+                    }
                 });
         }
     });
 
     // Flush finished blobs and the manifest even after cancellation so the
     // next run resumes from what was already compiled.
-    super::save_pipeline_cache();
+    super::save_pipeline_cache_offline();
     let progress = *snapshot.lock().unwrap_or_else(|e| e.into_inner());
     WarmOutcome { progress, cancelled: cancelled.load(Ordering::Relaxed) }
 }
@@ -174,6 +219,20 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_gate_follows_memory_limited_slots() {
+        let gate = SlotGate::default();
+        assert!(gate.try_acquire(2));
+        assert!(gate.try_acquire(2));
+        assert!(!gate.try_acquire(2));
+        gate.release();
+        gate.release();
+        assert!(gate.try_acquire(0));
+        assert!(!gate.try_acquire(0));
+        gate.release();
+        assert!(gate.try_acquire(1));
+    }
 
     #[test]
     fn progress_defaults_are_dynamic_and_consistent() {

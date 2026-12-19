@@ -54,7 +54,11 @@ impl Fields {
             AddressW: D3D12_TEXTURE_ADDRESS_MODE(self.address[2] as i32),
             // Tequila 94e3ef8: leave LARP_MIP_BIAS to the shared host policy.
             MipLODBias: self.bias,
-            MaxAnisotropy: if aniso {
+            // World and road samplers use clean 16x anisotropic filtering;
+            // comparison and reduction samplers keep their own modes.
+            MaxAnisotropy: if aniso && reduction == 0 {
+                16
+            } else if aniso {
                 self.anisotropy.clamp(1, 16)
             } else {
                 1
@@ -148,6 +152,25 @@ mod tests {
         assert_eq!(level_bias(-0.0, -1.5, false).to_bits(), (-0.0f32).to_bits());
         assert_eq!(level_bias(-0.25, -2.0, false).to_bits(), (-0.25f32).to_bits());
         assert_eq!(level_bias(f32::NAN, -2.0, false).to_bits(), 0.0f32.to_bits());
+    }
+
+    #[test]
+    fn anisotropic_world_samplers_use_sixteen_taps() {
+        let mut words = [0; 27];
+        words[1] = 3;
+        words[2] = 3;
+        words[3] = 2;
+        words[10] = 16.0f32.to_bits();
+        words[13] = 4;
+        assert_eq!(console(&words).Filter.0 & 0xFF, 0x55);
+        assert_eq!(console(&words).MaxAnisotropy, 16);
+        // Comparison samplers keep their own anisotropy.
+        words[16] = 2;
+        assert_eq!(console(&words).MaxAnisotropy, 4);
+        // Reduction filters keep theirs too.
+        words[16] = 0;
+        words[5] = 1;
+        assert_eq!(console(&words).MaxAnisotropy, 4);
     }
 
     #[test]

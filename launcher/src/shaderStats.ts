@@ -1,5 +1,65 @@
 // "PROGRESS" counts all containers. "prepared" counts successful containers
 // in its numerator and lists skipped containers separately.
+export type PrewarmStageId = 1 | 2 | 3
+
+export type PrewarmTextureCategory = 'roads-world' | 'vehicles' | 'npcs-characters' | 'interiors-buildings' | 'water-fx'
+
+export interface PrewarmCategoryState {
+  key: PrewarmTextureCategory
+  processed: number
+  total: number
+  cacheBytes: number
+  failed: number
+  ready: boolean
+}
+
+export const TEXTURE_CATEGORIES: readonly PrewarmTextureCategory[] = [
+  'roads-world', 'vehicles', 'npcs-characters', 'interiors-buildings', 'water-fx',
+]
+
+export interface PrewarmStageState {
+  index: PrewarmStageId
+  name: string
+  done: number | null
+  total: number | null
+  failed: number
+  rate: number | null
+  etaMs: number | null
+  skipped: boolean
+  skippedReason: string
+  complete: boolean
+  fields: Record<string, number>
+  categories: PrewarmCategoryState[]
+}
+
+function emptyStage(index: PrewarmStageId, name: string): PrewarmStageState {
+  return {
+    index,
+    name,
+    done: null,
+    total: null,
+    failed: 0,
+    rate: null,
+    etaMs: null,
+    skipped: false,
+    skippedReason: '',
+    complete: false,
+    fields: {},
+    categories: index === 3 ? TEXTURE_CATEGORIES.map(key => ({
+      key, processed: 0, total: 0, cacheBytes: 0, failed: 0, ready: false,
+    })) : [],
+  }
+}
+
+function numberFields(rest: string): Record<string, number> {
+  const fields: Record<string, number> = {}
+  for (const token of rest.trim().split(/\s+/)) {
+    const match = token.match(/^([a-z_]+)=([\d.]+)$/i)
+    if (match) fields[match[1].toLowerCase()] = Number(match[2])
+  }
+  return fields
+}
+
 export class ShaderStats {
   done: number | null = null
   total: number | null = null
@@ -19,23 +79,149 @@ export class ShaderStats {
   cancelled = false
   rate: number | null = null
   etaMs: number | null = null
+  prewarmLevel: 'essential' | 'complete' | 'complete-core' | null = null
+  activeStage: PrewarmStageId | null = null
+  finalState: 'finished' | 'cancelled' | null = null
+  stages: PrewarmStageState[] = [
+    emptyStage(1, 'shaders'),
+    emptyStage(2, 'pipelines'),
+    emptyStage(3, 'textures'),
+  ]
+
+  private stage(index: PrewarmStageId): PrewarmStageState {
+    return this.stages[index - 1]
+  }
+
+  private updateStageProgress(
+    index: PrewarmStageId,
+    done: number,
+    total: number,
+    fields: Record<string, number> = {},
+  ): void {
+    const stage = this.stage(index)
+    stage.done = done
+    stage.total = total
+    stage.fields = { ...stage.fields, ...fields }
+    if (fields.rate != null) stage.rate = fields.rate
+    if (fields.eta_ms != null) stage.etaMs = fields.eta_ms
+    if (fields.failed != null) stage.failed = fields.failed
+    if (fields.skipped != null) stage.skipped = fields.skipped > 0
+  }
 
   ingest(text: string): boolean {
+    const mode = text.match(/^\s*PREWARM_MODE\s+(essential|complete-core|complete)\b/i)
+    if (mode) {
+      this.prewarmLevel = mode[1].toLowerCase() as 'essential' | 'complete' | 'complete-core'
+      return true
+    }
+    const stageStart = text.match(/^\s*PREWARM_STAGE\s+([123])\/3\s+(\w+)/i)
+    if (stageStart) {
+      const index = Number(stageStart[1]) as PrewarmStageId
+      this.activeStage = index
+      const stage = this.stage(index)
+      stage.name = stageStart[2].toLowerCase()
+      stage.skipped = false
+      stage.skippedReason = ''
+      stage.complete = false
+      return true
+    }
+    const stageCategory = text.match(/^\s*PREWARM_STAGE_CATEGORY\s+([123])\/3\s+([\w-]+)\s+(\d+)\s+(\d+)\s+(\d+)(.*)$/i)
+    if (stageCategory) {
+      const index = Number(stageCategory[1]) as PrewarmStageId
+      const key = stageCategory[2].toLowerCase() as PrewarmTextureCategory
+      const stage = this.stage(index)
+      if (!TEXTURE_CATEGORIES.includes(key)) return false
+      let category = stage.categories.find(item => item.key === key)
+      if (!category) {
+        category = { key, processed: 0, total: 0, cacheBytes: 0, failed: 0, ready: false }
+        stage.categories.push(category)
+      }
+      const fields = numberFields(stageCategory[6])
+      category.processed = Number(stageCategory[3])
+      category.total = Number(stageCategory[4])
+      category.cacheBytes = Number(stageCategory[5])
+      category.failed = fields.failed ?? 0
+      category.ready = (fields.ready ?? 0) > 0 || (category.total > 0 && category.processed >= category.total && category.failed === 0)
+      return true
+    }
+    const stageProgress = text.match(/^\s*PREWARM_STAGE_PROGRESS\s+([123])\/3\s+(\d+)\s+(\d+)(.*)$/i)
+    if (stageProgress) {
+      const index = Number(stageProgress[1]) as PrewarmStageId
+      const done = Number(stageProgress[2])
+      const total = Number(stageProgress[3])
+      this.updateStageProgress(index, done, total, numberFields(stageProgress[4]))
+      return true
+    }
+    const stageDone = text.match(/^\s*PREWARM_STAGE_DONE\s+([123])\/3\s+(\d+)\s+(\d+)(.*)$/i)
+    if (stageDone) {
+      const index = Number(stageDone[1]) as PrewarmStageId
+      const done = Number(stageDone[2])
+      const total = Number(stageDone[3])
+      const failed = numberFields(stageDone[4]).failed ?? 0
+      const stage = this.stage(index)
+      this.updateStageProgress(index, done, total, { failed })
+      stage.failed = failed
+      stage.complete = true
+      stage.rate = 0
+      stage.etaMs = 0
+      for (const category of stage.categories) {
+        if (failed === 0 && category.failed === 0 && category.total > 0 && category.processed >= category.total) {
+          category.ready = true
+        }
+      }
+      return true
+    }
+    const stageSkipped = text.match(/^\s*PREWARM_STAGE_SKIPPED\s+([123])\/3\s+(\S+)/i)
+    if (stageSkipped) {
+      const index = Number(stageSkipped[1]) as PrewarmStageId
+      const stage = this.stage(index)
+      stage.skipped = true
+      stage.skippedReason = stageSkipped[2]
+      stage.done = 0
+      stage.total = 0
+      stage.complete = true
+      stage.rate = 0
+      stage.etaMs = 0
+      return true
+    }
+    const prewarmState = text.match(/^\s*PREWARM_STATE\s+(finished|cancelled)/i)
+    if (prewarmState) {
+      const value = prewarmState[1].toLowerCase()
+      this.finalState = value === 'cancelled' ? 'cancelled' : 'finished'
+      if (value === 'cancelled') this.cancelled = true
+      this.paused = false
+      this.activeStage = null
+      return true
+    }
     const warmState = text.match(/^\s*WARM_STATE\s+(paused|running|cancelled|finished)/i)
     if (warmState) {
       const value = warmState[1].toLowerCase()
       this.paused = value === 'paused'
-      if (value === 'cancelled') this.cancelled = true
+      if (value === 'cancelled') {
+        this.cancelled = true
+        this.finalState = 'cancelled'
+        this.activeStage = null
+      }
+      if (value === 'finished') {
+        this.finalState = 'finished'
+        this.activeStage = null
+      }
       if (value === 'running') this.cancelled = false
+      return true
+    }
+    const warmReady = text.match(/^\s*WARM_READY\s+(\d+)\s*$/i)
+    if (warmReady) {
+      const total = Number(warmReady[1])
+      if (this.activeStage != null) {
+        const stage = this.stage(this.activeStage)
+        stage.total = total
+        if (stage.done == null) stage.done = 0
+      }
       return true
     }
     const warmProgress = text.match(/^\s*WARM_PROGRESS\s+(\d+)\/(\d+)(.*)$/i)
     if (warmProgress) {
-      const fields = new Map<string, number>()
-      for (const token of warmProgress[3].trim().split(/\s+/)) {
-        const match = token.match(/^([a-z_]+)=([\d.]+)$/i)
-        if (match) fields.set(match[1].toLowerCase(), Number(match[2]))
-      }
+      const fields = numberFields(warmProgress[3])
       const done = Number(warmProgress[1])
       const total = Number(warmProgress[2])
       this.warm = true
@@ -43,11 +229,14 @@ export class ShaderStats {
       this.compileLimit = null
       this.done = done
       this.total = total
-      const cached = fields.get('cached')
-      const compiled = fields.get('compiled')
-      const failed = fields.get('failed')
-      const rate = fields.get('rate')
-      const etaMs = fields.get('eta_ms')
+      if (this.activeStage != null) {
+        this.updateStageProgress(this.activeStage, done, total, fields)
+      }
+      const cached = fields.cached
+      const compiled = fields.compiled
+      const failed = fields.failed
+      const rate = fields.rate
+      const etaMs = fields.eta_ms
       if (cached != null) this.cached = cached
       if (compiled != null) this.newlyTranslated = compiled
       if (failed != null) {
@@ -71,16 +260,24 @@ export class ShaderStats {
       this.compatibility = false
       this.compileLimit = null
       this.paused = false
-      this.warm = true
       this.done = done
       this.total = total
       this.cached = fields.get('cached') ?? 0
       this.newlyTranslated = fields.get('compiled') ?? 0
-      this.pipelines = done - (fields.get('failed') ?? 0)
+      this.pipelines = this.cached + this.newlyTranslated
       this.failed = fields.get('failed') ?? 0
       this.unexpectedFailures = this.failed
       if (warmSummary[4] != null) this.rate = Number(warmSummary[4])
       this.etaMs = 0
+      if (this.activeStage === 2) {
+        const stage = this.stage(2)
+        stage.done = done
+        stage.total = total
+        stage.failed = this.failed ?? 0
+        stage.fields = { ...stage.fields, skipped: fields.get('skipped') ?? 0 }
+        stage.rate = 0
+        stage.etaMs = 0
+      }
       return true
     }
     // This is the cap for new work, independent of progress and the size of the worker pool.
@@ -132,6 +329,13 @@ export class ShaderStats {
           this.failed = failed
           this.unexpectedFailures = failed
           this.skipped = aux + failed
+          if (this.activeStage === 1) {
+            const stage = this.stage(1)
+            stage.done = this.done
+            stage.total = total
+            stage.failed = failed
+            stage.fields = { ...stage.fields, auxiliary: aux }
+          }
           return true
         }
         if (aux == null && failed == null && legacySkipped != null) {
@@ -157,9 +361,12 @@ export class ShaderStats {
     const progress = text.match(/^\s*PROGRESS\s+(\d+)\/(\d+)/i)
     const counts = progress ?? text.match(/^\s*programs\s+(\d+)\s+translated\s+of\s+(\d+)/i)
     if (counts) {
-      this.done = Number(counts[1])
-      this.total = Number(counts[2])
+      const done = Number(counts[1])
+      const total = Number(counts[2])
+      this.done = done
+      this.total = total
       this.compatibility = !progress
+      if (this.activeStage != null) this.updateStageProgress(this.activeStage, done, total)
       return true
     }
 
@@ -182,6 +389,28 @@ export class ShaderStats {
     if (this.compatibility || this.newlyTranslated == null) return false
     return this.total != null && this.done != null && this.total > 0 &&
       this.done === this.total && (this.failed ?? 0) === 0
+  }
+
+  /** True when all three prewarm phases finished without failures. */
+  get prewarmComplete(): boolean {
+    if (this.finalState !== 'finished' || this.cancelled || (this.failed ?? 0) > 0) return false
+    if (!this.stages.every(stage => stage.complete && stage.failed === 0)) return false
+    if (this.prewarmLevel === 'complete-core') {
+      const textures = this.stage(3)
+      const total = textures.total ?? 0
+      if (textures.skipped || total <= 0 || (textures.failed ?? 0) > 0) return false
+      if (textures.categories.some(category => category.failed > 0 ||
+        (category.total > 0 && (category.processed < category.total || !category.ready)))) return false
+    }
+    return true
+  }
+
+  /** Progress for a phase: done/total and percentage, or null when pending. */
+  stagePercent(index: PrewarmStageId): number | null {
+    const stage = this.stage(index)
+    if (stage.complete) return 100
+    if (stage.done == null || stage.total == null || stage.total <= 0) return null
+    return Math.min(100, Math.round((Math.min(stage.done, stage.total) / stage.total) * 100))
   }
 
   summary(interrupted: boolean, t: (text: string, ...args: (string | number)[]) => string = (text, ...args) =>

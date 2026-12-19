@@ -81,6 +81,21 @@ pub struct AgsRuntime {
     pub version: Option<i32>,
 }
 
+/// Calls AMD's `agsDriverExtensionsDX12_SetDepthBounds` for a deferred
+/// local-light pass on an AMD host. The standard `OMSetDepthBounds` call
+/// still runs. Missing AGS DLL/exports, an uninitialised context or a
+/// refused call leave the standard path in use and are logged once.
+pub fn set_depth_bounds(
+    list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
+    min: f32,
+    max: f32,
+) -> bool {
+    if !crate::vendor::on_amd() {
+        return false;
+    }
+    platform::set_depth_bounds(list, min, max)
+}
+
 static AGS: OnceLock<Result<AgsRuntime, String>> = OnceLock::new();
 
 /// Load AMD GPU Services once and read its version. Missing files or
@@ -152,9 +167,99 @@ pub fn prepare_host(
 mod platform {
     use super::AgsRuntime;
     use std::path::PathBuf;
+    use std::sync::OnceLock;
+    use windows::core::Interface;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
     const AGS_DLLS: &[&str] = &["amd_ags_x64.dll", "ffx_antilag2_x64.dll"];
+
+    static MODULE: OnceLock<usize> = OnceLock::new();
+    static VERSION: OnceLock<i32> = OnceLock::new();
+
+    type AgsInitialize = unsafe extern "system" fn(i32, *const std::ffi::c_void, *mut *mut std::ffi::c_void, *mut std::ffi::c_void) -> i32;
+    type AgsInit = unsafe extern "system" fn(*mut *mut std::ffi::c_void, *const std::ffi::c_void, *mut std::ffi::c_void) -> i32;
+    type AgsSetDepthBounds = unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, f32, f32) -> i32;
+
+    /// Lazy AGS context + depth-bounds export. AGS 5.x uses `agsInit` and
+    /// exports the DX12 depth-bounds extension; AGS 6.x uses `agsInitialize`.
+    /// AGS DX12 extensions also want the device created through AGS; when that
+    /// is unavailable initialization or the extension call fails cleanly and
+    /// the standard D3D12 depth-bounds path remains active.
+    fn depth_bounds_api() -> Option<(*mut std::ffi::c_void, AgsSetDepthBounds)> {
+        static API: OnceLock<Option<(usize, AgsSetDepthBounds)>> = OnceLock::new();
+        let Some(&(context, call)) = API.get_or_init(|| {
+            if MODULE.get().is_none() {
+                let _ = load_ags();
+            }
+            let handle = *MODULE.get()? as *mut std::ffi::c_void;
+            let set_symbol = {
+                let name = c"agsDriverExtensionsDX12_SetDepthBounds";
+                // SAFETY: loaded module and terminated export name.
+                unsafe { GetProcAddress(handle, name.as_ptr().cast()) }
+            }?;
+            let mut context: *mut std::ffi::c_void = std::ptr::null_mut();
+            let initialize = {
+                let name = c"agsInitialize";
+                // SAFETY: loaded module and terminated export name.
+                unsafe { GetProcAddress(handle, name.as_ptr().cast()) }
+            };
+            // SAFETY: AGS export signatures from amd_ags.h.
+            let status = if let Some(initialize) = initialize {
+                let Some(version) = VERSION.get().copied() else {
+                    tracing::debug!("AGS DepthBounds: agsGetVersionNumber missing; standard D3D12 depth bounds stay in use");
+                    return None;
+                };
+                let initialize: AgsInitialize = unsafe { std::mem::transmute(initialize) };
+                // SAFETY: null optional config/gpuInfo, valid out pointer.
+                unsafe { initialize(version, std::ptr::null(), &mut context, std::ptr::null_mut()) }
+            } else {
+                let init = {
+                    let name = c"agsInit";
+                    // SAFETY: loaded module and terminated export name.
+                    unsafe { GetProcAddress(handle, name.as_ptr().cast()) }
+                }?;
+                let init: AgsInit = unsafe { std::mem::transmute(init) };
+                // SAFETY: AGS 5.x `agsInit(AGSContext**, const AGSConfiguration*, AGSGPUInfo*)`.
+                unsafe { init(&mut context, std::ptr::null(), std::ptr::null_mut()) }
+            };
+            if status != 0 || context.is_null() {
+                tracing::debug!(status, "AGS DepthBounds: AGS initialization unavailable; standard D3D12 depth bounds stay in use");
+                return None;
+            }
+            let set: AgsSetDepthBounds = unsafe { std::mem::transmute(set_symbol) };
+            Some((context as usize, set))
+        }).as_ref() else {
+            return None;
+        };
+        Some((context as *mut std::ffi::c_void, call))
+    }
+
+    pub(super) fn set_depth_bounds(
+        list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
+        min: f32,
+        max: f32,
+    ) -> bool {
+        static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if FAILED.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let Some((context, call)) = depth_bounds_api() else {
+            FAILED.store(true, std::sync::atomic::Ordering::Release);
+            return false;
+        };
+        // SAFETY: AGS context and live command list being recorded.
+        let status = unsafe { call(context, list.as_raw(), min, max) };
+        if status != 0 {
+            FAILED.store(true, std::sync::atomic::Ordering::Release);
+            tracing::debug!(status, "agsDriverExtensionsDX12_SetDepthBounds refused; standard depth bounds stay in use");
+            return false;
+        }
+        static SAID: OnceLock<()> = OnceLock::new();
+        if SAID.set(()).is_ok() {
+            tracing::info!("AMD AGS: depth-bounds values set through agsDriverExtensionsDX12_SetDepthBounds");
+        }
+        true
+    }
 
     pub(super) fn load_ags() -> Result<AgsRuntime, String> {
         let mut folders = Vec::new();
@@ -207,7 +312,12 @@ mod platform {
                     // SAFETY: loaded module and a terminated export name.
                     unsafe { GetProcAddress(handle, name.as_ptr().cast()) }
                 };
-                if version_symbol.is_none() && init_symbol.is_none() {
+                let legacy_init = {
+                    let name = c"agsInit";
+                    // SAFETY: loaded module and a terminated export name.
+                    unsafe { GetProcAddress(handle, name.as_ptr().cast()) }
+                };
+                if version_symbol.is_none() && init_symbol.is_none() && legacy_init.is_none() {
                     failures.push(format!(
                         "{} has no AGS exports",
                         path.display()
@@ -220,6 +330,10 @@ mod platform {
                         unsafe { std::mem::transmute(symbol) };
                     unsafe { version() }
                 });
+                let _ = MODULE.set(handle as usize);
+                if let Some(v) = version {
+                    let _ = VERSION.set(v);
+                }
                 return Ok(AgsRuntime { module: path, version });
             }
         }
@@ -237,6 +351,17 @@ use platform::load_ags;
 #[cfg(not(windows))]
 fn load_ags() -> Result<AgsRuntime, String> {
     Err("AMD dynamic bindings are only available on Windows".into())
+}
+
+#[cfg(not(windows))]
+mod platform {
+    pub(super) fn set_depth_bounds(
+        _list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
+        _min: f32,
+        _max: f32,
+    ) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

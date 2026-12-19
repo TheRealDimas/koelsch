@@ -794,31 +794,72 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
     (now >> 32).saturating_sub(moment >> 32) >= frames && tenths * 100 >= ms
 }
 
-/// Available physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
-pub(crate) fn available_physical_ram() -> Option<u64> {
+/// Dedicated video memory of the selected adapter in bytes, asked once.
+pub(crate) fn adapter_vram() -> u64 {
+    static VRAM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *VRAM.get_or_init(|| host().map_or(0, |h| h.adapter_memory()))
+}
+
+/// Live DXGI local memory budget and current use for this process from the
+/// offline/preparation host (or the already-created gameplay host). Never
+/// initializes presentation plugins just to read the budget.
+pub(crate) fn offline_vram() -> Option<(u64, u64)> {
+    offline_host()
+        .ok()
+        .and_then(|h| h.video_memory())
+        .map(|memory| (memory[0], memory[1]))
+}
+
+/// Adapter dedicated memory from the offline/preparation host.
+pub(crate) fn offline_adapter_vram() -> u64 {
+    offline_host().ok().map_or(0, |h| h.adapter_memory())
+}
+
+/// Live DXGI local budget/usage from the gameplay device when it already
+/// exists, otherwise from the offline/preparation host. Called before startup
+/// texture residency so the cap follows the actual process budget.
+pub(crate) fn live_vram() -> Option<(u64, u64)> {
+    if let Some(Ok(host)) = HOST.get() {
+        return host.video_memory().map(|memory| (memory[0], memory[1]));
+    }
+    offline_vram()
+}
+
+/// Available physical RAM and commit headroom on the host in bytes, from
+/// one `GlobalMemoryStatusEx` call: `(ullAvailPhys, ullAvailPageFile)`.
+pub(crate) fn available_memory() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     // SAFETY: plain data the call fills in.
     let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: a sized structure.
     let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
-    ok.then_some(m.ullAvailPhys)
+    ok.then_some((m.ullAvailPhys, m.ullAvailPageFile))
+}
+
+/// Available physical RAM on the host in bytes.
+pub(crate) fn available_physical_ram() -> Option<u64> {
+    available_memory().map(|(ram, _)| ram)
+}
+
+/// Installed physical RAM on the host in bytes (`ullTotalPhys`).
+pub(crate) fn total_physical_ram() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    ok.then_some(m.ullTotalPhys)
 }
 
 /// The commit headroom on the host in bytes: the memory the system could
 /// still hand out before the commit limit (RAM plus the pagefile) is
-/// reached (`GlobalMemoryStatusEx`'s `ullAvailPageFile`). The other half
-/// of [`available_physical_ram`] for a caller that must not push a host
-/// into the pagefile: free physical RAM alone says nothing about the
-/// commit charge already standing against it.
+/// reached. The other half of [`available_physical_ram`] for a caller
+/// that must not push a host into the pagefile: free physical RAM alone
+/// says nothing about the commit charge already standing against it.
 pub(crate) fn available_commit_headroom() -> Option<u64> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: plain data the call fills in.
-    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-    // SAFETY: a sized structure.
-    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
-    ok.then_some(m.ullAvailPageFile)
+    available_memory().map(|(_, headroom)| headroom)
 }
 
 /// Optional card mirrors only. Adapted from dazacode's VODKA #919
@@ -934,6 +975,33 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
         ((*methods)[1])(raw);
         ((*methods)[2])(raw)
     }
+}
+
+/// Low-velocity or pause/map present maintenance: an incremental descriptor-
+/// ring sweep and a background DXCache working-set trim, at most every 2 s.
+/// Runs instead of letting VRAM fragmentation build up during long drives.
+pub(crate) fn low_velocity_maintenance(frame: u64, world: bool) {
+    use std::sync::atomic::AtomicBool;
+    static SEEN_WORLD: AtomicBool = AtomicBool::new(false);
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    if world {
+        SEEN_WORLD.store(true, Ordering::Relaxed);
+    }
+    let idle_moment = crate::frame::mip_limits::low_velocity() || (SEEN_WORLD.load(Ordering::Relaxed) && !world);
+    if !idle_moment {
+        return;
+    }
+    let now = now_ms();
+    let last = LAST_MS.load(Ordering::Relaxed);
+    if now < last.saturating_add(2000)
+        || LAST_MS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err()
+    {
+        return;
+    }
+    crate::descriptor::stage::idle_sweep();
+    crate::ownedslab::sweep();
+    crate::drivercache::trim_idle_now();
+    tracing::debug!(frame, world, "maintenance: low-velocity descriptor sweep and DXCache trim");
 }
 
 /// Once a second, before a submission starts: lets go of what nothing
@@ -10800,6 +10868,9 @@ impl Host {
                 .collect();
             let to_read: Vec<D3D12_RESOURCE_BARRIER> =
                 textures.iter().map(|(_, texture)| transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, read)).collect();
+            // All subresource uploads of this drain go into one command list
+            // and one submission (or coalesced batch), so adjacent small
+            // texture copies reach the GPU together instead of one list each.
             // SAFETY: the list's last submission finished; live textures and
             // upload buffers (retired below, held by the drain until then),
             // footprints inside them.
@@ -10977,6 +11048,79 @@ impl Host {
         // SAFETY: the list's last submission finished; live textures and
         // upload buffers (retired below, held until then), footprints and
         // subresources inside them.
+        let fast_copy = {
+            let uploads = ops.iter().filter(|op| matches!(op, Op::Upload { .. })).count();
+            let resolved_uploads = resolved
+                .iter()
+                .filter(|op| matches!(op, ResolvedOp::Upload { .. }))
+                .count();
+            let mut covered = vec![false; seen.len()];
+            for op in &resolved {
+                if let ResolvedOp::Upload { into, .. } = *op {
+                    covered[into] = true;
+                }
+            }
+            uploads > 0
+                && uploads == resolved_uploads
+                && !ops.iter().any(|op| matches!(op, Op::GpuUpload { .. } | Op::Copy { .. }))
+                && !seen.is_empty()
+                && covered.iter().all(|&c| c)
+                && seen.iter().all(|s| !s.hosted.ready())
+        };
+        if fast_copy {
+            // Async COPY queue: new mip textures start in COPY_DEST, so all
+            // uploads for this drain go into one coalesced list on the copy
+            // queue. The graphics queue then waits for the copy fence before
+            // its transition list makes the textures shader-readable.
+            let Some((copy_lease, copy_list)) = self.copy_list() else {
+                fail(format_args!("no copy list for the mip handles' uploads"));
+            };
+            let recorded = unsafe {
+                (|| -> windows::core::Result<()> {
+                    for op in &resolved {
+                        if let ResolvedOp::Upload { op_idx, into } = *op {
+                            if let Op::Upload { buffer, copies, .. } = &ops[op_idx] {
+                                for &(subresource, footprint) in copies {
+                                    let to = D3D12_TEXTURE_COPY_LOCATION {
+                                        pResource: std::mem::transmute_copy(&seen[into].texture),
+                                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+                                    };
+                                    let from = D3D12_TEXTURE_COPY_LOCATION {
+                                        pResource: std::mem::transmute_copy(buffer),
+                                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                                    };
+                                    copy_list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                })()
+            };
+            if let Err(e) = recorded {
+                fail(format_args!("the mip handles' upload copies could not be recorded ({e})"));
+            }
+            let sent = unsafe {
+                crate::submitzones::host(|| -> windows::core::Result<()> {
+                    #[cfg(feature = "aftermath")]
+                    crate::aftermath::mark_list(&copy_list, "copy queue mip command list");
+                    copy_list.Close()?;
+                    crate::residency::execute(&self.copy_queue, &[Some(copy_list.cast()?)]);
+                    Ok(())
+                })
+            };
+            if let Err(e) = sent {
+                fail(format_args!("the mip handles' copies could not be sent on the copy queue ({e})"));
+            }
+            keep_copy(number, (copy_lease, copy_list), Vec::new());
+            COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
+            self.behind_copies(crate::queues::GRAPHICS);
+            // The graphics list now carries only the transitions from
+            // COPY_DEST to the shader-read state.
+            resolved.clear();
+        }
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
                 let mut barriers = Vec::new();
@@ -17378,6 +17522,19 @@ impl Host {
                 None
             }
         }
+    }
+
+    /// Upload memory for texture copies: a device-local write-combined
+    /// `GPU_UPLOAD` heap (ReBAR / Smart Access Memory) when supported, so
+    /// uploaded texels need no extra system-RAM staging copy; otherwise a
+    /// normal CPU-visible upload buffer.
+    pub(crate) fn texture_upload_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if crate::texture_stream::mode().zero_copy() && self.card_mapped_supported() {
+            if let Some(buffer) = self.card_mapped_buffer(pool, size) {
+                return Some(buffer);
+            }
+        }
+        self.upload_buffer(pool, size)
     }
 
     /// A buffer in the upload heap, mapped for writing, counted in `pool`

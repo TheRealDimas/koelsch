@@ -291,24 +291,14 @@ pub(crate) fn create_reserved_resource(
 }
 
 /// Sets depth-bounds values through `NvAPI_D3D12_SetDepthBoundsTestValues`
-/// when `nvidia_fast_clear_depth_bounds` or `LARP_FAST_CLEAR_DEPTH_BOUNDS`
-/// is on. The standard `OMSetDepthBounds` call still runs.
+/// for every depth-bounded deferred lighting pass on an NVIDIA host. The
+/// standard `OMSetDepthBounds` call still runs; a missing export or refused
+/// call falls back to it once.
 pub(crate) fn set_depth_bounds_test_values(
     list: &ID3D12GraphicsCommandList,
     min: f32,
     max: f32,
 ) -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    let on = *ON.get_or_init(|| {
-        crate::nvidia::env_or_active(
-            "LARP_FAST_CLEAR_DEPTH_BOUNDS",
-            false,
-            crate::nvidia::Switch::FastClearDepthBounds,
-        )
-    });
-    if !on {
-        return false;
-    }
     static FAILED: AtomicBool = AtomicBool::new(false);
     if FAILED.load(Ordering::Acquire) {
         return false;
@@ -480,6 +470,23 @@ mod tests {
 
     #[test]
     fn calls_are_refused_before_an_nvidia_host_is_selected() {
+        // The host policy is process-wide; other tests may select a real
+        // adapter in parallel, so check the unselected state in a child.
+        const CHILD: &str = "LARP_TEST_NVAPI_UNSELECTED";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         assert!(!crate::vendor::on_nvidia());
         assert!(!reserved_resource_allowed());
         assert!(api().is_none());

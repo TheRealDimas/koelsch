@@ -629,6 +629,40 @@ void intersect_shape3(
     out_last_z = rcp(d0);
 }
 
+float3 sample_froxel_trilinear(in GlobalFrameData g, float slice_f)
+{
+    uint dims_w = 1u, dims_h = 1u, dims_d = 1u;
+    g.t1_tex3d_12.GetDimensions(dims_w, dims_h, dims_d);
+    float depth = (float)max(1u, dims_d);
+    // `slice_f` is a normalized [0,1] froxel depth coordinate. Match the
+    // hardware sample coordinate (texel centres at (i + 0.5) / depth) while
+    // blending the two surrounding depth slices explicitly.
+    float z = clamp(slice_f, 0.0f, 1.0f) * depth - 0.5f;
+    float z0 = floor(z);
+    float z1 = z0 + 1.0f;
+    float fz = z - z0;
+    float cz0 = clamp(z0, 0.0f, depth - 1.0f);
+    float cz1 = clamp(z1, 0.0f, depth - 1.0f);
+    float2 uv = g.screen_uv;
+    float3 c0 = g.t1_tex3d_12.SampleLevel(s0, float3(uv, (cz0 + 0.5f) / depth), 0.0f).xyz;
+    float3 c1 = g.t1_tex3d_12.SampleLevel(s0, float3(uv, (cz1 + 0.5f) / depth), 0.0f).xyz;
+    // Native 16-bit interpolation weight for the volumetric compute path.
+    float16_t fz_h = (float16_t)fz;
+    return lerp(c0, c1, (float)fz_h);
+}
+
+// Depth-aware history clamp and temporal blend: keeps stable froxel
+// accumulation across frames while suppressing ghosting after depth cuts.
+float3 temporal_history_blend(float3 history, float3 current, float weight, float depth_delta)
+{
+    float16_t keep_h = (float16_t)(saturate(weight) * saturate(1.0f - depth_delta * 2.0f));
+    float keep = (float)keep_h;
+    float3 delta = history - current;
+    float limit = lerp(2.0f, 12.0f, saturate(1.0f - depth_delta * 2.0f));
+    float3 clamped_history = current + clamp(delta, -limit, limit);
+    return lerp(clamped_history, current, keep);
+}
+
 void march_segment(
     float seg_t0,
     float seg_t1,
@@ -668,7 +702,9 @@ void march_segment(
 
     float fog_z = mul_legacy(proj_t0, g.cb126_576_rcp);
     float fog_slice = mul_legacy(g.cb126_592.x, log2(mad(saturate(fog_z), g.cb126_592.y, 1.0f)));
-    float3 fog_0 = g.t1_tex3d_12.SampleLevel(s0, float3(g.screen_uv.x, g.screen_uv.y, fog_slice), 0.0f).xyz;
+    // Explicit trilinear depth-slice filtering: blend the two surrounding froxel
+    // slices so headlights and streetlight cones do not show slice stepping.
+    float3 fog_0 = sample_froxel_trilinear(g, fog_slice);
 
     float pre_wt = 0.0f;
     float pre_last_z = st.last_z;
@@ -1579,13 +1615,30 @@ void march_segment(
             if (vis_w.x > 1e-4f || vis_w.y > 1e-4f || vis_w.z > 1e-4f)
             {
                 float slice_f = mul_legacy(g.cb126_592.x, log2(mad(saturate(mul_legacy(cur_t, g.cb126_576_rcp)), g.cb126_592.y, 1.0f)));
-                int sl_i = (int)slice_f;
-                float4 prev_3d = g.rw3d.Load(int3(g.out3_coord.x, g.out3_coord.y, sl_i));
-                st.min_slice = max(st.min_slice, (uint)sl_i);
-                st.max_slice = min(st.max_slice, (uint)sl_i);
-                float3 sum_3d = prev_3d.xyz + col_out;
-                g.rw3d[uint3(g.out3_coord.x, g.out3_coord.y, (uint)sl_i)] = float4(sum_3d, prev_3d.w);
-                next_last_r = sum_3d.z;
+                // Trilinear z splatting: slice_f is normalized over the froxel
+                // depth; share each light sample between the two surrounding
+                // slices to remove voxel stepping.
+                uint dims_w = 1u, dims_h = 1u, dims_d = 1u;
+                g.rw3d.GetDimensions(dims_w, dims_h, dims_d);
+                float depth_d = (float)max(1u, dims_d);
+                float last_sl = depth_d - 1.0f;
+                // Match hardware texel centres ((slice + 0.5) / depth).
+                float si = clamp(slice_f, 0.0f, 1.0f) * depth_d - 0.5f;
+                float si0 = floor(si);
+                float splat_w = saturate(si - si0);
+                uint sl0 = (uint)clamp(si0, 0.0f, last_sl);
+                uint sl1 = (uint)clamp(si0 + 1.0f, 0.0f, last_sl);
+                float4 prev0 = g.rw3d.Load(int3(g.out3_coord.x, g.out3_coord.y, (int)sl0));
+                st.min_slice = max(st.min_slice, sl0);
+                st.max_slice = min(st.max_slice, sl1);
+                float w0 = (sl1 == sl0) ? 1.0f : (1.0f - splat_w);
+                g.rw3d[uint3(g.out3_coord.x, g.out3_coord.y, sl0)] = float4(prev0.xyz + col_out * w0, prev0.w);
+                if (sl1 != sl0)
+                {
+                    float4 prev1 = g.rw3d.Load(int3(g.out3_coord.x, g.out3_coord.y, (int)sl1));
+                    g.rw3d[uint3(g.out3_coord.x, g.out3_coord.y, sl1)] = float4(prev1.xyz + col_out * splat_w, prev1.w);
+                }
+                next_last_r = prev0.z + col_out.z;
             }
         }
         cur_last_r = next_last_r;
@@ -1937,13 +1990,16 @@ void main(uint3 gid3 : SV_GroupID, uint lane_id : SV_GroupIndex)
         rw_max[g.out3_coord] = asfloat((uint4)st.min_slice);
     }
 
+    float depth_delta = abs(st.col_a.z - g.depth_t) * g.inv_depth_span;
     RWTexture2D<float4> rw_blend_b = ResourceDescriptorHeap[min(table_lists.Load(t1_base + 48u), NULL_SLOT)];
     float4 cur_b = rw_blend_b.Load(int2(out_px.x, out_px.y));
-    rw_blend_b[out_px] = float4(mad(cb24_0.y, st.col_b_rgb, cur_b.xyz), cur_b.w);
+    float3 hist_b = temporal_history_blend(cur_b.xyz, st.col_b_rgb, cb24_0.y, depth_delta);
+    rw_blend_b[out_px] = float4(hist_b, cur_b.w);
 
     RWTexture2D<float4> rw_blend_a = ResourceDescriptorHeap[min(table_lists.Load(t1_base + 40u), NULL_SLOT)];
     float4 cur_a = rw_blend_a.Load(int2(out_px.x, out_px.y));
-    rw_blend_a[out_px] = float4(mad(cb24_0.y, st.out1_rgb, cur_a.xyz), cur_a.w);
+    float3 hist_a = temporal_history_blend(cur_a.xyz, st.out1_rgb, cb24_0.y, depth_delta);
+    rw_blend_a[out_px] = float4(hist_a, cur_a.w);
 
     RWTexture2D<float4> rw_col_a = ResourceDescriptorHeap[min(table_lists.Load(t1_base + 52u), NULL_SLOT)];
     rw_col_a[out_px] = st.col_a;

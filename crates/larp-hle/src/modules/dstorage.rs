@@ -984,7 +984,9 @@ impl Lanes {
         let mut waiting = 0;
         self.lanes.values().any(|lane| {
             waiting += lane.reads.len();
-            waiting >= threshold || (busy && lane.class >= 2 && !lane.reads.is_empty())
+            let urgent = lane.class >= 2
+                || lane.reads.front().is_some_and(|(_, req, ..)| compressed_request(req));
+            waiting >= threshold || (busy && urgent && !lane.reads.is_empty())
         })
     }
 
@@ -1004,7 +1006,10 @@ impl Lanes {
         let clock = self.clock;
         let staged = self.staged;
         let staging = self.staging;
-        let key = |l: &Lane, seq: u64| (clock[l.class], l.class, l.clock, seq);
+        let key = |l: &Lane, seq: u64, req: &Request| {
+            let class = effective_class(req, l.class);
+            (clock[class], class, l.clock, seq)
+        };
         let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
 
         // A full worker probe must never transfer one request's wait to a
@@ -1017,7 +1022,7 @@ impl Lanes {
             .filter_map(|(&id, l)| {
                 let (seq, req, ..) = l.reads.front()?;
                 waiting += l.reads.len();
-                let order = (l.bypasses < MAX_HOL_BYPASS, key(l, *seq));
+                let order = (l.bypasses < MAX_HOL_BYPASS, key(l, *seq, req));
                 Some((order, id, staging_bytes(req)))
             })
             .min_by_key(|&(k, ..)| k)?;
@@ -1030,7 +1035,7 @@ impl Lanes {
                     .iter()
                     .filter_map(|(&id, l)| {
                         let (seq, req, ..) = l.reads.front()?;
-                        fits(staging_bytes(req)).then_some((key(l, *seq), id))
+                        fits(staging_bytes(req)).then_some((key(l, *seq, req), id))
                     })
                     .min_by_key(|&(k, _)| k)
             } else {
@@ -1049,8 +1054,8 @@ impl Lanes {
             // Every earlier front was skipped for lack of space. Count only
             // actual starts, never failed probes or a priority change.
             for lane in self.lanes.values_mut() {
-                if let Some((seq, ..)) = lane.reads.front()
-                    && key(lane, *seq) < admitted
+                if let Some((seq, req, ..)) = lane.reads.front()
+                    && key(lane, *seq, req) < admitted
                 {
                     lane.bypasses += 1;
                     stats::bypassed(lane.bypasses);
@@ -1059,8 +1064,8 @@ impl Lanes {
             id
         };
         let lane = self.lanes.get_mut(&id)?;
-        let class = lane.class;
         let (seq, request, submitted, into) = lane.reads.pop_front()?;
+        let class = effective_class(&request, lane.class);
         lane.destinations.pop_front();
         if lane.bypasses >= MAX_HOL_BYPASS {
             stats::capped_start();
@@ -1075,6 +1080,8 @@ impl Lanes {
         self.lane_now[class] = lane.clock;
         lane.clock += size;
         let (_, stream_yield) = self.publish_pressure();
+        let boost = ReadBoost::for_read(burst, waiting, class, submitted.at.elapsed(), stream_yield);
+        let boost = fallback_boost(&request, boost);
         Some(Job {
             lane: id,
             seq,
@@ -1083,7 +1090,7 @@ impl Lanes {
             into,
             staging,
             queued: submitted.stamp,
-            boost: ReadBoost::for_read(burst, waiting, class, submitted.at.elapsed(), stream_yield),
+            boost,
         })
     }
 
@@ -1109,23 +1116,36 @@ impl Lanes {
     /// Moves a queue's enqueued commands to the workers (on the title's
     /// Submit, or because the queue fills).
     fn submit(&mut self, id: u64) {
-        let Some(class) = self.lanes.get(&id).map(|l| l.class) else {
+        let Some(lane_class) = self.lanes.get(&id).map(|l| l.class) else {
             return;
+        };
+        // Use the same effective class as `start_read` so compressed reads in
+        // a lower lane account their time in the High class they compete in.
+        let incoming_class = {
+            let Some(lane) = self.lanes.get(&id) else {
+                return;
+            };
+            let pending = lane.reads.front().map(|(_, r, ..)| effective_class(r, lane_class));
+            let guard = lane.unsubmitted.lock().unwrap_or_else(|e| e.into_inner());
+            let incoming = guard.commands.iter().find_map(|command| match command {
+                Command::Read(queued, _) => Some(effective_class(&queued.request, lane_class)),
+                Command::Status(_) => None,
+            });
+            pending.or(incoming).unwrap_or(lane_class)
         };
         // A class that had nothing waiting starts from now, not from the
         // credit it left behind.
-        if !self
-            .lanes
-            .values()
-            .any(|l| l.class == class && !l.reads.is_empty())
-        {
-            self.clock[class] = self.clock[class].max(self.now);
+        let waiting = self.lanes.values().any(|l| {
+            l.reads.iter().any(|(_, r, ..)| effective_class(r, l.class) == incoming_class)
+        });
+        if !waiting {
+            self.clock[incoming_class] = self.clock[incoming_class].max(self.now);
         }
         let Some(lane) = self.lanes.get_mut(&id) else {
             return;
         };
         if lane.reads.is_empty() {
-            lane.clock = lane.clock.max(self.lane_now[class]);
+            lane.clock = lane.clock.max(self.lane_now[incoming_class]);
         }
         let submitted = Submission {
             stamp: Stamp::now(),
@@ -1164,10 +1184,10 @@ impl Lanes {
         let mut oldest = None;
         let mut urgent = false;
         for lane in self.lanes.values() {
-            if let Some((_, _, submitted, _)) = lane.reads.front() {
+            if let Some((_, req, submitted, _)) = lane.reads.front() {
                 waiting += lane.reads.len();
                 oldest = Some(submitted.at.min(oldest.unwrap_or(submitted.at)));
-                urgent |= lane.class >= 2;
+                urgent |= lane.class >= 2 || compressed_request(req);
             }
         }
         let enabled = larp_gpu::list::update_dstorage_pressure(waiting, oldest, urgent);
@@ -1229,6 +1249,33 @@ impl Lane {
 /// Memory sources are borrowed. Ordinary plain reads use the worker's
 /// bounded scratch allowance. Larger bounce buffers still need admission
 /// control because Scratch's retention cap does not bound allocations.
+/// Compressed texture chunks (zlib/BCPack, including NTC payloads carried in
+/// them) are promoted to at least the High class so they start before plain
+/// background reads on every queue.
+fn effective_class(request: &Request, lane_class: usize) -> usize {
+    if request.options & (ZLIB | BCPACK) != 0 {
+        lane_class.max(2)
+    } else {
+        lane_class
+    }
+}
+
+/// A compressed read on the CPU fallback path is urgent: the worker threads
+/// still inflate zlib/BCPack when hardware decompression is configured, and
+/// per-worker scratch buffers keep these decodes lock-free. Requests promoted
+/// to the High class also get the urgent CPU-priority boost.
+fn compressed_request(request: &Request) -> bool {
+    request.options & (ZLIB | BCPACK) != 0
+}
+
+fn fallback_boost(request: &Request, boost: ReadBoost) -> ReadBoost {
+    if compressed_request(request) {
+        ReadBoost::Urgent
+    } else {
+        boost
+    }
+}
+
 fn staging_bytes(request: &Request) -> u64 {
     if request.options & MEMORY_SOURCE != 0
         || (request.options & (ZLIB | BCPACK) == 0
@@ -1691,6 +1738,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map(|()| Served::Plain)
         .map_err(|hr| fail(hr, "copying"));
     }
+    store::observe(request, file_id(request));
     let miss = match inflate_cache::lookup(request) {
         inflate_cache::Lookup::Hit(bytes) => {
             let entry = inflate_cache::Entry::Decoded(bytes);
@@ -3027,7 +3075,7 @@ mod queue_tests {
         for id in [first, second, small] {
             lanes.lanes.insert(id, Lane::new(0, 8));
         }
-        lanes.lanes.insert(high, Lane::new(1, 8));
+        lanes.lanes.insert(high, Lane::new(2, 8));
         push_read(&mut lanes, small, 6 << 20);
         let hold = lanes.start().unwrap();
         push_read(&mut lanes, first, 8 << 20);
@@ -3047,7 +3095,15 @@ mod queue_tests {
 
         lanes.lanes.remove(&first).unwrap();
         push_read(&mut lanes, high, 1 << 20);
-        assert!(lanes.clock[lanes.lanes[&high].class] < lanes.clock[lanes.lanes[&second].class]);
+        // Compressed reads are promoted to the High class (2); the realtime
+        // lane stays class 3 and still has earlier virtual time.
+        let class_of = |id: u64| {
+            let lane = &lanes.lanes[&id];
+            effective_class(&lane.reads.front().unwrap().1, lane.class)
+        };
+        assert_eq!(class_of(high), 3);
+        assert_eq!(class_of(second), 2);
+        assert!(lanes.clock[class_of(high)] < lanes.clock[class_of(second)]);
         assert!(
             lanes.start().is_none(),
             "second must keep its turn while staging drains"

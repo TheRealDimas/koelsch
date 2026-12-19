@@ -295,7 +295,7 @@ pub fn check() -> Result<UpdateInfo> {
 }
 
 fn check_source(source: Source) -> Result<UpdateInfo> {
-    history::release(source, None)
+    history::latest(source)
 }
 
 fn emit_progress(app: &AppHandle, stage: &str, message: impl Into<String>, bytes: u64, total: Option<u64>) {
@@ -1129,6 +1129,7 @@ mod tests {
         assert!(is_newer("0.1.1", "0.2.0"));
         assert!(is_newer("0.1.1", "v0.2.0"));
         assert!(is_newer("0.2.9", "0.2.10"));
+        assert!(is_newer("0.0.1-beta", "0.0.2-beta"));
         assert!(is_newer("0.2.0-beta.1", "0.2.0"));
         assert!(!is_newer("0.2.0", "0.2.0"));
         assert!(!is_newer("0.2.0", "0.1.9"));

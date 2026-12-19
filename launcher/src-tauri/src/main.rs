@@ -405,20 +405,23 @@ fn prewarm_start(
         {
             config.linux.game_file = copy.game_file.clone();
         }
-        let requested = if config.prewarm_level == "essential" {
-            "balanced"
-        } else {
-            "full"
+        let requested = match config.prewarm_level.as_str() {
+            "essential" => "essential",
+            "complete-core" => "complete-core",
+            _ => "complete",
         };
-        // Full prewarm replays Play's pipeline manifest. On a fresh cache
-        // there is no manifest yet, so prepare the known shader subset instead
+        // Complete and Complete + Core Textures replay Play's pipeline manifest.
+        // On a fresh cache there is no manifest yet, so run Essential instead
         // of failing before any work starts.
-        let mode = if requested == "full" && !pipeline_manifest_available(&config.paths.cache_dir) {
-            "balanced"
+        let actual = if requested != "essential"
+            && !pipeline_manifest_available(&config.paths.cache_dir)
+        {
+            "essential"
         } else {
             requested
         };
-        config.launch.prepare_mode = mode.into();
+        config.prewarm_level = actual.into();
+        config.launch.prepare_mode = if actual == "essential" { "balanced" } else { "full" }.into();
         config.prewarm_active = true;
         let _ = std::fs::create_dir_all(&config.paths.cache_dir);
         let _ = std::fs::write(config.paths.cache_dir.join("warm-control"), b"run\n");
@@ -429,7 +432,7 @@ fn prewarm_start(
             process::Kind::Shaders,
             changes,
         ))?;
-        Ok(mode.into())
+        Ok(actual.into())
     })
 }
 
@@ -461,6 +464,7 @@ fn library_prewarm_record(
     pipelines: u64,
     prepared: u64,
     prepare_mode: String,
+    core_textures: bool,
 ) -> Reply<Config> {
     let _lock = settings_write(&state.settings_io)?;
     reply(platform::ready(&state.base))?;
@@ -471,6 +475,7 @@ fn library_prewarm_record(
         pipelines,
         prepared,
         &prepare_mode,
+        core_textures,
     ))?;
     config.sync_library();
     reply(config.save(&state.base))?;
@@ -863,6 +868,55 @@ fn open_cache(path: PathBuf) -> Reply<()> {
     })())
 }
 
+const CLEARED_CACHE_DIRS: [&str; 5] = ["textures", "dstorage", "shaders", "pipelines", "images"];
+
+/// Removes only the generated prewarm cache subdirectories and recreates them
+/// empty so the next prewarm rebuilds shaders, pipelines and detailed textures
+/// for the current driver and game version. Other files in the cache folder
+/// are preserved.
+fn clear_cache_dirs(path: &Path) -> Result<()> {
+    fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
+    for name in CLEARED_CACHE_DIRS {
+        let dir = path.join(name);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                fs::remove_dir_all(&dir).with_context(|| format!("clearing {}", dir.display()))?;
+            }
+            Ok(_) => {
+                fs::remove_file(&dir).with_context(|| format!("clearing {}", dir.display()))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("inspecting {}", dir.display())),
+        }
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let control = path.join("warm-control");
+    if control.is_file() {
+        let _ = fs::remove_file(&control);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_prewarm_cache(state: State<'_, Launcher>, path: PathBuf) -> Reply<()> {
+    reply((|| {
+        validate_path("cacheDir", &path)?;
+        ensure!(
+            path.file_name().is_some() && path.parent().is_some(),
+            "Choose a dedicated cache folder"
+        );
+        ensure!(
+            !state.runner.busy(),
+            "Stop the current operation before clearing the prewarm cache."
+        );
+        let _operation = state
+            .operations
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Another launcher operation is in progress"))?;
+        clear_cache_dirs(&path)
+    })())
+}
+
 #[test]
 fn open_cache_rejects_missing_or_relative_paths_without_creating_them() {
     let temp = tempfile::tempdir().unwrap();
@@ -870,6 +924,29 @@ fn open_cache_rejects_missing_or_relative_paths_without_creating_them() {
     assert!(open_cache(missing.clone()).is_err());
     assert!(!missing.exists());
     assert!(open_cache(PathBuf::from(".")).is_err());
+}
+
+#[test]
+fn clear_cache_dirs_wipes_only_generated_prewarm_cache_and_recreates_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    for name in CLEARED_CACHE_DIRS {
+        fs::create_dir_all(cache.join(name)).unwrap();
+        fs::write(cache.join(name).join("generated.bin"), b"stale").unwrap();
+    }
+    fs::write(cache.join("keep.txt"), b"keep").unwrap();
+    fs::write(cache.join("warm-control"), b"pause\n").unwrap();
+    clear_cache_dirs(&cache).unwrap();
+    assert_eq!(fs::read(cache.join("keep.txt")).unwrap(), b"keep");
+    assert!(!cache.join("warm-control").exists());
+    for name in CLEARED_CACHE_DIRS {
+        let dir = cache.join(name);
+        assert!(dir.is_dir(), "{name} must be recreated");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{name} must be empty");
+    }
+    // Running again on an already empty cache is harmless.
+    clear_cache_dirs(&cache).unwrap();
+    assert!(cache.join("textures").is_dir());
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
@@ -974,6 +1051,7 @@ fn main() {
             install_update,
             open_logs,
             open_cache,
+            clear_prewarm_cache,
             list_mods,
             check_mods_dir,
             toggle_mod,

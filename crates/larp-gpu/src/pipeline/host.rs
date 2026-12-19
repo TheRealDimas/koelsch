@@ -1793,6 +1793,19 @@ impl HostPipeline {
                 },
             )
         };
+        // The lighting quality tag belongs only to the affected lighting
+        // shader pipelines, so changing the selector remakes those blobs
+        // without touching any other cached pipeline.
+        let lighting_quality_tag = shaders
+            .iter()
+            .map(|s| crate::lighting::variant_tag(&s.hash))
+            .max()
+            .unwrap_or(0);
+        let lighting_tag = if lighting_quality_tag > 0 {
+            format!(" lighting-quality {lighting_quality_tag}")
+        } else {
+            String::new()
+        };
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 // SAFETY: a borrowed pointer the description never releases.
@@ -1800,7 +1813,7 @@ impl HostPipeline {
                 CS: code(0),
                 ..Default::default()
             };
-            let name = super::blobs::name("compute", &root_blob, &[code_bytes(&code(0))], "");
+            let name = super::blobs::name("compute", &root_blob, &[code_bytes(&code(0))], &lighting_tag);
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
@@ -1871,8 +1884,14 @@ impl HostPipeline {
         };
         // The variant's sample mask: all enabled, the quad mask in its place.
         let sample_mask = if quad { u32::MAX } else { g.sample_mask };
-        let state: Cow<'_, str> = if quad {
-            Cow::Owned(format!("{} quad mask", g.describe()))
+        let state: Cow<'_, str> = if quad || !lighting_tag.is_empty() {
+            let mut described = if quad {
+                format!("{} quad mask", g.describe())
+            } else {
+                g.describe().to_owned()
+            };
+            described.push_str(&lighting_tag);
+            Cow::Owned(described)
         } else {
             Cow::Borrowed(g.describe())
         };
@@ -2535,6 +2554,7 @@ mod tests {
             stage,
             hash: hash.to_owned(),
             cull: false,
+            essential: false,
             container: Vec::new(),
             builder_spilled: OnceLock::new(),
             compile_started: Default::default(),

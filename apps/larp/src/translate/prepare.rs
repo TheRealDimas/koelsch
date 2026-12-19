@@ -77,6 +77,9 @@ fn byte_budget(slots: usize) -> usize {
 
 #[derive(Default)]
 struct State {
+    /// Essential vehicle/glass/headlight/cutscene-post containers compile
+    /// before the rest of the queue.
+    urgent: VecDeque<(Vec<u8>, blake3::Hash)>,
     waiting: VecDeque<(Vec<u8>, blake3::Hash)>,
     // Includes containers being processed. Admit a single oversized item alone.
     bytes: usize,
@@ -141,7 +144,11 @@ impl Queue {
                 .0;
         }
         q.bytes += size;
-        q.waiting.push_back((bytes, hash));
+        if larp_gpu::pipeline::essential_shader(&bytes) {
+            q.urgent.push_back((bytes, hash));
+        } else {
+            q.waiting.push_back((bytes, hash));
+        }
         self.ready.notify_one();
         Ok(())
     }
@@ -149,7 +156,7 @@ impl Queue {
     fn take(&self, budget: &impl Fn() -> (usize, Option<MemoryLimit>)) -> Option<(Vec<u8>, blake3::Hash)> {
         let mut q = lock(&self.state);
         loop {
-            if q.waiting.is_empty() {
+            if q.urgent.is_empty() && q.waiting.is_empty() {
                 if q.closed {
                     return None;
                 }
@@ -174,7 +181,7 @@ impl Queue {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        let bytes = q.waiting.pop_front()?;
+        let bytes = q.urgent.pop_front().or_else(|| q.waiting.pop_front())?;
         q.active += 1;
         Some(bytes)
     }
@@ -194,7 +201,7 @@ impl Queue {
         let mut q = lock(&self.state);
         loop {
             let now = Instant::now();
-            let drained = q.closed && q.waiting.is_empty();
+            let drained = q.closed && q.urgent.is_empty() && q.waiting.is_empty();
             if q.limit != reported && (drained || now >= next_limit) {
                 let limit = q.limit;
                 drop(q);
@@ -238,7 +245,7 @@ impl Queue {
         let mut q = lock(&self.state);
         q.bytes -= size;
         q.active -= 1;
-        if q.closed && q.active == 0 && q.waiting.is_empty() {
+        if q.closed && q.active == 0 && q.urgent.is_empty() && q.waiting.is_empty() {
             self.limit_changed.notify_one();
         }
         self.space.notify_one();
@@ -250,6 +257,7 @@ impl Queue {
         let mut q = lock(&self.state);
         q.closed = true;
         q.aborted = true;
+        q.urgent.clear();
         q.waiting.clear();
         self.ready.notify_all();
         self.space.notify_all();
@@ -267,6 +275,7 @@ impl Drop for Close<'_> {
         q.closed = true;
         if std::thread::panicking() {
             q.aborted = true;
+            q.urgent.clear();
             q.waiting.clear();
         }
         self.0.ready.notify_all();
@@ -528,13 +537,38 @@ fn preparation_device<H>(
     open_host(pipelines, make_device)
 }
 
-pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usize>) -> Result<()> {
-    run_prepare(paths, mode, jobs, None)
+/// Stage totals for the unified prewarm progress protocol.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PrepareOutcome {
+    pub total: usize,
+    pub prepared: usize,
+    pub pipelines: usize,
+    pub skipped: usize,
+    pub auxiliary: usize,
+    pub failed: usize,
 }
 
-/// Quick warm tier: prepare the known-shader subset with cooperative control.
-pub fn warm_known(paths: Vec<PathBuf>, jobs: Option<usize>, control: Arc<WarmControl>) -> Result<()> {
-    run_prepare(paths, PrepareMode::Full, jobs, Some(control))
+pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usize>) -> Result<()> {
+    run_prepare(paths, mode, jobs, None).map(|_| ())
+}
+
+/// Essential prewarm tier: compute, cull and previously used graphics
+/// shaders and pipelines (`PrepareMode::Balanced`) with cooperative control.
+pub(super) fn warm_known_outcome(
+    paths: Vec<PathBuf>,
+    jobs: Option<usize>,
+    control: Arc<WarmControl>,
+) -> Result<PrepareOutcome> {
+    run_prepare(paths, PrepareMode::Balanced, jobs, Some(control))
+}
+
+/// Complete prewarm stage 1: translate every shader with cooperative control.
+pub(super) fn warm_translate_all(
+    paths: Vec<PathBuf>,
+    jobs: Option<usize>,
+    control: Arc<WarmControl>,
+) -> Result<PrepareOutcome> {
+    run_prepare(paths, PrepareMode::Fast, jobs, Some(control))
 }
 
 fn run_prepare(
@@ -542,7 +576,7 @@ fn run_prepare(
     mode: PrepareMode,
     jobs: Option<usize>,
     control: Option<Arc<WarmControl>>,
-) -> Result<()> {
+) -> Result<PrepareOutcome> {
     let failures_before = larp_gpu::shader_cache::store_failures();
     let pipelines = mode != PrepareMode::Fast;
     let paths = crate::default_paths(paths)?;
@@ -586,10 +620,16 @@ fn run_prepare(
     // an excessive --jobs value by the number of containers in advance.
     let amd = emit::host_is_amd();
     let threads = worker_threads(jobs, logical, pipelines, amd, |n| n).min(logical.max(24));
+    let threads = if pipelines && jobs.is_none() {
+        threads.min(larp_gpu::pipeline::offline_worker_limit(threads))
+    } else {
+        threads
+    };
     let slots = || larp_gpu::pipeline::compile_budget(threads);
     let queue = Queue::default();
-    let stats = Mutex::new(Stats { warm: control.is_some(), start: Instant::now(), ..Stats::default() });
-    if control.is_some() {
+    let warm_progress = control.is_some() && mode != PrepareMode::Fast;
+    let stats = Mutex::new(Stats { warm: warm_progress, start: Instant::now(), ..Stats::default() });
+    if warm_progress {
         // Quick warm publishes its exact container total before workers start,
         // so percentage, rate and ETA are valid from the first line. The scan
         // only enumerates and hashes containers; it does not translate them.
@@ -614,7 +654,7 @@ fn run_prepare(
     };
     let history = start.elapsed();
     let mut blocked = Duration::ZERO;
-    let ((total, hashing), discovery) = std::thread::scope(|scope| -> Result<_> {
+    let prepared = std::thread::scope(|scope| -> Result<_> {
         let _producer = Close(&queue);
         std::thread::Builder::new().name("larp-prepare-limits".into()).spawn_scoped(scope, || {
             queue.report_status(PROGRESS_INTERVAL, print_status, || lock(&stats).report(print_status));
@@ -630,6 +670,7 @@ fn run_prepare(
                     }
                 }
                 let Some((bytes, hash)) = queue.take(&slots) else { break };
+                let essential = larp_gpu::pipeline::essential_shader(&bytes);
                 let size = bytes.capacity();
                 let before = Instant::now();
                 let mut shader = match larp_shader::classify_container(&bytes) {
@@ -654,7 +695,7 @@ fn run_prepare(
                     let before = Instant::now();
                     let hex = hash.to_hex();
                     let name = &hex[..16];
-                    let used = !drawn.is_empty() && drawn.contains(name);
+                    let used = essential || (!drawn.is_empty() && drawn.contains(name));
                     // An untranslated program can still have a replacement with
                     // its own interface. Only then do we learn its stage here.
                     if (!amd || !larp_gpu::pipeline::left_out_on_amd(name))
@@ -707,13 +748,18 @@ fn run_prepare(
         s.total = Some(counts.0);
         s.report(print_status);
         Ok((counts, start.elapsed().saturating_sub(blocked + history)))
-    })?;
+    });
+    // Flush queued pipeline blobs before any early return or process exit.
+    if pipelines {
+        larp_gpu::pipeline::save_pipeline_cache_offline();
+    }
+    let ((total, hashing), discovery) = prepared?;
 
     let canaries = drain_canaries(larp_gpu::shader_cache::finish_canaries);
     if total == 0 {
         canaries?;
         println!("prepared     0/0 shaders (no shader containers found)");
-        return Ok(());
+        return Ok(PrepareOutcome::default());
     }
     let s = stats.into_inner().unwrap();
     if s.deferred_after_crash != 0 {
@@ -756,7 +802,15 @@ fn run_prepare(
         journal.finish()?;
     }
     canaries?;
-    cache_result
+    cache_result?;
+    Ok(PrepareOutcome {
+        total,
+        prepared: s.prepared(),
+        pipelines: s.pipelines,
+        skipped: s.skipped,
+        auxiliary: s.auxiliary,
+        failed: s.failed_pipelines + s.skipped,
+    })
 }
 
 fn drain_canaries(finish: impl FnOnce() -> Result<usize, String>) -> Result<()> {
@@ -1098,6 +1152,21 @@ mod tests {
         assert!(matches!(check(Balanced, false), PipelineCheck::NotRequested));
         assert!(matches!(check(Balanced, true), PipelineCheck::UnsupportedMesh));
         assert!(matches!(check(Full, false), PipelineCheck::UnsupportedMesh));
+    }
+
+    #[test]
+    fn essential_containers_are_taken_before_the_scan_queue() {
+        let q = Queue::default();
+        let road = b"PS_AsphaltRoad_0123456789abcdef_Wrapped".to_vec();
+        let vehicle = b"PS_VehiclePaint_0123456789abcdef_Wrapped".to_vec();
+        q.push_with(road.clone(), blake3::hash(&road), || 1024, Duration::from_millis(1), || {}).unwrap();
+        q.push_with(vehicle.clone(), blake3::hash(&vehicle), || 1024, Duration::from_millis(1), || {}).unwrap();
+        let first = q.take(&|| (2, None)).unwrap();
+        assert_eq!(first.0, vehicle);
+        let second = q.take(&|| (2, None)).unwrap();
+        assert_eq!(second.0, road);
+        q.finish(vehicle.len());
+        q.finish(road.len());
     }
 
     #[test]

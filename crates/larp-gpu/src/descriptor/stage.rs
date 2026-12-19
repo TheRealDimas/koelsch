@@ -2629,17 +2629,30 @@ fn claim_idle(e: &Entry, now: u64) -> Option<std::sync::MutexGuard<'_, Option<Ar
     Some(held)
 }
 
+static SWEPT: AtomicU64 = AtomicU64::new(0);
+
 /// Once per cycle for each page and shard: lets go of the kept views no list used
 /// for [`IDLE_FRAMES`] frames and of those that answer no more, and ends
 /// the sets of threads that make views no more. Called before a submission
 /// starts, by the thread that submits.
 pub(crate) fn sweep() {
-    static SWEPT: AtomicU64 = AtomicU64::new(0);
     static STRIPED: OnceLock<bool> = OnceLock::new();
     let striped = *STRIPED
         .get_or_init(|| std::env::var_os("LARP_STRIPED_SWEEP").is_some_and(|v| v == "1"));
     let frame = crate::frame::current();
     let Some(sweep) = Sweep::claim(&SWEPT, frame, striped) else { return };
+    run_sweep(sweep, frame);
+}
+
+/// A full incremental pass of descriptor-ring cleanup for a low-velocity or
+/// pause/map moment, independent of the per-submission stripe cadence.
+pub(crate) fn idle_sweep() {
+    let frame = crate::frame::current();
+    let _ = SWEPT.swap(frame, Relaxed);
+    run_sweep(Sweep { first: 0, count: SWEEP_FRAMES as usize }, frame);
+}
+
+fn run_sweep(sweep: Sweep, frame: u64) {
     let now = frame + 1;
     let mut ended: Vec<Ended> = Vec::new();
     for (table, ranged, let_go) in [(&TABLE, &RANGED, N::LetGo), (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced)] {

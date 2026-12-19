@@ -104,3 +104,18 @@
 @media (max-width: 900px) {
   .system-hardware { grid-template-columns: repeat(3, 1fr); }
 }
+
+.system-cache {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-elevated) 62%, transparent);
+}
+.system-cache .card-head {
+  margin: 0;
+}
+.system-cache .runtime-detail {
+  margin: 0;
+}

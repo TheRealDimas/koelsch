@@ -48,6 +48,16 @@ pub(crate) fn long_wait() {
     }
 }
 
+/// Low-velocity or pause/map moment: ask the idle worker to trim the mapped
+/// driver shader cache pages in the background.
+pub(crate) fn trim_idle_now() {
+    if let Some(worker) = WORKER.get()
+        && request_retrim(false)
+    {
+        worker.unpark();
+    }
+}
+
 fn request_retrim(preloading: bool) -> bool {
     if preloading {
         return false;

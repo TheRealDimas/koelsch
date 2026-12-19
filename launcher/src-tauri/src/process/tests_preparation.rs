@@ -207,6 +207,60 @@ fn preparation_detects_unsaved_shaders_even_with_successful_pipelines() {
 }
 
 #[test]
+fn stage_one_fast_report_is_completed_by_the_warm_pipeline_summary() {
+    let mut p = Preparation::default();
+    p.observe(&Line {
+        source: "stdout",
+        text: "prepared     25758/25985 shaders (0 cached, 25758 newly translated, 0 pipelines, 227 auxiliary skipped, 0 failed)".into(),
+    });
+    assert!(p.no_pipelines, "stage 1 Fast has no pipelines yet");
+    p.observe(&Line {
+        source: "stdout",
+        text: "warm         104326/104326 pipelines (0 cached, 104321 compiled, 0 failed, 5 skipped) rate=10.0 PSOs/sec elapsed_ms=1200".into(),
+    });
+    assert!(!p.no_pipelines);
+    assert_eq!(p.warm_pipelines, Some(104321));
+    assert!(!p.incomplete());
+    let (failed, message) = p.outcome("full");
+    assert!(!failed, "{message}");
+    assert!(message.contains("104321 pipelines validated"), "{message}");
+    assert!(message.contains("227 skipped"), "{message}");
+
+    let mut failed_pipeline = Preparation::default();
+    failed_pipeline.observe(&Line {
+        source: "stdout",
+        text: "prepared     2/2 shaders (0 cached, 2 newly translated, 0 pipelines, 0 auxiliary skipped, 0 failed)".into(),
+    });
+    failed_pipeline.observe(&Line {
+        source: "stdout",
+        text: "warm         100/100 pipelines (0 cached, 94 compiled, 3 failed, 3 skipped) rate=1.0 PSOs/sec elapsed_ms=10".into(),
+    });
+    assert_eq!(failed_pipeline.warm_pipelines, Some(94));
+    assert!(failed_pipeline.incomplete());
+    let (failed, message) = failed_pipeline.outcome("full");
+    assert!(failed);
+    assert!(message.contains("3 pipeline checks failed"), "{message}");
+}
+
+#[test]
+fn merged_warm_summary_is_recognised_from_combined_output() {
+    let mut p = Preparation::default();
+    p.observe(&Line {
+        source: "stdout",
+        text: "prepared     2/2 shaders (0 cached, 2 newly translated, 0 pipelines, 0 auxiliary skipped, 0 failed)".into(),
+    });
+    let line = Line {
+        source: "stderr",
+        text: "warm         10/10 pipelines (0 cached, 10 compiled, 0 failed, 0 skipped) rate=1.0 PSOs/sec elapsed_ms=10".into(),
+    };
+    p.combined(&line);
+    assert_eq!(p.warm_pipelines, Some(10));
+    assert!(!p.no_pipelines);
+    let (failed, message) = p.outcome("full");
+    assert!(!failed, "{message}");
+}
+
+#[test]
 fn shader_progress_accepts_both_cli_formats() {
     assert_eq!(progress("PROGRESS 4/12 compiling"), Some((4, 12)));
     assert_eq!(

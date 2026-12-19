@@ -18,9 +18,48 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+
+/// True after DirectStorage / RTX IO accepted its configuration with GPU
+/// decompression enabled. The compressor/read scheduler uses this to pick
+/// the GPU path or the high-priority CPU worker fallback.
+static GPU_DECOMPRESSION: AtomicBool = AtomicBool::new(false);
+/// True after the RTX NTC runtime loaded successfully.
+static NTC_READY: AtomicBool = AtomicBool::new(false);
+
+/// Whether hardware GPU decompression (DirectStorage / RTX IO) is active.
+pub fn gpu_decompression_active() -> bool {
+    GPU_DECOMPRESSION.load(Ordering::Relaxed)
+}
+
+/// Whether the RTX Neural Texture Compression runtime is loaded.
+pub fn ntc_active() -> bool {
+    NTC_READY.load(Ordering::Relaxed)
+}
+
+/// Which hardware decompressor the streaming scheduler should favor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardwareDecompression {
+    /// RTX Neural Texture Compression (latent BC texture payloads).
+    Ntc,
+    /// DirectStorage / NVIDIA RTX IO GDeflate GPU decompression.
+    DirectStorage,
+    /// No hardware decompressor: use high-priority CPU worker threads.
+    CpuFallback,
+}
+
+pub fn decompression_priority() -> HardwareDecompression {
+    if ntc_active() {
+        HardwareDecompression::Ntc
+    } else if gpu_decompression_active() {
+        HardwareDecompression::DirectStorage
+    } else {
+        HardwareDecompression::CpuFallback
+    }
+}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
@@ -488,7 +527,10 @@ pub fn probe() {
     let nvidia = crate::vendor::on_nvidia();
     let handheld = std::env::var_os("LARP_HANDHELD")
         .is_some_and(|value| value == "1");
-    if !should_probe(nvidia, handheld) {
+    // DirectStorage / RTX IO is an explicit opt-in on non-NVIDIA adapters.
+    let rtx_io_requested = handheld
+        || std::env::var_os("LARP_RTX_IO").is_some_and(|value| !value.is_empty());
+    if !should_probe(nvidia, handheld) && !rtx_io_requested {
         return;
     }
     static ONCE: OnceLock<()> = OnceLock::new();
@@ -499,11 +541,12 @@ pub fn probe() {
             } else if let Some(api) = ntc::load() {
                 // SAFETY: the export returns a plain integer.
                 let interface = unsafe { (api.get_interface_version)() };
+                NTC_READY.store(true, Ordering::Relaxed);
                 tracing::info!(
                     library = api.library,
                     interface = format_args!("{interface:#x}"),
                     version = %api.version_text(),
-                    "RTX runtime: NTC runtime loaded"
+                    "RTX runtime: NTC runtime loaded; compressed texture payloads get priority"
                 );
             } else {
                 tracing::debug!(
@@ -525,12 +568,13 @@ pub fn probe() {
             // this call, which DirectStorage requires before the factory.
             let configured = api.set_configuration.map(|set| unsafe { set(&configuration) });
             if configured == Some(0) {
+                GPU_DECOMPRESSION.store(true, Ordering::Relaxed);
                 tracing::info!(
                     library = api.library,
                     get_factory = api.get_factory.is_some(),
                     create_codec = api.create_compression_codec.is_some(),
                     handheld = handheld,
-                    "RTX runtime: RTX IO / DirectStorage configured with GPU decompression enabled; title assets stay on the CPU zlib/BCPack path"
+                    "RTX runtime: RTX IO / DirectStorage configured with GPU decompression enabled; compressed texture chunks use priority scheduling with CPU worker fallback"
                 );
             } else {
                 tracing::warn!(

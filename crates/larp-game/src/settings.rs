@@ -49,6 +49,9 @@ pub enum Target {
     Sharpener,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
+    /// Lighting and ray-traced reflection quality (`larp_gpu::lighting`):
+    /// 0 Standard, 1 High, 2 Ultra / Path-Enhanced.
+    LightingRayTracingQuality,
     /// DLSS 5 neural rendering on the finished picture
     /// (`larp_gpu::dlss::nr`, experimental): 0 off, 1 on.
     NeuralRendering,
@@ -63,6 +66,9 @@ pub enum Target {
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
+    /// Texture streaming speed (`larp_gpu::texture_stream`): 0 Balanced,
+    /// 1 Fast / SSD, 2 Ultra / NVMe + ReBAR.
+    TextureStreamingSpeed,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
     /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
@@ -143,6 +149,7 @@ impl Target {
             Target::UpscalerScale => None,
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
+            Target::LightingRayTracingQuality => Some("standard"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
             Target::Sharpener => Some("rcas"),
@@ -152,6 +159,7 @@ impl Target {
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS, else FSR"),
             Target::TextureDetail => Some("full"),
+            Target::TextureStreamingSpeed => Some("balanced"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
@@ -183,11 +191,13 @@ impl Target {
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
+            | Target::LightingRayTracingQuality
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::TextureStreamingSpeed
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -406,6 +416,18 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
+/// The layer's lighting and ray-tracing quality selector.
+const TEXTURE_STREAMING_SPEED: &[Choice] = &[
+    c("balanced", 0.0),
+    c("fast / ssd", 1.0),
+    c("ultra / nvme + rebar", 2.0),
+];
+
+const LIGHTING_RT_QUALITY: &[Choice] = &[
+    c("standard", 0.0),
+    c("high", 1.0),
+    c("ultra / path-enhanced", 2.0),
+];
 const DRAW_SCALE: &[Choice] = &[
     c("20%", 0.20),
     c("30%", 0.30),
@@ -710,6 +732,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_RR"),
     },
     Setting {
+        key: "lighting_raytracing_quality",
+        page: Page::Picture,
+        label: "Lighting & Ray Tracing Quality",
+        about: "Standard is fastest. High smooths more ray-tracing noise. Ultra / Path-Enhanced uses the strongest denoising and halo cleanup on supported RT hardware.",
+        target: Target::LightingRayTracingQuality,
+        choices: LIGHTING_RT_QUALITY,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "neural_rendering",
         page: Page::Picture,
         label: "Neural Rendering (DLSS 5)",
@@ -778,6 +810,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("1.0", 1.0), c("1.5", 1.5), c("1.9", 1.9), c("2.5", 2.5), c("3.0", 3.0), c("4.0", 4.0)],
         when: When::Now,
         env: Some("LARP_FRAME_WARP_MAX_DEG"),
+    },
+    Setting {
+        key: "texture_streaming_speed",
+        page: Page::Picture,
+        label: "Texture Streaming Speed",
+        about: "Balanced saves VRAM. Fast / SSD loads textures sooner. Ultra / NVMe + ReBAR uses free VRAM for the fastest loading.",
+        target: Target::TextureStreamingSpeed,
+        choices: TEXTURE_STREAMING_SPEED,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "texture_detail",

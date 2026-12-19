@@ -2,16 +2,39 @@
 use super::*;
 use serde::de::DeserializeOwned;
 
-// The public KOELSCH line starts at v0.0.1, the first release with the shared launcher/core build stamp.
-const FIRST_PAIRED_BUILD: &str = "0.0.1";
+// The public KOELSCH line starts at v0.0.1-beta, the first release with the shared launcher/core build stamp.
+const FIRST_PAIRED_BUILD: &str = "0.0.1-beta";
 
-fn stable(tag: &str) -> Option<SemVer> {
+// Release tags are canonical SemVer with a leading `v`, including beta channel
+// tags such as `v0.0.2-beta`. Reject path separators and non-canonical spellings
+// before a tag reaches a release-host URL.
+fn release_tag(tag: &str) -> Option<SemVer> {
     let version = parse_semver(tag)?;
-    (tag == format!("v{}.{}.{}", version.major, version.minor, version.patch)).then_some(version)
+    let mut canonical = format!("v{}.{}.{}", version.major, version.minor, version.patch);
+    if !version.pre.is_empty() {
+        let prerelease_ok = version.pre.split('.').all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !(part.len() > 1
+                    && part.starts_with('0')
+                    && part.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if !prerelease_ok {
+            return None;
+        }
+        canonical.push('-');
+        canonical.push_str(&version.pre);
+    }
+    (tag == canonical).then_some(version)
+}
+
+fn published_version(tag: &str, draft: bool, prerelease: bool) -> Option<SemVer> {
+    let version = release_tag(tag)?;
+    (!draft && !(prerelease && version.pre.is_empty())).then_some(version)
 }
 
 fn rollback_before(tag: &str, current: &str) -> Result<SemVer> {
-    let version = stable(tag).context("Choose a stable release tag such as v0.6.2")?;
+    let version = release_tag(tag).context("Choose a release tag such as v0.0.2-beta")?;
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
             && version < parse_semver(current).context("Invalid launcher version")?,
@@ -44,9 +67,6 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
 fn status_message(name: &str, status: reqwest::StatusCode, suffix: &str) -> String {
     let code = status.as_u16();
     if matches!(code, 404 | 410) {
-        if suffix == "/latest" {
-            return format!("No KOELSCH release has been published on {name} yet.");
-        }
         if let Some(tag) = suffix.strip_prefix("/tags/") {
             return format!("Release {tag} is not available on {name}.");
         }
@@ -78,10 +98,8 @@ fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
 
 fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Result<UpdateInfo> {
     let tag = release.tag_name.as_str();
-    ensure!(
-        !release.draft && !release.prerelease && stable(tag).is_some(),
-        "Expected a stable release"
-    );
+    published_version(tag, release.draft, release.prerelease)
+        .context("Expected a published release")?;
     if let Some(expected) = requested {
         ensure!(
             tag == expected,
@@ -134,20 +152,32 @@ fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Resu
     })
 }
 
-pub(super) fn release(source: Source, tag: Option<&str>) -> Result<UpdateInfo> {
-    let suffix = match tag {
-        Some(tag) => {
-            ensure!(stable(tag).is_some(), "Invalid release tag");
-            format!("/tags/{tag}")
-        }
-        None => "/latest".to_owned(),
-    };
-    info(source, fetch(source, &suffix)?, tag)
+fn latest_release(releases: Vec<GitHubRelease>) -> Option<GitHubRelease> {
+    releases
+        .into_iter()
+        .filter_map(|release| {
+            let version = published_version(&release.tag_name, release.draft, release.prerelease)?;
+            Some((version, release))
+        })
+        .max_by(|left, right| left.0.cmp(&right.0))
+        .map(|(_, release)| release)
+}
+
+pub(super) fn latest(source: Source) -> Result<UpdateInfo> {
+    let releases: Vec<GitHubRelease> = fetch(source, "?per_page=100")?;
+    let release =
+        latest_release(releases).context("No KOELSCH release has been published on GitHub yet.")?;
+    info(source, release, None)
+}
+
+pub(super) fn release(source: Source, tag: &str) -> Result<UpdateInfo> {
+    ensure!(release_tag(tag).is_some(), "Invalid release tag");
+    info(source, fetch(source, &format!("/tags/{tag}"))?, Some(tag))
 }
 
 pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
     rollback_version(tag)?;
-    release(Source::GitHub, Some(tag))
+    release(Source::GitHub, tag)
 }
 
 fn eligible_before(source: Source, releases: Vec<GitHubRelease>, current: &str) -> Vec<UpdateInfo> {
@@ -262,31 +292,36 @@ mod tests {
     #[test]
     fn release_status_errors_name_the_missing_release_clearly() {
         use reqwest::StatusCode;
-        let none = status_message("GitHub", StatusCode::NOT_FOUND, "/latest");
-        assert_eq!(none, "No KOELSCH release has been published on GitHub yet.");
-        assert!(!none.contains("HTTP"));
         let tag = status_message("GitHub", StatusCode::NOT_FOUND, "/tags/v0.5.0");
         assert_eq!(tag, "Release v0.5.0 is not available on GitHub.");
         let list = status_message("GitHub", StatusCode::GONE, "?per_page=100");
         assert_eq!(list, "The KOELSCH release list is not available on GitHub.");
-        let limited = status_message("GitHub", StatusCode::FORBIDDEN, "/latest");
+        let limited = status_message("GitHub", StatusCode::FORBIDDEN, "?per_page=100");
         assert!(limited.contains("Try again later"));
-        let other = status_message("GitHub", StatusCode::INTERNAL_SERVER_ERROR, "/latest");
+        let other = status_message("GitHub", StatusCode::INTERNAL_SERVER_ERROR, "?per_page=100");
         assert_eq!(other, "GitHub returned HTTP 500 Internal Server Error");
     }
 
     #[test]
     fn accepts_only_canonical_paired_older_versions() {
         // A fixed current version keeps this rule test independent of the package version.
-        let current = "0.0.2";
+        let current = "0.0.2-beta";
         for tag in [
             "0.0.1",
             "v0.0",
             "v00.0.1",
             "V0.0.1",
+            "V0.0.1-beta",
             "v0.0.1 ",
             "v0.0.1/../",
             "v0.0.1+local",
+            "v0.0.1-beta ",
+            "v0.0.1-beta/../",
+            "v0.0.1-beta+local",
+            "v0.0.1-beta.01",
+            "v0.0.1-",
+            "v0.0.1-alpha",
+            "v0.0.1_beta",
             "v0.0.2-beta",
             "v0.0.0",
             "v999.0.0",
@@ -294,6 +329,7 @@ mod tests {
         ] {
             assert!(rollback_before(tag, current).is_err(), "{tag}");
         }
+        assert!(rollback_before("v0.0.1-beta", current).is_ok());
         assert!(rollback_before("v0.0.1", current).is_ok());
         assert!(rollback_version(&format!("v{CURRENT_VERSION}")).is_err());
         assert!(rollback_version("v999.0.0").is_err());
@@ -321,6 +357,52 @@ mod tests {
     }
 
     #[test]
+    fn latest_release_uses_newest_canonical_published_tag() {
+        let source = Source::GitHub;
+        let mut beta = fixture(source, "v0.0.3-beta");
+        beta.prerelease = true;
+        let mut draft = fixture(source, "v0.0.4-beta");
+        draft.draft = true;
+        let mut stable_prerelease = fixture(source, "v0.0.4");
+        stable_prerelease.prerelease = true;
+        let input = vec![
+            fixture(source, "v0.0.1-beta"),
+            fixture(source, "v0.0.2-beta"),
+            fixture(source, "v0.0.2-beta"),
+            beta,
+            draft,
+            stable_prerelease,
+            fixture(source, "not-a-release"),
+        ];
+        let latest = latest_release(input).unwrap();
+        assert_eq!(latest.tag_name, "v0.0.3-beta");
+        let info = info(source, latest, None).unwrap();
+        assert_eq!(info.latest_version, "0.0.3-beta");
+        assert!(latest_release(vec![fixture(source, "not-a-release")]).is_none());
+    }
+
+    #[test]
+    fn beta_channel_history_includes_published_beta_releases() {
+        let source = Source::GitHub;
+        let mut beta = fixture(source, "v0.0.3-beta");
+        beta.prerelease = true;
+        let input = vec![
+            fixture(source, "v0.0.1-beta"),
+            fixture(source, "v0.0.2-beta"),
+            fixture(source, "v0.0.2-beta"),
+            beta,
+            fixture(source, "not-a-release"),
+        ];
+        assert_eq!(
+            eligible_before(source, input, "0.0.4-beta")
+                .into_iter()
+                .map(|i| i.latest_version)
+                .collect::<Vec<_>>(),
+            ["0.0.3-beta", "0.0.2-beta", "0.0.1-beta"]
+        );
+    }
+
+    #[test]
     fn launcher_must_match_tag_and_core_stamp() {
         let core = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;";
         let mut exe = core.to_vec();
@@ -331,7 +413,9 @@ mod tests {
             exe.extend(word.to_le_bytes());
         }
         verify_pair_before("v0.5.0", core, &exe, "0.7.7").unwrap();
+        verify_pair_before("v0.5.0-beta", core, &exe, "0.7.7").unwrap();
         assert!(verify_pair_before("v0.5.1", core, &exe, "0.7.7").is_err());
+        assert!(verify_pair_before("v0.5.1-beta", core, &exe, "0.7.7").is_err());
         exe[20] = b'f';
         assert!(verify_pair_before("v0.5.0", core, &exe, "0.7.7").is_err());
         assert!(build_stamp(b"MZ...VODKA-BUILD-ID:dev;").is_err());
@@ -363,10 +447,21 @@ mod tests {
         let history = list(source).unwrap();
         let first = history.first().expect("no eligible versions");
         let tag = format!("v{}", first.latest_version);
-        let exact = release(source, Some(&tag)).unwrap();
+        let exact = release(source, &tag).unwrap();
         assert_eq!(first.asset_url, exact.asset_url);
         assert_eq!(first.checksums_url, exact.checksums_url);
         assert_eq!(first.asset_size, exact.asset_size);
         println!("{source:?}: {} releases through {tag}", history.len());
+    }
+
+    #[test]
+    #[ignore = "Live read-only request to the release host"]
+    fn official_latest_release_is_usable() {
+        let latest = crate::updater::check().unwrap();
+        assert_eq!(latest.source, "GitHub");
+        assert!(latest.asset_url.is_some());
+        assert!(latest.checksums_url.is_some());
+        assert!(latest.asset_size.is_some());
+        println!("{:?}: latest is v{}", Source::GitHub, latest.latest_version);
     }
 }
