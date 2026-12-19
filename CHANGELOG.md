@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.2-beta - Launcher prewarm and VRAM fixes
+
+### Launcher
+- Use the bundled `koelsch.exe` when a saved configuration points to an old detached `vodka.exe` or `larp.exe`. **Prewarm all** now uses the supported `warm` command.
+- Run Quick known-shader prewarm when Full prewarm has no pipeline manifest yet. Save a partial result and show a clear notice in all launcher languages.
+- Fix VRAM settings rows: remove native button styling, remove dead tab stops, and keep option text readable.
+- Cache impact: none. Existing shader and pipeline caches stay valid.
+
 ## 0.0.1-beta - First KOELSCH beta release
 
 KOELSCH is a standalone Windows x64 fork of VODKA on `larp` for the supported Xbox Series title. It runs from a copy of the game that you supply. The launcher is shared between Windows and experimental Linux builds. This beta is based on VODKA v0.7.7 and includes:
