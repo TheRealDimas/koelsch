@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (for example v0.0.3-beta)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -16,17 +21,47 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
       - name: Check tag matches version
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           $version = (Get-Content launcher/package.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -ne "${{ github.ref_name }}") {
-            throw "Tag ${{ github.ref_name }} does not match version v$version."
+          if ("v$version" -ne $env:RELEASE_TAG) {
+            throw "Tag $env:RELEASE_TAG does not match version v$version."
+          }
+
+      - name: Check release token
+        shell: pwsh
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_TOKEN)) {
+            throw "Missing repository secret RELEASE_TOKEN. Add a fine-grained token with Contents: Read and write."
           }
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-downloads-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-downloads-
+
+      - name: Cache Rust build target
+        uses: actions/cache@v6
+        with:
+          path: target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
 
       - uses: actions/setup-node@v4
         with:
@@ -41,13 +76,13 @@ jobs:
       - name: Build release files
         shell: pwsh
         run: |
-          .\scripts\build-release.ps1 -TargetDir "${{ runner.temp }}\koelsch-target"
+          .\scripts\build-release.ps1 -TargetDir "${{ github.workspace }}\target"
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.RELEASE_TOKEN }}
-          draft: true
+          draft: false
           fail_on_unmatched_files: true
           generate_release_notes: true
           files: |

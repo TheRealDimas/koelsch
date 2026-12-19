@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.3-beta - Detailed texture prewarm and beta rollback fixes
+
+### Prewarm
+- Add **Complete + Core Textures** prewarm (Zero Pop-In). The two-tier detailed texture pipeline uses an offline SSD pass to build a BC7/native texture cache and manifest from DirectStorage requests, then a startup pass that fills VRAM within the live DXGI budget and a 42% combined VRAM cap (40%–45% guardrail).
+- Show live Stage 3 category progress for **Roads & World**, **Vehicles**, **NPCs & Characters**, **Interiors & Buildings** and **Water & FX**, with processed counts, disk cache size and a Ready badge for each category.
+- Add **Clear / Rebuild Texture & Shader Cache** in System. Rebuilding clears saved prewarm records and starts the prewarm queue.
+- Record the DirectStorage request catalog per run and document detailed texture prewarm and texture streaming controls.
+
+### Launcher
+- Fix **Other versions** so published beta releases such as `v0.0.1-beta` and `v0.0.2-beta` appear in the rollback list. Beta tags are now accepted for update checks, rollback selection and launcher/runner pair verification.
+- Add the standalone `koelsch.exe` to the published release files.
+
+### Runtime and shaders
+- Update volumetric froxel light-march and related shader replacements, lighting tuning, texture streaming controls and pipeline cache handling.
+- Cache impact: cache formats stay compatible. Affected lighting and changed replacement shader pipelines rebuild once. The detailed texture cache is new and optional.
+
 ## 0.0.2-beta - Launcher prewarm and VRAM fixes
 
 ### Launcher

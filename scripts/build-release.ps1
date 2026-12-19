@@ -434,6 +434,7 @@ try {
         New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null
     }
     Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'koelsch.exe')
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'koelsch.exe')
     Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'koelsch-launcher.exe')
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
@@ -480,6 +481,8 @@ try {
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
     $sumLines = New-Object System.Collections.Generic.List[string]
     $sumLines.Add("$hash  $zipName")
+    $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage 'koelsch.exe')).Hash.ToLowerInvariant()
+    $sumLines.Add("$exeHash  koelsch.exe")
 
     $setup = $null
     if ($makensis) {
@@ -535,6 +538,7 @@ try {
         throw
     }
     Move-Item -LiteralPath $zip -Destination (Join-Path $dist $zipName) -Force
+    Move-Item -LiteralPath (Join-Path $stage 'koelsch.exe') -Destination (Join-Path $dist 'koelsch.exe') -Force
     if ($setup) {
         Move-Item -LiteralPath $setup -Destination (Join-Path $dist $setupName) -Force
     }
