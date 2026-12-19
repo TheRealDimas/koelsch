@@ -116,8 +116,8 @@ export function renderFitBar(fit: ConfigFit, open = false): string {
     }${spread > 0 ? `<i class="fit-spread" style="width:${percent(spread)}%"></i>` : ''}</div>
     <div class="fit-uses" id="vram-uses"${open ? '' : ' hidden'}>
       ${reasons.map(text => `<p class="fit-reason">${text}</p>`).join('')}
-      ${parts.map(part => `<button type="button" id="uses-${part.id}" data-use="${part.id}">
-        <span>${tx(part.labelKey)}</span> <bdi>${tx('{0} GB', number(part.gb))}</bdi></button>`).join('')}
+      ${parts.map(part => `<div class="fit-use" id="uses-${part.id}" data-use="${part.id}">
+        <span>${tx(part.labelKey)}</span> <bdi>${tx('{0} GB', number(part.gb))}</bdi></div>`).join('')}
       ${history ? `<p class="fit-history">${history}</p>` : ''}
     </div>
   </section>`

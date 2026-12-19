@@ -1,6 +1,7 @@
 // Traduction française du lanceur KOELSCH.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.": "Manifeste de pipelines introuvable. Les shaders connus ont été préparés à la place. Lancez le jeu une fois, puis relancez le préchauffage complet.",
   "Auto-prewarm missing pipelines before launch": "Préchauffer automatiquement les pipelines manquants avant le lancement",
   "100,000+ Pipelines": "100 000+ pipelines",
   "Paused": "En pause",

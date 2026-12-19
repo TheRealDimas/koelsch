@@ -1,4 +1,5 @@
 export default {
+  "No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.": "لم يتم العثور على بيان خطوط الأنابيب. تم تجهيز التظليلات المعروفة بدلاً من ذلك. شغّل اللعبة مرة واحدة، ثم نفّذ التحويل المسبق الكامل مرة أخرى.",
   "Auto-prewarm missing pipelines before launch": "التحويل المسبق التلقائي للخطوط الأنابيب الناقصة قبل التشغيل",
   "100,000+ Pipelines": "أكثر من 100,000 خط أنابيب",
   "Paused": "متوقف مؤقتًا",

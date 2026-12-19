@@ -86,6 +86,7 @@ class LauncherState {
   libraryRename: string | null = null
   prewarmPath: string | null = null
   prewarmRunMode: 'full' | 'balanced' | null = null
+  prewarmFallback = false
   prewarmQueue: string[] = []
   prewarmAutoStarted = false
   prewarmPaused = false

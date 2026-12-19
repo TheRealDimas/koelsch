@@ -372,6 +372,12 @@ fn migration_prefers_koelsch_and_keeps_legacy_sibling_fallback() {
     paths.larp_exe = root.join("vodka.exe");
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
     assert_eq!(paths.larp_exe, root.join("koelsch.exe"));
+    paths.larp_exe = old.join("vodka.exe");
+    assert!(config::migrate_core_exe(&mut paths, Some(root)));
+    assert_eq!(paths.larp_exe, root.join("koelsch.exe"));
+    paths.larp_exe = old.join("larp.exe");
+    assert!(config::migrate_core_exe(&mut paths, Some(root)));
+    assert_eq!(paths.larp_exe, root.join("koelsch.exe"));
 
     for (workers, clamped) in [(0, 0), (1, 5), (5, 5), (6, 6), (7, 7), (8, 8), (99, 8)] {
         fs::write(

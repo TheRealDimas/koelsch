@@ -1,6 +1,7 @@
 // Full Korean (ko) launcher translations for KOELSCH.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.": "파이프라인 매니페스트를 찾을 수 없습니다. 대신 알려진 셰이더를 준비했습니다. 게임을 한 번 실행한 뒤 전체 사전 컴파일을 다시 실행하세요.",
   "Auto-prewarm missing pipelines before launch": "실행 전에 누락된 파이프라인 자동 사전 컴파일",
   "100,000+ Pipelines": "100,000+ 파이프라인",
   "Paused": "일시 중지됨",

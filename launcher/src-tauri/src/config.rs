@@ -789,21 +789,35 @@ pub fn migrate_legacy_core(paths: &mut Paths) -> bool {
 
 #[cfg(any(windows,test))]
 pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
-    if migrate_legacy_core(paths) {
-        return true;
-    }
-    if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
+    let migrated = migrate_legacy_core(paths);
+    let legacy = paths
+        .larp_exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case(LEGACY_CORE_EXE) || name.eq_ignore_ascii_case("larp.exe")
+        });
+    let missing = paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file();
+    // An old launcher configuration can point at a detached legacy core (for
+    // example %LOCALAPPDATA%\VODKA\vodka.exe) that lacks newer subcommands.
+    // Prefer the koelsch.exe shipped beside this launcher when one exists.
+    if (legacy || missing)
         && let Some(dir) = beside
     {
-        for name in [CORE_EXE, LEGACY_CORE_EXE] {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                paths.larp_exe = candidate;
+        let core = dir.join(CORE_EXE);
+        if core.is_file() {
+            paths.larp_exe = core;
+            return true;
+        }
+        if missing {
+            let fallback = dir.join(LEGACY_CORE_EXE);
+            if fallback.is_file() {
+                paths.larp_exe = fallback;
                 return true;
             }
         }
     }
-    false
+    migrated
 }
 
 #[cfg(test)]
@@ -993,6 +1007,26 @@ mod tests {
         paths.larp_exe = legacy;
         assert!(migrate_core_exe(&mut paths, None));
         assert_eq!(paths.larp_exe, dir.path().join(CORE_EXE));
+    }
+
+    #[test]
+    fn migrates_detached_legacy_core_to_bundled_koelsch() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let old = root.join("VODKA");
+        let install = root.join("KOELSCH");
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&install).unwrap();
+        fs::write(old.join("vodka.exe"), b"old").unwrap();
+        fs::write(install.join(CORE_EXE), b"new").unwrap();
+        for name in ["vodka.exe", "larp.exe"] {
+            let mut paths = Paths {
+                larp_exe: old.join(name),
+                ..Paths::default()
+            };
+            assert!(migrate_core_exe(&mut paths, Some(&install)));
+            assert_eq!(paths.larp_exe, install.join(CORE_EXE));
+        }
     }
 
     #[test]

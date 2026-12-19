@@ -13,8 +13,14 @@
   display: flex;
   align-items: center;
   width: 100%;
+  padding: 0;
+  border: 0;
   border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
   font: 500 15px/1.45 var(--font-sans);
+  text-align: start;
+  appearance: none;
 }
 #vram-toggle strong { font-weight: 700; }
 .fit-range {
@@ -50,7 +56,6 @@
 .fit-track i:last-child { border-start-end-radius: 3px; border-end-end-radius: 3px; }
 .fit-track [data-segment] { border-inline-end: 1px solid var(--bg-elevated); }
 .fit-track .fit-spread { opacity: 0.35; }
-.fit-track:has(.hot) i:not(.hot) { opacity: 0.28; }
 /* The most the game can use. */
 .fit-track::after {
   content: "";
@@ -69,17 +74,16 @@
 .fit-reason, .fit-hint { color: var(--fg-muted); }
 .fit-meter:is(.tight, .over) .fit-reason { color: var(--warn); font-weight: 600; }
 .fit-uses .fit-history { padding-top: 6px; color: var(--fg-muted); }
-.fit-uses button[data-use] {
+.fit-uses .fit-use {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   width: 100%;
   padding: 4px 8px;
-  border-radius: 6px;
   color: var(--fg-muted);
   font: 500 15px/1.45 var(--font-sans);
 }
-.fit-uses button[data-use]:hover { background: var(--surface); color: var(--fg); }
 .fit-uses bdi { color: var(--fg); font-weight: 600; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
   .fit-track i, #vram-toggle svg { transition: none; }

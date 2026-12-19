@@ -1,4 +1,5 @@
 export default {
+  "No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.": "Manifesto de pipelines não encontrado. Os shaders conhecidos foram preparados em vez disso. Inicie o jogo uma vez e execute o pré-aquecimento completo novamente.",
   "Auto-prewarm missing pipelines before launch": "Pré-compilar automaticamente pipelines ausentes antes de iniciar",
   "100,000+ Pipelines": "100.000+ pipelines",
   "Paused": "Pausado",

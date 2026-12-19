@@ -1,5 +1,6 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.": "Манифест конвейеров не найден. Вместо этого подготовлены известные шейдеры. Запустите игру один раз, затем снова выполните полный прогрев.",
   "Auto-prewarm missing pipelines before launch": "Автоматически прогревать отсутствующие конвейеры перед запуском",
   "100,000+ Pipelines": "100 000+ конвейеров",
   "Paused": "Приостановлено",

@@ -248,16 +248,21 @@ async function startNextPrewarm(): Promise<void> {
     if (!copy) continue
     try {
       await flushPendingWrites()
+      const requestedMode = prewarmMode()
       state.prewarmPath = copy.path
-      state.prewarmRunMode = prewarmMode()
+      state.prewarmRunMode = requestedMode
+      state.prewarmFallback = false
       state.prewarmPaused = false
-      await invoke<void>('prewarm_start', { config: state.config, path: copy.path, changes: {} })
+      const actualMode = await invoke<'full' | 'balanced' | undefined>('prewarm_start', { config: state.config, path: copy.path, changes: {} })
+      if (actualMode === 'full' || actualMode === 'balanced') state.prewarmRunMode = actualMode
+      state.prewarmFallback = requestedMode === 'full' && state.prewarmRunMode === 'balanced'
       if (state.tab === 'Play') renderPane()
       updateChrome()
       return
     } catch (error) {
       state.prewarmPath = null
       state.prewarmRunMode = null
+      state.prewarmFallback = false
       setNotice(libraryError(error), true)
     }
   }
@@ -303,6 +308,7 @@ async function finishPrewarm(): Promise<void> {
   const path = state.prewarmPath
   if (!path) return
   const mode = state.prewarmRunMode ?? prewarmMode()
+  const fallback = state.prewarmFallback
   const stats = state.shaderStats
   const status = state.process
   const done = stats.done ?? status?.done ?? 0
@@ -317,6 +323,8 @@ async function finishPrewarm(): Promise<void> {
     shaders = prepared > 0 ? 'partial' : 'needed'
   } else if (!hasReport) {
     shaders = done > 0 ? 'partial' : 'needed'
+  } else if (fallback) {
+    shaders = done > 0 || prepared > 0 ? 'partial' : 'needed'
   } else {
     shaders = stats.preparedComplete ? 'ready' : done > 0 || prepared > 0 ? 'partial' : 'needed'
   }
@@ -329,12 +337,15 @@ async function finishPrewarm(): Promise<void> {
   } finally {
     state.prewarmPath = null
     state.prewarmRunMode = null
+    state.prewarmFallback = false
     state.prewarmPaused = false
   }
   if (!recordFailed) {
     if (cancelled) {
       state.prewarmQueue = []
       setNotice(t('Operation canceled'))
+    } else if (fallback && !failed) {
+      setNotice(t('No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.'))
     } else if (shaders === 'ready') {
       setNotice(t('Shader preparation finished'))
     } else if (!failed) {

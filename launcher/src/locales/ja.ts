@@ -1,6 +1,7 @@
 // Full Japanese (ja) launcher translations for KOELSCH.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.": "パイプライン マニフェストが見つかりません。代わりに既知のシェーダーを準備しました。ゲームを一度起動してから、フル ウォームアップをもう一度実行してください。",
   "Auto-prewarm missing pipelines before launch": "起動前に不足しているパイプラインを自動でウォームアップ",
   "100,000+ Pipelines": "100,000+ パイプライン",
   "Paused": "一時停止中",

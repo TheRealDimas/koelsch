@@ -1,6 +1,7 @@
 // Traditional Chinese launcher translations.
 // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
 export default {
+  "No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.": "找不到管線清單。已改為準備已知著色器。請先啟動遊戲一次，然後再次執行完整預熱。",
   "Auto-prewarm missing pipelines before launch": "啟動前自動預熱缺少的管線",
   "100,000+ Pipelines": "100,000+ 管線",
   "Paused": "已暫停",

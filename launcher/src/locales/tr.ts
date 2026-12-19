@@ -1,4 +1,5 @@
 export default {
+  "No pipeline manifest found. Prepared known shaders instead. Play once, then run Full Prewarm again.": "İşlem hattı bildirimi bulunamadı. Bunun yerine bilinen gölgelendiriciler hazırlandı. Oyunu bir kez başlatın, ardından Tam Ön Hazırlığı tekrar çalıştırın.",
   "Auto-prewarm missing pipelines before launch": "Başlatmadan önce eksik işlem hatlarını otomatik olarak önceden hazırla",
   "100,000+ Pipelines": "100.000+ işlem hattı",
   "Paused": "Duraklatıldı",

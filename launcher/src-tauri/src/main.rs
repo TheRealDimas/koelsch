@@ -361,8 +361,27 @@ fn library_art_image(path: PathBuf, kind: String) -> Reply<tauri::ipc::Response>
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// True when the cache has a pipeline manifest that Full prewarm can replay.
+fn pipeline_manifest_available(cache_dir: &Path) -> bool {
+    let dir = cache_dir.join("pipelines");
+    let created = dir.join("created-pipelines.bin");
+    if fs::metadata(&created).is_ok_and(|meta| meta.is_file() && meta.len() > 8) {
+        return true;
+    }
+    fs::read_dir(&dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("warm-manifest-v2-")
+                && name.ends_with(".bin")
+                && entry.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+        })
+    })
+}
+
 /// Prewarm one library copy without changing the active copy. The runner
-/// emits the usual shader preparation progress and result events.
+/// emits the usual shader preparation progress and result events. Returns the
+/// preparation mode that actually ran (balanced when Full falls back to Quick).
 #[tauri::command]
 fn prewarm_start(
     app: AppHandle,
@@ -370,8 +389,8 @@ fn prewarm_start(
     config: Config,
     path: PathBuf,
     changes: Values,
-) -> Reply<()> {
-    guarded_start(&state, Some(config), |mut config| {
+) -> Reply<String> {
+    guarded_start_with(&state, Some(config), |mut config| {
         let Some(copy) = config
             .library
             .iter()
@@ -386,11 +405,20 @@ fn prewarm_start(
         {
             config.linux.game_file = copy.game_file.clone();
         }
-        config.launch.prepare_mode = if config.prewarm_level == "essential" {
-            "balanced".into()
+        let requested = if config.prewarm_level == "essential" {
+            "balanced"
         } else {
-            "full".into()
+            "full"
         };
+        // Full prewarm replays Play's pipeline manifest. On a fresh cache
+        // there is no manifest yet, so prepare the known shader subset instead
+        // of failing before any work starts.
+        let mode = if requested == "full" && !pipeline_manifest_available(&config.paths.cache_dir) {
+            "balanced"
+        } else {
+            requested
+        };
+        config.launch.prepare_mode = mode.into();
         config.prewarm_active = true;
         let _ = std::fs::create_dir_all(&config.paths.cache_dir);
         let _ = std::fs::write(config.paths.cache_dir.join("warm-control"), b"run\n");
@@ -400,7 +428,8 @@ fn prewarm_start(
             config,
             process::Kind::Shaders,
             changes,
-        ))
+        ))?;
+        Ok(mode.into())
     })
 }
 
@@ -574,6 +603,14 @@ fn guarded_start(
     config: Option<Config>,
     start: impl FnOnce(Config) -> Reply<()>,
 ) -> Reply<()> {
+    guarded_start_with(state, config, start)
+}
+
+fn guarded_start_with<T>(
+    state: &Launcher,
+    config: Option<Config>,
+    start: impl FnOnce(Config) -> Reply<T>,
+) -> Reply<T> {
     let (_operation, _settings) =
         begin_operation(state, "Another installation or update is already in progress")?;
     if state.runner.busy() {
@@ -1003,4 +1040,20 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     fs::remove_file(dir.join("vodka-portable.txt")).unwrap();
     fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
     assert!(portable_directory(dir));
+}
+
+#[test]
+fn prewarm_manifest_detection_requires_recorded_pipelines() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path();
+    assert!(!pipeline_manifest_available(cache));
+    let dir = cache.join("pipelines");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("created-pipelines.bin"), b"short").unwrap();
+    assert!(!pipeline_manifest_available(cache));
+    fs::write(dir.join("created-pipelines.bin"), b"VICPSOS1record").unwrap();
+    assert!(pipeline_manifest_available(cache));
+    fs::remove_file(dir.join("created-pipelines.bin")).unwrap();
+    fs::write(dir.join("warm-manifest-v2-test.bin"), b"x").unwrap();
+    assert!(pipeline_manifest_available(cache));
 }
