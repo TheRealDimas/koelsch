@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check tag matches version
+        shell: pwsh
+        run: |
+          $version = (Get-Content launcher/package.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match version v$version."
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install pnpm and NSIS
+        shell: pwsh
+        run: |
+          npm install --global pnpm@11.21.0
+          choco install nsis --no-progress -y
+
+      - name: Build release files
+        shell: pwsh
+        run: |
+          .\scripts\build-release.ps1 -TargetDir "${{ runner.temp }}\koelsch-target"
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            dist/koelsch-win64.zip
+            dist/KOELSCH-Setup.exe
+            dist/SHA256SUMS.txt
+            dist/koelsch.exe
