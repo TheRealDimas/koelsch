@@ -8,19 +8,19 @@ Project Scope: General-Purpose Xbox Series Compatibility Layer
 
 KOELSCH is not designed, restricted, or intended for a single video game. It is an independent, open-source general-purpose Xbox Series S / X compatibility layer for Windows x64 (with experimental Linux support via Proton/Wine) built on the larp runtime architecture and licensed under the GNU General Public License v3.0 (GPL-3.0).
 
-# How KOELSCH Works
+## How KOELSCH Works
 
 Rather than modifying or redistributing game code, KOELSCH operates as a clean-room translation and runtime environment—comparable in concept to Wine or Proton—that translates Xbox Series system calls and graphics workloads onto standard PC hardware in real time:
 • Graphics & Shader Translation (D3D12X → PC D3D12): Translates Xbox Series Direct3D 12 extensions, RDNA2 shader bytecode, enhanced barriers, and unified-memory allocations into standard Windows D3D12 and DXIL pipelines.
 • Multi-Vendor Hardware Acceleration: Provides unified runtime hooks and driver-level tuning across NVIDIA RTX, AMD Radeon, and Intel Arc GPUs, alongside AMD Ryzen and Intel Core hybrid CPU scheduling and Handheld Optimization Mode.
 • General-Purpose Prewarming & Diagnostics: Includes a dynamic shader, 100,000+ pipeline state object (PSO), and core/detailed texture prewarm engine, a hardware-accurate auto-optimizer, and built-in frame-time benchmarking designed to scale across different engines and titles.
 
-# Current Status & Multi-Title Roadmap
+## Current Status & Multi-Title Roadmap
 
 • Current Focus: Early beta releases (v0.0.1-beta – v0.0.2-beta etc.) validate core D3D12X translation stability, shader prewarming, and vendor runtime pipelines using an initial reference Xbox Series title.
 • Expanding Library Support: Active engineering is focused on generalizing larp's system-call stubs, audio/storage handlers, and shader translation passes so KOELSCH can boot and run as many user-supplied Xbox Series titles as possible out of the box.
 
-# Legal & Clean-Room Notice
+## Legal & Clean-Room Notice
 
 • No Game Files Included: This repository, its commit history, and its release packages contain zero copyrighted game files, executables, assets, decryption keys, saves, or proprietary vendor SDK binaries.
 • User-Supplied Software Only: Users must supply their own legally obtained copies of Xbox Series titles. KOELSCH is an independent community project and is not affiliated with, endorsed by, or connected to Microsoft or any game developer or publisher.
