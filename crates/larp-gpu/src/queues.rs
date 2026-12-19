@@ -67,6 +67,7 @@
 
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT,
+    D3D12_COMMAND_QUEUE_PRIORITY_HIGH, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
 };
 
 /// The host queue of the title's graphics queue, of the layer's own sends,
@@ -100,6 +101,43 @@ pub(crate) fn async_compute() -> bool {
         }
         on
     })
+}
+
+/// `LARP_ASYNC_PRIORITY=1`: raise the graphics queue's D3D12 priority on
+/// NVIDIA adapters so background compute and copy work cannot delay frame
+/// presentation. Ignored on every other vendor. Returns the D3D12 priority.
+fn async_priority_requested() -> bool {
+    crate::nvidia::env_value("LARP_ASYNC_PRIORITY", false)
+        .or_else(|| crate::nvidia::configured(crate::nvidia::Switch::AsyncPriority))
+        .unwrap_or(false)
+}
+
+pub(crate) fn graphics_priority(nvidia: bool) -> i32 {
+    let requested = async_priority_requested();
+    if requested && !nvidia {
+        tracing::info!("host queues: async priority ignored on a non-NVIDIA adapter");
+    }
+    let high = graphics_priority_high(nvidia, requested);
+    if high {
+        tracing::info!("host queues: graphics queue priority HIGH (async priority on)");
+    }
+    if high { D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0 } else { D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0 }
+}
+
+
+#[cfg(test)]
+fn async_priority_switch(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        let value = value.trim();
+        value == "1"
+            || value.eq_ignore_ascii_case("on")
+            || value.eq_ignore_ascii_case("true")
+            || value.eq_ignore_ascii_case("yes")
+    })
+}
+
+fn graphics_priority_high(nvidia: bool, requested: bool) -> bool {
+    nvidia && requested
 }
 
 /// The D3D12 command queue type for host queue [`COMPUTE`].
@@ -516,4 +554,22 @@ pub(crate) fn line(frames: f64) {
         u[GRAPHICS][2],
         u[COMPUTE][2],
     );
+}
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+
+    #[test]
+    fn async_priority_is_opt_in_and_nvidia_only() {
+        for on in ["1", " on ", "TRUE", "yes"] {
+            assert!(async_priority_switch(Some(on)), "{on}");
+        }
+        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no")] {
+            assert!(!async_priority_switch(off), "{off:?}");
+        }
+        assert!(graphics_priority_high(true, true));
+        assert!(!graphics_priority_high(false, true));
+        assert!(!graphics_priority_high(true, false));
+    }
 }

@@ -10,6 +10,28 @@ pub(super) fn prepare_args(mode: &str) -> &'static [&'static str] {
     }
 }
 
+pub(super) fn handheld_worker_cap(profile: &str) -> usize {
+    match profile {
+        "battery-saver" => 2,
+        "plugged-in" => 4,
+        _ => 3,
+    }
+}
+
+fn prewarm_jobs(mode: &str, config: &Config) -> Option<usize> {
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let base = match mode {
+        "gentle" => Some((logical / 2).max(1)),
+        "quiet" => Some(logical.saturating_sub(2).max(2).min(24)),
+        _ => None,
+    };
+    if config.launch.handheld_mode {
+        let cap = handheld_worker_cap(&config.launch.handheld_profile);
+        return Some(base.map_or(cap, |jobs| jobs.min(cap)));
+    }
+    base
+}
+
 pub(super) fn append_action_args(
     child: &mut Command,
     config: &Config,
@@ -20,10 +42,30 @@ pub(super) fn append_action_args(
         Kind::Play => {} // Already built by prepare_command.
         Kind::Shaders => {
             crate::platform::prepare(child, config, translate);
+            #[cfg(windows)]
+            if config.prewarm_active && !translate {
+                // Two-tier manifest engine: Quick = known shaders, Full = the
+                // active pipeline manifest (100,000+ pipelines on Series S/X).
+                if config.launch.prepare_mode == "balanced" {
+                    child.arg("--known");
+                }
+                if let Some(jobs) = prewarm_jobs(&config.prewarm_mode, config) {
+                    child.args(["--jobs", &jobs.to_string()]);
+                }
+                return;
+            }
             child.args(prepare_args(&config.launch.prepare_mode));
+            if config.prewarm_active
+                && let Some(jobs) = prewarm_jobs(&config.prewarm_mode, config)
+            {
+                child.args(["--jobs", &jobs.to_string()]);
+            }
         }
         Kind::Profile => {
             child.arg("nvprofile");
+            if config.launch.nvidia_drs_auto_tuning {
+                child.arg("--drs-auto-tune");
+            }
         }
     }
 }
@@ -53,6 +95,10 @@ pub(super) fn configure_for_vendor(
         config.launch.use_mfg_unlocker = false;
         config.launch.dlss_int8 = "off".into();
         config.launch.dlss_preset = DEFAULT.into();
+        config.launch.clear_nvidia();
+    }
+    if vendor_id != Some(0x1002) {
+        config.launch.clear_amd();
     }
     Ok(nvidia)
 }
@@ -141,6 +187,27 @@ pub(crate) fn export_playtest_plan() -> Result<()> {
         "prepare": command(Kind::Shaders)?,
         "localWarm": command(Kind::Play)?
     });
-    serde_json::to_writer(std::io::stdout().lock(), &plan)?;
+        serde_json::to_writer(std::io::stdout().lock(), &plan)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod handheld_tests {
+    use super::*;
+
+    #[test]
+    fn handheld_profiles_cap_prewarm_and_pipeline_workers() {
+        assert_eq!(handheld_worker_cap("battery-saver"), 2);
+        assert_eq!(handheld_worker_cap("balanced"), 3);
+        assert_eq!(handheld_worker_cap("plugged-in"), 4);
+        for (profile, cap) in [("battery-saver", 2), ("balanced", 3), ("plugged-in", 4)] {
+            let mut config = Config::default();
+            config.launch.handheld_mode = true;
+            config.launch.handheld_profile = profile.into();
+            for mode in ["gentle", "quiet", "fast"] {
+                assert_eq!(prewarm_jobs(mode, &config), Some(cap), "{profile} {mode}");
+            }
+        }
+        assert_eq!(prewarm_jobs("fast", &Config::default()), None);
+    }
 }

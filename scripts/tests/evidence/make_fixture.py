@@ -33,7 +33,7 @@ def uid(n):
 
 def package(root, variant="a"):
     root.mkdir(exist_ok=True)
-    for name in ("koelsch.exe", "vodka-launcher.exe", "shader-replace/base.dxil",
+    for name in ("koelsch.exe", "koelsch-launcher.exe", "shader-replace/base.dxil",
                  "shader-replace/nvidia-od/test.dxil"):
         path = root / name
         path.parent.mkdir(exist_ok=True, parents=True)

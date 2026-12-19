@@ -1,7 +1,9 @@
 import { editRunner, resolvePendingImport, runRunnerAction } from './runner-actions'
 import type { DiagnosticLogLine, DiagnosticStatus } from './api/diagnostics'
 import { listenForProcessStatus } from './api/launcherShell'
-import { fovSetting, hdrSliderFields, percentageKeys, titleSwitchOff } from './controls'
+import { backendText } from './backend-text'
+import { confirmAction } from './confirm'
+import { fovSetting, hdrSliderFields, pathsReady, percentageKeys, titleSwitchOff } from './controls'
 import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
@@ -25,6 +27,11 @@ import {
   updateQuickGraphics,
   updateShaderDrawer,
 } from './pages/play'
+import { activeConsoleProfile, applyConsoleProfile, applyHandheldProfile, applyPresetSettings, consoleProfileEdit, setHandheldMode } from './graphics-presets'
+import { applyHandheldUi, initHandheld, updateHandheldPill, handheldOnBattery } from './handheld'
+import { clearTrimUndo } from './vram-fit'
+import { focusActiveCopy, pathKey } from './pages/library'
+import { copyNeedsPrewarm, prewarmMode, updatePrewarmProgress } from './prewarm'
 import { refreshSaveSources } from './pages/saves'
 import {
   selectSettingsSection,
@@ -52,7 +59,7 @@ import {
   resolveEffectiveTokens,
 } from './palette'
 import { changePath, pickPath, refreshReady } from './paths'
-import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
+import { recordPrewarm, refreshSettings, saveConfig, saveTitleSetting } from './persistence'
 import { el, formatTimestamp } from './render'
 import { beginPreparation, finishPreparation } from './preparation'
 import { applyUiScale, writeUiScale } from './scale'
@@ -80,6 +87,7 @@ import { editProfile, profileEditBlocked, showProfileEditor } from './profiles'
 import { state } from './state'
 import {
   type Bootstrap,
+  type Config,
   type Hardware,
   type LaunchOptions,
   type LogFilter,
@@ -90,13 +98,266 @@ import {
   type SettingsTab,
   type UpdateProgress,
 } from './types'
-import { navigationIndex } from './ui'
+import { esc, navigationIndex } from './ui'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { open } from '@tauri-apps/plugin-dialog'
 import './mods.css'
 import './theme.css'
 import './style.css'
 import './shell.css'
+import './brand.css'
+import './handheld.css'
+
+function libraryError(error: unknown): string {
+  const raw = String(error ?? '')
+  if (/no longer available/i.test(raw)) return t('This game folder is no longer available. Check the drive or remove the copy.')
+  if (/Stop the game before changing game copies/i.test(raw)) return t('Stop the game before changing game copies.')
+  if (/library is full/i.test(raw)) return t('The library is full. Remove a copy first.')
+  if (/Enter a name for this copy/i.test(raw)) return t('Enter a name for this copy.')
+  if (/not in the library/i.test(raw)) return t('That copy is not in the library.')
+  return backendText(raw)
+}
+
+async function afterLibraryChange(previousGame: string, previousFile: string): Promise<void> {
+  const gameChanged = state.config.paths.gameDir !== previousGame || (state.config.linux?.gameFile ?? '') !== previousFile
+  await refreshReady()
+  if (gameChanged) await refreshBindings()
+  if (state.tab === 'Play') renderPane()
+  updateChrome()
+  maybeAutoPrewarm()
+}
+
+async function reconcileLibraryConsole(previousProfile: string): Promise<void> {
+  if (previousProfile === 'ps5-pro' && state.config.launch.console !== 'series-x') {
+    const { settings } = consoleProfileEdit(state.config.launch.console, previousProfile)
+    await applyPresetSettings(settings, t('Console profile'))
+  }
+  if (previousProfile !== activeConsoleProfile()) clearTrimUndo(true)
+}
+
+async function runLibraryAction(action: string, path: string, title?: string): Promise<void> {
+  if (state.updateInstalling) return
+  if (action === 'rename-cancel') {
+    state.libraryRename = null
+    renderPane()
+    focusActiveCopy()
+    return
+  }
+  const changesCopies = action === 'add' || action === 'select' || action === 'remove' || action === 'rename-submit'
+  if (changesCopies && (state.prewarmPath || state.process?.active || state.setupBusy || state.runtimeBusy)) {
+    setNotice(t('Stop the game before changing game copies.'), true)
+    return
+  }
+  const previousGame = state.config.paths.gameDir
+  const previousFile = state.config.linux?.gameFile ?? ''
+  try {
+    if (action === 'add') {
+      const chosen = await open({
+        title: t('Select a game copy folder'),
+        directory: true,
+        multiple: false,
+        defaultPath: previousGame || undefined,
+      })
+      if (typeof chosen !== 'string' || state.updateInstalling) return
+      await flushPendingWrites()
+      const previousProfile = activeConsoleProfile()
+      const result = await invoke<{ config: Config; added: boolean }>('library_add', { config: state.config, path: chosen })
+      state.config = result.config
+      state.config.library ??= []
+      await reconcileLibraryConsole(previousProfile)
+      state.libraryRename = null
+      if (result.added && state.config.prewarmAuto) state.prewarmAutoStarted = false
+      await afterLibraryChange(previousGame, previousFile)
+      setNotice(result.added ? t('Copy added to your library.') : t('This copy is already in your library.'))
+      focusActiveCopy()
+      return
+    }
+    if (action === 'select') {
+      const copy = (state.config.library ?? []).find(item => item.path === path)
+      if (!copy || pathKey(copy.path) === pathKey(previousGame)) return
+      await flushPendingWrites()
+      const previousProfile = activeConsoleProfile()
+      const next = await invoke<Config>('library_select', { config: state.config, path: copy.path })
+      state.config = next
+      state.config.library ??= []
+      await reconcileLibraryConsole(previousProfile)
+      state.libraryRename = null
+      await afterLibraryChange(previousGame, previousFile)
+      focusActiveCopy()
+      return
+    }
+    if (action === 'rename') {
+      state.libraryRename = path
+      renderPane()
+      const input = el<HTMLInputElement>('library-rename-input')
+      input?.focus()
+      input?.select()
+      return
+    }
+    if (action === 'rename-submit') {
+      const name = (title ?? '').trim()
+      if (!name) {
+        setNotice(t('Enter a name for this copy.'), true)
+        el<HTMLInputElement>('library-rename-input')?.focus()
+        return
+      }
+      await flushPendingWrites()
+      const next = await invoke<Config>('library_rename', { config: state.config, path, title: name })
+      state.config = next
+      state.config.library ??= []
+      state.libraryRename = null
+      renderPane()
+      updateChrome()
+      document.querySelector<HTMLButtonElement>(`.copy-card[data-copy-path="${CSS.escape(path)}"] [data-library-action="rename"]`)?.focus({ preventScroll: true })
+      return
+    }
+    if (action === 'remove') {
+      const copy = (state.config.library ?? []).find(item => item.path === path)
+      if (!copy) return
+      const ok = await confirmAction(
+        t('Remove copy'),
+        `<p>${esc(t('Remove this copy from your library? Game files, saves and caches stay on disk.'))}</p>`,
+        t('Remove'),
+      )
+      if (!ok) return
+      await flushPendingWrites()
+      const previousProfile = activeConsoleProfile()
+      const next = await invoke<Config>('library_remove', { config: state.config, path: copy.path })
+      state.config = next
+      state.config.library ??= []
+      await reconcileLibraryConsole(previousProfile)
+      state.libraryRename = null
+      await afterLibraryChange(previousGame, previousFile)
+      focusActiveCopy()
+    }
+  } catch (error) {
+    setNotice(libraryError(error), true)
+  }
+}
+
+function prewarmBusy(): boolean {
+  return !!state.prewarmPath || !!state.process?.active || state.starting || state.stopping || state.updateInstalling || !!state.setupBusy || state.runtimeBusy
+}
+
+async function startNextPrewarm(): Promise<void> {
+  if (state.prewarmPath || prewarmBusy()) return
+  while (state.prewarmQueue.length) {
+    const next = state.prewarmQueue.shift()!
+    const copy = (state.config.library ?? []).find(item => item.path === next)
+    if (!copy) continue
+    try {
+      await flushPendingWrites()
+      state.prewarmPath = copy.path
+      state.prewarmRunMode = prewarmMode()
+      state.prewarmPaused = false
+      await invoke<void>('prewarm_start', { config: state.config, path: copy.path, changes: {} })
+      if (state.tab === 'Play') renderPane()
+      updateChrome()
+      return
+    } catch (error) {
+      state.prewarmPath = null
+      state.prewarmRunMode = null
+      setNotice(libraryError(error), true)
+    }
+  }
+  if (state.tab === 'Play') renderPane()
+  updateChrome()
+}
+
+async function runPrewarmAction(action: string, value: string): Promise<void> {
+  if (state.updateInstalling) return
+  if (action === 'level') {
+    if (prewarmBusy()) return
+    const level = value === 'essential' ? 'essential' : 'complete'
+    if (state.config.prewarmLevel === level) return
+    state.config.prewarmLevel = level
+    await saveConfig(t('Prewarm level'))
+    if (state.tab === 'Play') renderPane()
+    return
+  }
+  if (action === 'mode') {
+    if (prewarmBusy()) return
+    const mode = value === 'gentle' || value === 'fast' ? value : 'quiet'
+    if ((state.config.prewarmMode ?? 'quiet') === mode) return
+    state.config.prewarmMode = mode
+    await saveConfig(t('Prewarm mode'))
+    if (state.tab === 'Play') renderPane()
+    return
+  }
+  if (prewarmBusy()) return
+  if (action === 'all') {
+    const queue = (state.config.library ?? []).filter(copyNeedsPrewarm).map(copy => copy.path)
+    if (!queue.length) return
+    state.prewarmQueue = queue
+    await startNextPrewarm()
+    return
+  }
+  if (action === 'start') {
+    state.prewarmQueue = [value]
+    await startNextPrewarm()
+  }
+}
+
+async function finishPrewarm(): Promise<void> {
+  const path = state.prewarmPath
+  if (!path) return
+  const mode = state.prewarmRunMode ?? prewarmMode()
+  const stats = state.shaderStats
+  const status = state.process
+  const done = stats.done ?? status?.done ?? 0
+  const skipped = stats.skipped ?? 0
+  const pipelines = stats.pipelines ?? 0
+  const prepared = Math.max(0, done - skipped)
+  const cancelled = !!status?.cancelled || !!stats.cancelled
+  const failed = !!status?.failed
+  const hasReport = !stats.compatibility && stats.newlyTranslated != null
+  let shaders: 'needed' | 'partial' | 'ready'
+  if (cancelled || failed) {
+    shaders = prepared > 0 ? 'partial' : 'needed'
+  } else if (!hasReport) {
+    shaders = done > 0 ? 'partial' : 'needed'
+  } else {
+    shaders = stats.preparedComplete ? 'ready' : done > 0 || prepared > 0 ? 'partial' : 'needed'
+  }
+  let recordFailed = false
+  try {
+    await recordPrewarm(path, shaders, pipelines, prepared, mode)
+  } catch (error) {
+    recordFailed = true
+    setNotice(libraryError(error), true)
+  } finally {
+    state.prewarmPath = null
+    state.prewarmRunMode = null
+    state.prewarmPaused = false
+  }
+  if (!recordFailed) {
+    if (cancelled) {
+      state.prewarmQueue = []
+      setNotice(t('Operation canceled'))
+    } else if (shaders === 'ready') {
+      setNotice(t('Shader preparation finished'))
+    } else if (!failed) {
+      setNotice('Shader preparation incomplete', true)
+    }
+  } else {
+    state.prewarmQueue = []
+  }
+  if (state.tab === 'Play') renderPane()
+  updateChrome()
+  if (!cancelled && !recordFailed) void startNextPrewarm()
+}
+
+function maybeAutoPrewarm(): void {
+  if (state.prewarmAutoStarted || !state.config.prewarmAuto) return
+  if (state.firstRunPending || state.boot?.platform?.importPath) return
+  if (prewarmBusy()) return
+  const copies = (state.config.library ?? []).filter(copyNeedsPrewarm)
+  if (!copies.length) return
+  state.prewarmAutoStarted = true
+  state.prewarmQueue = copies.map(copy => copy.path)
+  void startNextPrewarm()
+}
 
 function wireEvents(): void {
   app.addEventListener('click', async event => {
@@ -146,6 +407,35 @@ function wireEvents(): void {
         await runFirstRunAction(button, pickPath, launchProcess)
       } else if (button.dataset.shortcut) {
         await editShortcut(button.dataset.shortcut, flushPendingWrites)
+      } else if (button.dataset.libraryAction) {
+        state.capturingBind = null
+        await runLibraryAction(button.dataset.libraryAction, button.dataset.path ?? '')
+      } else if (button.dataset.librarySort) {
+        state.librarySort = button.dataset.librarySort === 'name' ? 'name' : 'recent'
+        renderPane()
+        el('library-sort-' + state.librarySort)?.focus({ preventScroll: true })
+      } else if (button.dataset.prewarmStart) {
+        state.capturingBind = null
+        await runPrewarmAction('start', button.dataset.prewarmStart)
+      } else if (button.dataset.prewarmAll !== undefined) {
+        await runPrewarmAction('all', '')
+      } else if (button.dataset.prewarmLevel) {
+        await runPrewarmAction('level', button.dataset.prewarmLevel)
+      } else if (button.dataset.prewarmMode) {
+        await runPrewarmAction('mode', button.dataset.prewarmMode)
+      } else if (button.dataset.prewarmPause !== undefined) {
+        if (state.prewarmPath && state.process?.active) {
+          const next = !state.prewarmPaused
+          await invoke<void>('prewarm_control', { config: state.config, action: next ? 'pause' : 'resume' })
+          state.prewarmPaused = next
+          updatePrewarmProgress()
+        }
+      } else if (button.dataset.prewarmCancel !== undefined) {
+        if (state.prewarmPath && state.process?.active) {
+          await invoke<void>('prewarm_control', { config: state.config, action: 'cancel' })
+          state.prewarmPaused = false
+          updatePrewarmProgress()
+        }
       } else if (button.dataset.action) {
         await runAction(button.dataset.action, button)
         if (button.dataset.action.startsWith('setup-') && state.firstRunPending && state.tab === 'Play') renderPane()
@@ -166,6 +456,11 @@ function wireEvents(): void {
         if (kind === 'setting') {
           saveTitleSetting(key, val)
           refreshSettingsViewPreservingFocus()
+        } else if (key === 'console') {
+          clearTrimUndo()
+          applyConsoleProfile(val)
+        } else if (key === 'handheldProfile') {
+          applyHandheldProfile(val as 'balanced' | 'battery-saver' | 'plugged-in')
         } else {
           setLaunchOptionValue(key as keyof LaunchOptions, val)
         }
@@ -175,6 +470,9 @@ function wireEvents(): void {
         if (kind === 'setting') {
           saveTitleSetting(key, 'default')
           refreshSettingsViewPreservingFocus()
+        } else if (key === 'console') {
+          clearTrimUndo()
+          applyConsoleProfile(state.boot.defaultLaunch.console)
         } else if (key === 'mfgUnlocker') {
           await changePath('mfgUnlocker', '')
         } else {
@@ -212,6 +510,12 @@ function wireEvents(): void {
 
   app.addEventListener('submit', event => {
     const form = event.target as HTMLFormElement
+    if (form.dataset.libraryRename !== undefined) {
+      event.preventDefault()
+      const input = form.querySelector<HTMLInputElement>('.copy-rename-input')
+      if (input) void runLibraryAction('rename-submit', form.dataset.path ?? '', input.value)
+      return
+    }
     if (form.id !== 'new-profile') return
     event.preventDefault()
     const input = el<HTMLInputElement>('profile-name')
@@ -240,6 +544,17 @@ function wireEvents(): void {
       void changeMods(() => setMod(action, checked))
     } else if (target.dataset.autoscroll && target instanceof HTMLInputElement) {
       setAutoScroll(target.checked)
+    } else if (target.dataset.prewarmAuto !== undefined && target instanceof HTMLInputElement) {
+      state.config.prewarmAuto = target.checked
+      if (target.checked) state.prewarmAutoStarted = false
+      void saveConfig(t('Auto-prewarm missing pipelines before launch')).then(() => {
+        if (state.config.prewarmAuto) maybeAutoPrewarm()
+        if (state.tab === 'Play') renderPane()
+      })
+    } else if (target.dataset.launcher === 'handheldMode' && target instanceof HTMLInputElement) {
+      clearTrimUndo()
+      setHandheldMode(target.checked)
+      updateChrome()
     } else if (target.dataset.launcher === 'rememberWindowState' && target instanceof HTMLInputElement) {
       void setWindowPreference(target).then(() => {
         if (state.tab !== 'Settings') return
@@ -373,6 +688,13 @@ function wireEvents(): void {
         el('settings-profile')?.focus()
         return
       }
+      if (event.key === 'Escape' && state.libraryRename) {
+        event.preventDefault()
+        state.libraryRename = null
+        renderPane()
+        focusActiveCopy()
+        return
+      }
       if (handleSettingsShortcut(event)) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
@@ -447,10 +769,15 @@ function wireEvents(): void {
     void refreshSettings()
   })
 
+  let backgroundTick = 0
   window.setInterval(() => {
+    backgroundTick++
+    // On battery, Handheld Mode caps background launcher polling to ~10 s.
+    if (handheldOnBattery() && backgroundTick % 4 !== 0) return
     if (!document.hidden && (state.tab === 'Settings' || state.tab === 'Play')) {
       void refreshSettings()
     }
+    maybeAutoPrewarm()
   }, 2500)
 
   window.setInterval(() => {
@@ -458,6 +785,19 @@ function wireEvents(): void {
     updateTopbarLiveChip()
     updateShaderDrawer()
   }, 1000)
+
+  // Refresh battery/AC/thermal facts slowly so the header pill follows power changes.
+  let statusTick = 0
+  window.setInterval(() => {
+    if (state.hardwarePending || (!state.config.launch.handheldMode && !state.hardware?.handheld)) return
+    if (handheldOnBattery() && ++statusTick % 3 !== 0) return
+    void invoke<Hardware>('hardware_info').then(hw => {
+      state.hardware = hw
+      applyHandheldUi()
+      updateHandheldPill()
+      if (state.tab === 'Settings') drawSettingsTabContent()
+    }).catch(() => undefined)
+  }, 10000)
 }
 
 async function refreshSetup(): Promise<void> {
@@ -477,17 +817,25 @@ async function refreshSetup(): Promise<void> {
 function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   state.process = payload
+  const prewarmRun = !!state.prewarmPath && state.process.kind === 'shaders'
   if (state.tab === 'Mods' && wasActive !== state.process.active) renderPane()
   if (state.process.active && !wasActive) {
     resetLiveMetrics(state.process.kind)
-    if (state.process.kind === 'shaders') beginPreparation()
+    if (state.process.kind === 'shaders' && !prewarmRun) beginPreparation()
   }
-  const autoPlay = wasActive && !state.process.active && state.process.kind === 'shaders' && finishPreparation()
+  const autoPlay = wasActive && !state.process.active && state.process.kind === 'shaders' && !prewarmRun && finishPreparation()
+  const prewarmDone = wasActive && !state.process.active && state.process.kind === 'shaders' && !!state.prewarmPath
   if (!state.process.active) {
     state.stopping = false
     if (state.process.kind === 'shaders') {
       state.shaderStats.compileLimit = null
       state.shaderResult = { interrupted: state.process.cancelled || state.process.failed }
+      if (!state.process.cancelled && !state.process.failed && state.shaderStats.preparedComplete) {
+        const incomplete = t('Shader preparation incomplete')
+        if (state.notice?.text === 'Shader preparation incomplete' || state.notice?.text === incomplete) {
+          setNotice()
+        }
+      }
     }
     state.telemetry.startedAt = null
     const hasSummary = state.process.kind === 'shaders' && state.tab === 'Play' &&
@@ -501,6 +849,7 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   }
   if (state.firstRunPending && wasActive !== state.process.active) firstRunProcessChanged()
   updateChrome()
+  if (prewarmDone) void finishPrewarm()
   if (autoPlay) void launchProcess('play')
 }
 
@@ -538,11 +887,10 @@ async function main(): Promise<void> {
   applyThemeToDocument(state.config.theme)
   wireEvents()
   renderPane()
+  initHandheld()
   void syncWindowMaxState()
-  void applyUiScale()
   window.addEventListener('resize', () => {
     void syncWindowMaxState()
-    void applyUiScale()
   })
 
   if (state.boot.notice) {
@@ -552,7 +900,9 @@ async function main(): Promise<void> {
   if (repair && !state.boot.notice) setNotice(repair[1], true)
   deliverStartupStatus(state.boot.startupStatus)
 
-  void refreshReady()
+  void Promise.resolve(refreshReady()).then(() => {
+    if (typeof maybeAutoPrewarm === 'function') maybeAutoPrewarm()
+  })
   void refreshSettings()
   void refreshBindings()
   if (state.config.paths.larpExe) {
@@ -569,6 +919,24 @@ async function main(): Promise<void> {
   void detectHardware().catch(error => setNotice(error, true))
 }
 
+function maybeAutoHandheld(attempt = 0): void {
+  if (state.updateInstalling || state.editingProfile) return
+  if (!state.hardware?.handheld || state.config.handheldChosen) return
+  if (!state.settingsLoaded) {
+    if (attempt < 20) window.setTimeout(() => maybeAutoHandheld(attempt + 1), 150)
+    else return
+  }
+  if (state.config.launch.handheldMode) {
+    state.config.handheldChosen = true
+    void saveConfig(t('Handheld Optimization Mode')).catch(() => undefined)
+  } else {
+    // Detected devices start in Handheld Balanced and can undo every change in one click.
+    setHandheldMode(true)
+  }
+  applyHandheldUi()
+  updateHandheldPill()
+}
+
 async function detectHardware(): Promise<void> {
   try {
     state.hardware = await invoke<Hardware>('hardware_info')
@@ -580,6 +948,9 @@ async function detectHardware(): Promise<void> {
     } else if (state.tab === 'Settings') {
       drawSettingsTabContent()
     } else if (state.tab === 'System') renderPane()
+    applyHandheldUi()
+    updateHandheldPill()
+    maybeAutoHandheld()
     updateChrome()
     const meta = el('topbar-meta')
     if (meta && state.tab === 'Play') meta.textContent = getTopbarSubtitle()

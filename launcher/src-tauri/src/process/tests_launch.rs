@@ -516,7 +516,17 @@ fn mfg_unlocker_auto_resolves_and_requires_streamline() {
 }
 
 /// These overrides pass through unless the user explicitly selects a mode.
-const OPTIONAL_OVERRIDES: &[&str] = &["LARP_D3D12_DRED", "LARP_DUALSENSE", "LARP_DS_SDL"];
+const OPTIONAL_OVERRIDES: &[&str] = &[
+    "LARP_D3D12_DRED",
+    "LARP_DUALSENSE",
+    "LARP_DS_SDL",
+    "LARP_AFTERMATH",
+    "LARP_HEAP_DIRECT",
+    "LARP_OBJECT_DIRECT",
+    "LARP_ALIAS_SHARE",
+    "LARP_ALIAS_TILED",
+    "LARP_PIPELINE_WORKERS",
+];
 
 /// Every `"LARP_*"` key literal in `prepare_command`'s source, so a key added there later
 /// without adding it to [`MANAGED_LARP_ENV_KEYS`] fails this test.
@@ -576,6 +586,9 @@ fn every_key_prepare_command_sets_is_managed() {
         );
     }
     for def in SETTINGS {
+        if def.f10_only() {
+            continue;
+        }
         if let Some(key) = def.env {
             assert!(
                 is_managed_larp_env(&key.to_ascii_uppercase()),
@@ -617,6 +630,13 @@ fn every_key_prepare_command_sets_is_managed() {
     launch.kept_mips_mb = Some(1024);
     launch.dstorage_cache_gb = Some(4);
     launch.gpu_crash_diagnostics = true;
+    launch.nvidia_ntc = true;
+    launch.nvidia_rtx_io = true;
+    launch.nvidia_rebar_heap_tuning = true;
+    launch.nvidia_drs_auto_tuning = true;
+    launch.nvidia_async_priority = true;
+    launch.nvidia_virtual_memory_aliasing = true;
+    launch.nvidia_aftermath_diagnostics = true;
     let child = prepare_command(&config, &root, Kind::Play).unwrap();
     let set: Vec<String> = child
         .get_envs()
@@ -633,6 +653,13 @@ fn every_key_prepare_command_sets_is_managed() {
         "LARP_D3D12_DRED",
         "LARP_DUALSENSE",
         "LARP_DS_SDL",
+        "LARP_HEAP_DIRECT",
+        "LARP_OBJECT_DIRECT",
+        "LARP_DRS_AUTO_TUNING",
+        "LARP_ASYNC_PRIORITY",
+        "LARP_ALIAS_SHARE",
+        "LARP_ALIAS_TILED",
+        "LARP_AFTERMATH",
     ] {
         assert!(
             set.iter().any(|k| k == key),
@@ -719,6 +746,11 @@ fn unmanaged_larp_overrides_pass_through() {
         "LARP_NO_MODS",
         "LARP_WARP",
         "LARP_D3D12_DRED",
+        "LARP_AFTERMATH",
+        "LARP_HEAP_DIRECT",
+        "LARP_OBJECT_DIRECT",
+        "LARP_ALIAS_SHARE",
+        "LARP_ALIAS_TILED",
     ] {
         assert!(
             !is_managed_larp_env(key),

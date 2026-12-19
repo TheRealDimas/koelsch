@@ -57,7 +57,14 @@ function statusText(): string {
       : label
   }
   if (!firstRunReady()) return firstRunPlayHint()
-  return ''
+  const caseSensitive = !!state.config.linux
+  const normalize = (value: string) => {
+    const path = value.replaceAll('\\', '/').replace(/\/+$/, '')
+    return caseSensitive ? path : path.toLowerCase()
+  }
+  const activeKey = normalize(state.config.paths.gameDir ?? '')
+  const activeCopy = (state.config.library ?? []).find(copy => normalize(copy.path ?? '') === activeKey)
+  return activeCopy?.title ?? ''
 }
 
 function updateTopbarLiveChip(): void {
@@ -98,11 +105,12 @@ function updateActionbar(): void {
   const now = el('launch-now')
   if (now) now.textContent = shadersReady() ? t('Play') : t('Play now (may stutter)')
   el<HTMLButtonElement>('prepare-play')!.disabled = blocked || active || !firstRunReady() || !pathsReady('shaders', state.pathStates)
+  const prewarm = preparing && !!state.prewarmPath
   el('shader-progress')!.hidden = !preparing
-  el('play-after-label')!.hidden = !preparing
+  el('play-after-label')!.hidden = !preparing || prewarm
   const after = el<HTMLInputElement>('play-after')!
-  after.checked = playWhenDone()
-  after.disabled = !firstRunReady() || state.stopping
+  after.checked = !prewarm && playWhenDone()
+  after.disabled = prewarm || !firstRunReady() || state.stopping
   // The launcher can receive the first process event before or after start returns.
   if (focusAfterStart && preparing && !after.disabled) {
     focusAfterStart = false

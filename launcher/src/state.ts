@@ -9,6 +9,7 @@ import {
   type Config,
   type Definition,
   type Hardware,
+  type LibrarySort,
   type LiveTelemetry,
   type LogFilter,
   type Package,
@@ -51,6 +52,7 @@ class LauncherState {
   updateRevision = 0
   updateProgress: UpdateProgress | undefined
   dismissedVersion = ''
+  vramObserved?: import('./budget').VramObserved
   packages: Package[] = []
   runtimesChecked = false
   runtimeRequest = 0
@@ -80,6 +82,13 @@ class LauncherState {
   notice: { text: string; error: boolean; actions?: NoticeAction[] } | undefined
   logSearch = ''
   logFilter: LogFilter = 'all'
+  librarySort: LibrarySort = 'recent'
+  libraryRename: string | null = null
+  prewarmPath: string | null = null
+  prewarmRunMode: 'full' | 'balanced' | null = null
+  prewarmQueue: string[] = []
+  prewarmAutoStarted = false
+  prewarmPaused = false
   autoScroll = true
   search = ''
   settingsTab: SettingsTab = 'graphics'

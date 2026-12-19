@@ -12,6 +12,8 @@ use crate::settings::{self, DEFAULT, SETTINGS};
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
 pub const CORE_EXE: &str = "koelsch.exe";
 pub const LEGACY_CORE_EXE: &str = "vodka.exe";
+pub const LAUNCHER_EXE: &str = "koelsch-launcher.exe";
+pub const LEGACY_LAUNCHER_EXE: &str = "vodka-launcher.exe";
 pub const THEME_TOKENS: &[&str] = &[
     "bg",
     "bg-elevated",
@@ -119,9 +121,68 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+    pub nvidia_ntc: bool,
+    pub nvidia_rtx_io: bool,
+    pub nvidia_rebar_heap_tuning: bool,
+    pub nvidia_work_graphs: bool,
+    pub nvidia_mega_geometry: bool,
+    pub nvidia_omm_dmm: bool,
+    pub nvidia_ser: bool,
+    pub nvidia_direct_queue_pso: bool,
+    pub nvidia_drs_auto_tuning: bool,
+    pub nvidia_fast_clear_depth_bounds: bool,
+    pub nvidia_async_priority: bool,
+    pub nvidia_virtual_memory_aliasing: bool,
+    pub nvidia_vrs_tier2: bool,
+    pub nvidia_aftermath_diagnostics: bool,
+    pub amd_fsr_frame_gen: bool,
+    #[serde(rename = "amdAntiLag2")]
+    pub amd_antilag2: bool,
+    pub amd_ray_denoiser_vrs: bool,
+    pub amd_ags_wave64: bool,
+    pub amd_ags_depth_bounds_sam: bool,
+    pub amd_rgd_crash_diagnostics: bool,
+    /// Handheld Optimization Mode master switch; also tunes the launch environment.
+    #[serde(default)]
+    pub handheld_mode: bool,
+    /// Sub-profile: `balanced`, `battery-saver` or `plugged-in`.
+    #[serde(default = "default_handheld_profile")]
+    pub handheld_profile: String,
+}
+
+fn default_handheld_profile() -> String {
+    "balanced".into()
 }
 
 impl LaunchOptions {
+    /// Clears every NVIDIA RTX switch for one non-NVIDIA launch.
+    pub(crate) fn clear_nvidia(&mut self) {
+        self.nvidia_ntc = false;
+        self.nvidia_rtx_io = false;
+        self.nvidia_rebar_heap_tuning = false;
+        self.nvidia_work_graphs = false;
+        self.nvidia_mega_geometry = false;
+        self.nvidia_omm_dmm = false;
+        self.nvidia_ser = false;
+        self.nvidia_direct_queue_pso = false;
+        self.nvidia_drs_auto_tuning = false;
+        self.nvidia_fast_clear_depth_bounds = false;
+        self.nvidia_async_priority = false;
+        self.nvidia_virtual_memory_aliasing = false;
+        self.nvidia_vrs_tier2 = false;
+        self.nvidia_aftermath_diagnostics = false;
+    }
+
+    /// Clears every AMD Radeon switch for one non-AMD launch.
+    pub(crate) fn clear_amd(&mut self) {
+        self.amd_fsr_frame_gen = false;
+        self.amd_antilag2 = false;
+        self.amd_ray_denoiser_vrs = false;
+        self.amd_ags_wave64 = false;
+        self.amd_ags_depth_bounds_sam = false;
+        self.amd_rgd_crash_diagnostics = false;
+    }
+
     /// Strips machine- and user-local fields (DLL path, DLC entitlements,
     /// language, mod/debug/window preferences) so shared profiles carry only
     /// portable graphics and input tuning.
@@ -194,6 +255,28 @@ impl Default for LaunchOptions {
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
+            nvidia_ntc: false,
+            nvidia_rtx_io: false,
+            nvidia_rebar_heap_tuning: false,
+            nvidia_work_graphs: false,
+            nvidia_mega_geometry: false,
+            nvidia_omm_dmm: false,
+            nvidia_ser: false,
+            nvidia_direct_queue_pso: false,
+            nvidia_drs_auto_tuning: false,
+            nvidia_fast_clear_depth_bounds: false,
+            nvidia_async_priority: false,
+            nvidia_virtual_memory_aliasing: false,
+            nvidia_vrs_tier2: false,
+            nvidia_aftermath_diagnostics: false,
+            amd_fsr_frame_gen: false,
+            amd_antilag2: false,
+            amd_ray_denoiser_vrs: false,
+            amd_ags_wave64: false,
+            amd_ags_depth_bounds_sam: false,
+            amd_rgd_crash_diagnostics: false,
+            handheld_mode: false,
+            handheld_profile: "balanced".into(),
         }
     }
 }
@@ -250,6 +333,24 @@ pub struct Config {
     pub language: String,
     #[serde(rename = "rememberWindowState")]
     pub remember_window_state: bool,
+    /// Local library of game copies; `paths.game_dir` points at the active one.
+    pub library: Vec<crate::library::GameCopy>,
+    /// Prewarm level: `essential` (compute and used pipelines) or `complete` (all pipelines).
+    #[serde(rename = "prewarmLevel")]
+    pub prewarm_level: String,
+    /// Prewarm copies automatically when the launcher starts.
+    #[serde(rename = "prewarmAuto")]
+    pub prewarm_auto: bool,
+    /// Prewarm worker intensity: `gentle`, `quiet` or `fast`.
+    #[serde(rename = "prewarmMode")]
+    pub prewarm_mode: String,
+    /// Set only for a prewarm run so its worker cap does not change manual preparation.
+    #[serde(skip)]
+    pub prewarm_active: bool,
+    /// Set after the first hardware check so an automatically enabled Handheld Mode
+    /// is never re-enabled after the user turns it off.
+    #[serde(rename = "handheldChosen")]
+    pub handheld_chosen: bool,
 }
 
 impl Default for Config {
@@ -264,6 +365,12 @@ impl Default for Config {
             theme: Theme::default(),
             language: default_language(),
             remember_window_state: true,
+            library: Vec::new(),
+            prewarm_level: "complete".into(),
+            prewarm_auto: false,
+            prewarm_mode: "quiet".into(),
+            prewarm_active: false,
+            handheld_chosen: false,
         }
     }
 }
@@ -272,7 +379,14 @@ impl Config {
     pub fn initial(base: &Path) -> Self {
         let mut config = crate::platform::initial(base);
         config.migrate_profiles();
+        config.sync_library();
         config
+    }
+
+    /// Keep the game-copy library in step with `paths.game_dir` and the
+    /// active console profile. Returns true when the library changed.
+    pub(crate) fn sync_library(&mut self) -> bool {
+        crate::library::sync(self)
     }
 
     pub(crate) fn migrate_profiles(&mut self) -> bool {
@@ -336,7 +450,16 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
-                if config.migrate_profiles() || dirty {
+                if !matches!(config.prewarm_level.as_str(), "essential" | "complete") {
+                    config.prewarm_level = "complete".into();
+                    dirty = true;
+                }
+                if !matches!(config.prewarm_mode.as_str(), "gentle" | "quiet" | "fast") {
+                    config.prewarm_mode = "quiet".into();
+                    dirty = true;
+                }
+                let library_changed = config.sync_library();
+                if config.migrate_profiles() || library_changed || dirty {
                     let _ = config.save(base);
                 }
                 Ok(config)
@@ -372,10 +495,13 @@ impl Config {
 
     pub fn save(&self, base: &Path) -> Result<()> {
         self.validate()?;
+        let mut normalized = self.clone();
+        normalized.sync_library();
+        normalized.validate()?;
         #[cfg(target_os = "linux")]
-        let saved = &crate::platform::for_storage(self);
+        let saved = &crate::platform::for_storage(&normalized);
         #[cfg(windows)]
-        let saved = self;
+        let saved = &normalized;
         let mut bytes = serde_json::to_vec_pretty(saved)?;
         bytes.push(b'\n');
         settings::atomic_write(&base.join("launcher-config.json"), &bytes)
@@ -384,6 +510,21 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         #[cfg(target_os = "linux")]
         self.linux.overrides()?;
+        ensure!(
+            self.library.len() <= crate::library::LIMIT,
+            "The library is full. Remove a copy first."
+        );
+        for copy in &self.library {
+            ensure!(!copy.path.as_os_str().is_empty(), "A game copy has no folder");
+            ensure!(
+                matches!(copy.console.as_str(), "series-x" | "series-s"),
+                "Choose a console for every game copy"
+            );
+            ensure!(
+                copy.title.chars().count() <= crate::library::TITLE_LIMIT,
+                "A copy name is too long"
+            );
+        }
         let options = &self.launch;
         ensure!(
             matches!(options.console.as_str(), "series-x" | "series-s"),
@@ -441,8 +582,23 @@ impl Config {
             "Choose a supported shader preparation mode"
         );
         ensure!(
+            matches!(self.prewarm_level.as_str(), "essential" | "complete"),
+            "Choose a supported prewarm level"
+        );
+        ensure!(
+            matches!(self.prewarm_mode.as_str(), "gentle" | "quiet" | "fast"),
+            "Choose a supported prewarm mode"
+        );
+        ensure!(
             matches!(options.subrender_workers, 0 | 5..=8),
             "Choose Auto to match your CPU or select 5 to 8 rendering threads."
+        );
+        ensure!(
+            matches!(
+                options.handheld_profile.as_str(),
+                "balanced" | "battery-saver" | "plugged-in"
+            ),
+            "Choose a supported handheld profile"
         );
         for (label, value) in [
             ("Stream budget", options.stream_budget),
@@ -538,7 +694,8 @@ fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
                 "Check the KOELSCH core in Settings → Folders."
             );
             ensure!(
-                !name.eq_ignore_ascii_case("vodka-launcher.exe")
+                !name.eq_ignore_ascii_case(LAUNCHER_EXE)
+                    && !name.eq_ignore_ascii_case(LEGACY_LAUNCHER_EXE)
                     && !name.eq_ignore_ascii_case("larp-launcher.exe"),
                 LAUNCHER
             );

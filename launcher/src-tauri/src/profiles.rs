@@ -280,6 +280,7 @@ pub(crate) fn edit(base: &Path, mut config: Config, action: Action) -> Result<(C
         // paths, DLC ownership, language, mod, window or crash-diag choices.
         config.launch = selected.launch.with_local_from(&config.launch);
         validate_selection(&config).context("invalid-profile")?;
+        config.sync_library();
         let before = original.as_deref().unwrap_or_default();
         let after =
             settings::apply_profile(before, &selected.settings).context("invalid-profile")?;
@@ -508,6 +509,8 @@ mod tests {
         config.launch.disable_native_mods = true;
         config.launch.auto_minimize = false;
         config.launch.gpu_crash_diagnostics = true;
+        config.launch.nvidia_ntc = true;
+        config.launch.nvidia_vrs_tier2 = true;
         let (mut config, _) = edit(base, config, Action::Create("Mine".into())).unwrap();
         config.launch.mip_bias = Some(-0.5);
         let path = base.join("Shared.json");
@@ -522,6 +525,8 @@ mod tests {
         assert_eq!(shared["launch"]["disableNativeMods"], false);
         assert_eq!(shared["launch"]["autoMinimize"], true);
         assert_eq!(shared["launch"]["gpuCrashDiagnostics"], false);
+        assert_eq!(shared["launch"]["nvidiaNtc"], true);
+        assert_eq!(shared["launch"]["nvidiaVrsTier2"], true);
         shared["launch"]["mfgUnlocker"] = serde_json::json!("Z:\\untrusted.dll");
         shared["launch"]["ultimateEdition"] = false.into();
         shared["launch"]["viceCityPack"] = false.into();
@@ -537,6 +542,7 @@ mod tests {
         assert!(config.launch.ultimate_edition && config.launch.vice_city_pack);
         assert_eq!(config.launch.game_language, "fr-FR");
         assert!(config.launch.disable_native_mods && !config.launch.auto_minimize && config.launch.gpu_crash_diagnostics);
+        assert!(config.launch.nvidia_ntc && config.launch.nvidia_vrs_tier2);
         assert!(
             config.profiles["Mine"]
                 .launch

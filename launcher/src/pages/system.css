@@ -29,10 +29,32 @@
   justify-content: flex-start;
 }
 .system-page .card-head .btn { margin-inline-start: auto; }
-.system-page .card-head + .runtime-row { border-top: none; }
+.system-page .card-head + .runtime-row { border-top: 1px solid var(--line); }
 .system-page .runtime-row {
-  padding-block: 13px;
+  position: relative;
+  margin-top: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-elevated) 62%, transparent);
   overflow-wrap: anywhere;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.system-page .runtime-row:hover {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+}
+.system-page .runtime-row:first-of-type { margin-top: 0; }
+.system-page .runtime-row .runtime-title-line .dot.ok {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent);
+}
+.system-page .runtime-row .runtime-files-note {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--warn) 34%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
 }
 .system-page .setup-row .runtime-actions {
   flex-direction: row;

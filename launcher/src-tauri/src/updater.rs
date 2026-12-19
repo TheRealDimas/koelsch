@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use zip::ZipArchive;
 
-use crate::config::{CORE_EXE, Config, LEGACY_CORE_EXE};
+use crate::config::{CORE_EXE, Config, LAUNCHER_EXE, LEGACY_CORE_EXE, LEGACY_LAUNCHER_EXE};
 
 mod history;
 mod install;
@@ -58,7 +58,7 @@ impl Source {
         format!("https://github.com/{REPO}/releases")
     }
 }
-pub const ASSET_NAME: &str = "vodka-win64.zip";
+pub const ASSET_NAME: &str = "koelsch-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -351,7 +351,7 @@ fn download_verified_zip(
     let asset_url = info
         .asset_url
         .as_deref()
-        .context("Release is missing vodka-win64.zip")?;
+        .context("Release is missing koelsch-win64.zip")?;
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
@@ -392,7 +392,7 @@ fn download_verified_zip(
         info.asset_size,
     );
     let mut response = retry_interrupted_get(|| client.get(asset_url).send())
-        .context("Downloading vodka-win64.zip")?;
+        .context("Downloading koelsch-win64.zip")?;
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",
@@ -511,7 +511,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "koelsch.exe" | "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE"
+            "koelsch.exe" | "vodka.exe" | "larp.exe" | "koelsch-launcher.exe" | "vodka-launcher.exe" | "LICENSE"
             | "README.md" | "CHANGELOG.md",
             None,
         ) => Some(clean),
@@ -523,7 +523,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
         }
         ("scripts", Some(file)) if file.as_os_str() == "get-runtimes.ps1" && iter.next().is_none() => Some(clean),
         ("licenses", Some(file)) if iter.next().is_none() && matches!(
-            file.as_os_str().to_str()?, "D3D12MA-LICENSE.txt" | "D3D12MA-NOTICES.txt" | "VI-Ultrawide-CREDITS.txt"
+            file.as_os_str().to_str()?, "D3D12MA-LICENSE.txt" | "D3D12MA-NOTICES.txt" | "VI-Ultrawide-CREDITS.txt" | "unifrakturcook-OFL.txt"
         ) => Some(clean),
         ("shader-replace", Some(file)) => {
             let name = file.as_os_str().to_str()?;
@@ -625,7 +625,7 @@ fn restart_with_clean_pack(
     if stale.is_empty() {
         return restart();
     }
-    let backup = tempfile::Builder::new().prefix("vodka-previous-shaders-").tempdir_in(root)?;
+    let backup = tempfile::Builder::new()        .prefix("koelsch-previous-shaders-").tempdir_in(root)?;
     if stale.iter().any(|p| p == od) {
         fs::create_dir(backup.path().join("nvidia-od"))?;
     }
@@ -894,7 +894,7 @@ mod tests {
     #[test]
     fn cleanup_leaves_unrelated_backups_and_runners_untouched() {
         let folder = tempfile::tempdir().unwrap();
-        let old = folder.path().join("vodka-launcher.exe.old");
+        let old = folder.path().join("koelsch-launcher.exe.old");
         let runner = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;";
         for data in [b"manual backup".as_slice(), runner.as_slice()] {
             fs::write(&old, data).unwrap();
@@ -942,7 +942,7 @@ mod tests {
         for path in [
             "koelsch.exe.",
             "vodka.exe.",
-            "vodka-launcher.exe ",
+            "koelsch-launcher.exe ",
             "scripts/get-runtimes.ps1:stream",
             "scripts./get-runtimes.ps1",
             "scripts/get-runtimes.ps1.",
@@ -966,7 +966,7 @@ mod tests {
 
     fn update_package() -> install::Package {
         let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
-        for name in ["koelsch.exe", "vodka-launcher.exe"] {
+        for name in ["koelsch.exe", "koelsch-launcher.exe"] {
             zip.start_file(name, SimpleFileOptions::default()).unwrap();
             zip.write_all(b"replacement").unwrap();
         }
@@ -1017,7 +1017,7 @@ mod tests {
         fs::create_dir(&runner).unwrap();
         assert!(target.root().is_err());
         assert_eq!(fs::read(&current).unwrap(), b"launcher");
-        assert!(!base.join("vodka-launcher.exe").exists());
+        assert!(!base.join("koelsch-launcher.exe").exists());
     }
 
     #[test]
@@ -1066,7 +1066,7 @@ mod tests {
                 Ok(())
             }).unwrap();
             assert_eq!(fs::read(base.join("koelsch.exe")).unwrap(), b"replacement");
-            assert_eq!(fs::read(base.join("vodka-launcher.exe")).unwrap(), b"replacement");
+            assert_eq!(fs::read(base.join("koelsch-launcher.exe")).unwrap(), b"replacement");
             assert!(!base.join("launcher-config.json").exists());
         }
     }
@@ -1080,7 +1080,7 @@ mod tests {
             let config = base.join("launcher-config.json");
             let runner = base.join("separate/larp.exe");
             let core = runner.with_file_name("koelsch.exe");
-            let launcher = runner.with_file_name("vodka-launcher.exe");
+            let launcher = runner.with_file_name("koelsch-launcher.exe");
             fs::create_dir(base.join("separate")).unwrap();
             fs::write(&runner, b"legacy").unwrap();
             fs::write(&current, b"portable").unwrap();
@@ -1189,11 +1189,11 @@ mod tests {
     #[test]
     fn parses_sha256sums_lines() {
         let hash = "6d8e088e9e26c112fccf49f4655b974637f537947412da59fe8942ec71a720ae";
-        let text = format!("# release sums\n{hash}  vodka-win64.zip\n");
+        let text = format!("# release sums\n{hash}  koelsch-win64.zip\n");
         assert_eq!(parse_checksum(&text, ASSET_NAME).as_deref(), Some(hash));
-        let star = format!("{} *dist/vodka-win64.zip\n", hash.to_uppercase());
+        let star = format!("{} *dist/koelsch-win64.zip\n", hash.to_uppercase());
         assert_eq!(parse_checksum(&star, ASSET_NAME).as_deref(), Some(hash));
-        assert_eq!(parse_checksum("badhash  vodka-win64.zip", ASSET_NAME), None);
+        assert_eq!(parse_checksum("badhash  koelsch-win64.zip", ASSET_NAME), None);
     }
 
     #[test]
@@ -1215,7 +1215,7 @@ mod tests {
             writer.start_file("README.md", options).unwrap();
             writer.write_all(b"update").unwrap();
             if let Some(bytes) = launcher {
-                writer.start_file("vodka-launcher.exe", options).unwrap();
+                writer.start_file("koelsch-launcher.exe", options).unwrap();
                 writer.write_all(bytes.as_bytes()).unwrap();
             }
             if let Some(bytes) = core {
@@ -1238,7 +1238,7 @@ mod tests {
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         for name in [
             "koelsch.exe",
-            "vodka-launcher.exe",
+            "koelsch-launcher.exe",
             "scripts/get-runtimes.ps1",
         ] {
             writer.start_file(name, options).unwrap();
@@ -1280,11 +1280,19 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("koelsch.exe")).unwrap(), b"old core");
         assert!(!dir.path().join("vodka.exe").exists());
         assert!(!dir.path().join("vodka-launcher.exe").exists());
+        assert!(!dir.path().join("koelsch-launcher.exe").exists());
 
         let mut writer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
         for name in ["vodka.exe", "koelsch.exe", "vodka-launcher.exe"] {
             writer.start_file(name, SimpleFileOptions::default()).unwrap();
             writer.write_all(b"core").unwrap();
+        }
+        assert!(install::unpack(writer.finish().unwrap(), None).is_err());
+
+        let mut writer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for name in ["vodka-launcher.exe", "koelsch-launcher.exe"] {
+            writer.start_file(name, SimpleFileOptions::default()).unwrap();
+            writer.write_all(b"launcher").unwrap();
         }
         assert!(install::unpack(writer.finish().unwrap(), None).is_err());
     }
@@ -1338,13 +1346,13 @@ mod tests {
     fn future_sidecars_install_roll_back_and_retire_with_the_incoming_pack() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("koelsch-launcher.exe");
         fs::write(&current, b"launcher").unwrap();
         let shader = "shader-replace/0123456789abcdef.compute.dxil";
         let sidecar = "shader-replace/0123456789abcdef.compute.meta";
         let apply = |include: bool, fail: bool| {
             let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
-            for name in ["vodka-launcher.exe", "koelsch.exe", shader]
+            for name in ["koelsch-launcher.exe", "koelsch.exe", shader]
                 .into_iter()
                 .chain(include.then_some(sidecar))
             {
@@ -1387,7 +1395,7 @@ mod tests {
             crate::pcsetup::SHADOW_OD,
             ".shader-pack-version",
         ];
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("koelsch-launcher.exe");
         let new = "2dc364df5d3278b8.compute.dxil";
         for name in stale.into_iter().chain([new, "custom.dxil", "notes.txt"]) {
             fs::write(dir.join(name), name).unwrap();
@@ -1396,7 +1404,7 @@ mod tests {
         fs::write(root.join("koelsch.exe"), b"original core").unwrap();
         let attempt = |fail: bool| {
             let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
-            for name in ["vodka-launcher.exe", "koelsch.exe", &format!("shader-replace/{new}")] {
+            for name in ["koelsch-launcher.exe", "koelsch.exe", &format!("shader-replace/{new}")] {
                 zip.start_file(name, SimpleFileOptions::default()).unwrap();
                 zip.write_all(b"new").unwrap();
             }
@@ -1423,7 +1431,7 @@ mod tests {
             assert_eq!(fs::read(dir.join(name)).unwrap(), name.as_bytes());
         }
         let backup = fs::read_dir(root).unwrap().flatten().find(|e| {
-            e.file_name().to_string_lossy().starts_with("vodka-previous-shaders-")
+            e.file_name().to_string_lossy().starts_with("koelsch-previous-shaders-")
         }).unwrap();
         assert_eq!(fs::read(backup.path().join(stale[0])).unwrap(), stale[0].as_bytes());
     }
@@ -1441,7 +1449,7 @@ mod tests {
                 zip.write_all(name.as_bytes()).unwrap();
             };
             add("koelsch.exe");
-            add("vodka-launcher.exe");
+            add("koelsch-launcher.exe");
             add(&format!("{stem}.dxil"));
             if promoted {
                 for name in &sidecars {
@@ -1456,7 +1464,7 @@ mod tests {
         for name in &sidecars {
             assert_eq!(fs::read(root.join(name)).unwrap(), name.as_bytes());
         }
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("koelsch-launcher.exe");
         fs::write(&current, b"running launcher").unwrap();
         let failed = install::apply(package(false), root, Some(&current), |_| {
             assert!(sidecars.iter().all(|name| !root.join(name).exists()));
@@ -1493,7 +1501,7 @@ mod tests {
             let opts = SimpleFileOptions::default();
             zw.start_file("koelsch.exe", opts).unwrap();
             zw.write_all(b"NEW-KOELSCH-CORE").unwrap();
-            zw.start_file("vodka-launcher.exe", opts).unwrap();
+            zw.start_file("koelsch-launcher.exe", opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
@@ -1529,15 +1537,15 @@ mod tests {
     #[test]
     fn allowed_github_hosts_rejects_untrusted_urls() {
         assert!(allowed_update_url(
-            "https://github.com/TheRealDimas/koelsch/releases/download/v0.2.0/vodka-win64.zip"
+            "https://github.com/TheRealDimas/koelsch/releases/download/v0.2.0/koelsch-win64.zip"
         ));
         assert!(allowed_update_url(
-            "https://objects.githubusercontent.com/abc/vodka-win64.zip"
+            "https://objects.githubusercontent.com/abc/koelsch-win64.zip"
         ));
         assert!(!allowed_update_url("http://github.com/TheRealDimas/koelsch"));
         assert!(!allowed_update_url(
             "https://git.gtahub.st/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
         ));
-        assert!(!allowed_update_url("https://evil.example.com/vodka-win64.zip"));
+        assert!(!allowed_update_url("https://evil.example.com/koelsch-win64.zip"));
     }
 }

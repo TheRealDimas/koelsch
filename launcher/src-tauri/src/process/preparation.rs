@@ -2,7 +2,10 @@ use super::*;
 
 pub(super) fn progress(text: &str) -> Option<(u64, u64)> {
     let text = text.trim();
-    if let Some(rest) = text.strip_prefix("PROGRESS ") {
+    if let Some(rest) = text
+        .strip_prefix("PROGRESS ")
+        .or_else(|| text.strip_prefix("WARM_PROGRESS "))
+    {
         let (done, total) = rest.split_whitespace().next()?.split_once('/')?;
         let (done, total): (u64, u64) = (done.parse().ok()?, total.parse().ok()?);
         return (total > 0).then_some((done.min(total), total));
@@ -22,9 +25,18 @@ pub(super) fn progress(text: &str) -> Option<(u64, u64)> {
 // includes skips, and Fast and policy exclusions can legitimately make no
 // pipelines. Correlate the final stdout report with explicit stderr diagnostics
 // in either order, scoped to this child only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Summary {
+    pub(super) prepared: u64,
+    pub(super) total: u64,
+    pub(super) pipelines: u64,
+    pub(super) auxiliary: u64,
+    pub(super) failed: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Preparation {
-    report: Option<(u64, u64, u64)>,
+    report: Option<Summary>,
     malformed: bool,
     cache_errors: u64,
     mesh: u64,
@@ -44,31 +56,67 @@ impl Preparation {
         text.parse().ok()
     }
 
-    pub(super) fn summary(text: &str) -> Option<(u64, u64, u64)> {
+    pub(super) fn summary(text: &str) -> Option<Summary> {
         let report = text.strip_prefix("prepared ")?.trim_start();
         if report == "0/0 shaders (no shader containers found)" {
-            return Some((0, 0, 0));
+            return Some(Summary {
+                prepared: 0,
+                total: 0,
+                pipelines: 0,
+                auxiliary: 0,
+                failed: 0,
+            });
         }
         let (counts, rest) = report.split_once(" shaders (")?;
         let (prepared, total) = counts.split_once('/')?;
         let (cached, rest) = rest.split_once(" cached, ")?;
         let (translated, rest) = rest.split_once(" newly translated, ")?;
         let (pipelines, rest) = rest.split_once(" pipelines, ")?;
-        let skipped = Self::count(rest.strip_suffix(" skipped)")?)?;
-        Self::count(cached)?;
-        Self::count(translated)?;
-        let prepared = Self::count(prepared)?;
-        let total = Self::count(total)?;
-        let pipelines = Self::count(pipelines)?;
-        (prepared.checked_add(skipped)? == total).then_some((prepared, total, pipelines))
+        let rest = rest.strip_suffix(')')?;
+        Self::count(cached.trim())?;
+        Self::count(translated.trim())?;
+        let prepared = Self::count(prepared.trim())?;
+        let total = Self::count(total.trim())?;
+        let pipelines = Self::count(pipelines.trim())?;
+        let (mut auxiliary, mut failed, mut legacy_skipped) = (None, None, None);
+        for field in rest.split(',') {
+            let field = field.trim();
+            let (count, label) = field.split_once(' ')?;
+            let count = Self::count(count)?;
+            match label.trim() {
+                "auxiliary skipped" => {
+                    if auxiliary.replace(count).is_some() {
+                        return None;
+                    }
+                }
+                "failed" | "unexpected failures" => {
+                    if failed.replace(count).is_some() {
+                        return None;
+                    }
+                }
+                "skipped" => {
+                    if legacy_skipped.replace(count).is_some() {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let (auxiliary, failed) = match (auxiliary, failed, legacy_skipped) {
+            (Some(auxiliary), Some(failed), None) => (auxiliary, failed),
+            (None, None, Some(skipped)) => (skipped, 0),
+            _ => return None,
+        };
+        (prepared.checked_add(auxiliary)?.checked_add(failed)? == total)
+            .then_some(Summary { prepared, total, pipelines, auxiliary, failed })
     }
 
     pub(super) fn observe(&mut self, line: &Line) {
         if line.source == "stdout" {
-            if let Some((prepared, total, pipelines)) = Self::summary(&line.text) {
-                self.report = Some((prepared, total, pipelines));
-                self.no_shaders = (prepared == 0).then_some(total);
-                self.no_pipelines = pipelines == 0;
+            if let Some(summary) = Self::summary(&line.text) {
+                self.report = Some(summary);
+                self.no_shaders = (summary.prepared == 0).then_some(summary.total);
+                self.no_pipelines = summary.pipelines == 0;
             } else if line.text.starts_with("prepared ") {
                 self.malformed = true;
             }
@@ -100,6 +148,7 @@ impl Preparation {
     pub(super) fn incomplete(&self) -> bool {
         self.cache_error
             || self.no_shaders.is_some()
+            || self.report.is_some_and(|report| report.failed > 0)
             || (self.no_pipelines && (self.rejected_pipeline || self.unsupported_mesh))
     }
 }
@@ -142,45 +191,57 @@ impl Preparation {
         if self.malformed {
             return (true, "Invalid preparation summary. Check the log.".into());
         }
-        let Some((done, total, pipelines)) = self.report else {
+        let Some(report) = self.report else {
             return (
                 true,
                 "No preparation summary received. Check the log.".into(),
             );
         };
-        if total == 0 {
+        if report.total == 0 {
             return (true, "No shaders found. Check the game folder.".into());
         }
-        if done == 0 {
+        if report.prepared == 0 {
             return (true, "No shaders translated. Check the log.".into());
         }
-        let skipped = total - done;
         let deferred = "Pipelines will compile during play.";
-        if skipped > 0 {
+        if report.failed > 0 {
             let detail = if mode == "fast" { deferred } else { "See log." };
             return (
-                false,
-                format!("{done} translated, {skipped} skipped. {detail}"),
+                true,
+                format!("{}, {} skipped. {detail}", report.prepared, report.failed),
             );
         }
+        let skipped_note = if report.auxiliary > 0 {
+            format!(
+                " {} skipped (auxiliary / non-stage containers).",
+                report.auxiliary
+            )
+        } else {
+            String::new()
+        };
         if mode == "fast" {
-            return (false, format!("Translation complete. {deferred}"));
+            return (false, format!("Translation complete. {deferred}{skipped_note}"));
         }
         if self.mesh > 0 {
             return (
                 false,
                 format!(
-                    "Translation complete. {pipelines} pipelines validated. {} mesh pipeline checks unsupported on this device.",
+                    "Translation complete. {} pipelines validated. {} mesh pipeline checks unsupported on this device.{skipped_note}",
+                    report.pipelines,
                     self.mesh
                 ),
             );
         }
-        if pipelines == 0 {
+        if report.pipelines == 0 {
             return (true, "No pipelines confirmed. Check the log.".into());
         }
         (
             false,
-            format!("{done} shaders prepared. {pipelines} pipelines validated."),
+            format!(
+                "{} shaders prepared. {} pipelines validated.{skipped_note}",
+                report.prepared,
+                report.pipelines
+            ),
         )
     }
 }

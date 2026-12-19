@@ -15,7 +15,7 @@ use super::Held;
 use crate::platform::lease as platform;
 
 const BUSY: &str = "This KOELSCH installation is already in use. Close the other game or wait for the update to finish.";
-pub(super) const LOCK: &str = ".vodka-install.lock";
+pub(super) const LOCK: &str = ".koelsch-install.lock";
 
 // NFS emulates exclusive flock with a write lock. Even existing files must
 // first be opened read-write. Local filesystems may allow read-only locks.

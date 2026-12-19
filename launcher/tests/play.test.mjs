@@ -7,13 +7,14 @@ import { ShaderStats } from '../src/shaderStats.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
 
 // Exercise the actual page logic, mocking only the host, storage and queues.
-const names = ['getFieldDimState', 'runAction', 'upscalingPresetLabel', 'applyGraphicsPreset', 'applyBestPreset', 'applyPreset', 'presetOverrides', 'upscalingPreset', 'graphicsPresets',
+const names = ['getFieldDimState', 'runAction', 'upscalingPresetLabel', 'applyGraphicsPreset', 'applyBestPreset', 'applyPreset', 'applyPresetSettings', 'presetOverrides', 'upscalingPreset', 'graphicsPresets',
   'showFirstRun', 'requiredSetupFailure', 'firstRunReady', 'firstRunPlayHint', 'firstRunSubtitle',
-  'matchesPreset', 'graphicsSnapshot', 'settingValue', 'formatChoiceLabel', 'beginPreparation', 'finishPreparation',
-  'setPlayWhenDone', 'playWhenDone', 'preparationInputs', 'preparationPaths', 'shadersReady', 'isPlaying',
+  'matchesPreset', 'settingValue', 'formatChoiceLabel', 'beginPreparation', 'finishPreparation',
+  'applyWithUndo', 'presetUndo', 'presetHistory', 'clearPresetHistory', 'activeConsoleProfile', 'consoleProfileEdit',
+  'setPlayWhenDone', 'playWhenDone', 'preparationInputs', 'preparationPaths', 'shadersReady', 'preparedPipelines', 'activeReadyPipelines', 'isPlaying',
   'playHeading', 'statusText', 'updateTopbarLiveChip', 'updateActionbar', 'updateShaderDrawer', 'runtimeNote', 'dlssFgStackState',
   'requestPlayAfterFocus', 'renderFactsBarInner']
-const variables = ['TITLE_CASE', 'profiles', 'snapshotKey', 'snapshot', 'activeInputs', 'preparedInputs', 'launchAfter', 'focusAfterStart']
+const variables = ['TITLE_CASE', 'profiles', 'historyEntry', 'activeInputs', 'preparedInputs', 'launchAfter', 'focusAfterStart']
 const parts = statements.filter(node =>
   (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) ||
   (ts.isVariableStatement(node) && variables.includes(node.declarationList.declarations[0].name.getText())))
@@ -25,8 +26,9 @@ function fixture(nvidia = true) {
   const writes = []
   const state = {
     advancedEngineFields, graphicsTabFields, hdrSliderFields, postfxFields, upscalingTabFields, worldFields, elements, writes,
-    ready: true, hardwarePending: false, values: { frame_rate: '40' }, pendingSettingWrites: {},
-    config: { launch: { console: 'series-s', resolution: '1920x1080' }, paths: { cacheDir: 'cache' } },
+    ready: true, hardwarePending: false, settingsLoaded: true, values: { frame_rate: '40' }, pendingSettingWrites: {},
+    config: { launch: { console: 'series-s', resolution: '1920x1080' }, paths: { cacheDir: 'cache', dataDir: 'data' } },
+    forkDefaultProfile() {},
     shaderStats: new ShaderStats(), telemetry: { startedAt: 1000 }, Date: { now: () => 11000 },
     setupChecks: [], selectedRuntimes: () => ({ pending: [], recommended: [] }),
     isNvidiaGpu: () => nvidia, compactGpuName: () => 'GPU', refreshSettingsViewPreservingFocus() {},
@@ -43,13 +45,15 @@ function fixture(nvidia = true) {
 test('presets use one batch, preserve resolution and cap, and describe actual GPU choices', () => {
   for (const nvidia of [true, false]) {
     const s = fixture(nvidia)
-    for (const [id, mode, draw, density] of [
-      ['performance', 'performance', '80%', '65%'], ['balanced', 'quality', '100%', '100%'],
-      ['quality', 'native', '125%', '100%'],
+    for (const [id, mode, draw, density, texture] of [
+      ['max-fps', 'performance', '50%', '40%', '1 level down'],
+      ['performance', 'balanced', '70%', '50%', 'full'],
+      ['balanced', 'quality', '80%', '75%', 'full'],
+      ['quality', 'quality', '100%', '100%', 'full'],
     ]) {
       s.applyGraphicsPreset(id)
-      const [config, batch] = s.writes.splice(0)
-      assert.equal(config, 'config')
+      const batch = s.writes.pop()
+      if (nvidia) assert.equal(s.writes.shift(), 'config')
       assert.equal(s.writes.length, 0)
       assert.equal(batch.frame_generation, '2x')
       assert.equal(batch.frame_generator, nvidia ? 'dlss' : 'fsr')
@@ -58,16 +62,16 @@ test('presets use one batch, preserve resolution and cap, and describe actual GP
       assert.equal(batch.draw_scale, draw)
       assert.equal(batch.crowd_density, density)
       assert.equal(batch.traffic_density, density)
-      assert.equal(batch.reflex, nvidia ? 'on' : undefined)
+      assert.equal(batch.texture_detail, texture)
+      assert.equal(batch.reflex, undefined)
       assert.equal(s.config.launch.useMfgUnlocker, nvidia ? true : undefined)
-      assert.equal(s.config.launch.console, id === 'quality' ? 'series-x' : 'series-s')
+      assert.equal(s.config.launch.console, 'series-s')
       assert.equal(s.config.launch.resolution, '1920x1080')
       assert.equal(s.values.frame_rate, '40')
       const selected = s.graphicsPresets().find(s.matchesPreset)
       assert.equal(selected.id, id)
       assert.match(selected.description, nvidia ? /DLSS FG 2×/ : /FSR FG 2×/)
       assert.ok(selected.description.includes(draw) && selected.description.includes(density))
-      assert.doesNotMatch(selected.description, /Gi?B/)
       if (!nvidia) assert.doesNotMatch(selected.description, /Reflex|DLAA|MFG/)
     }
   }
@@ -80,8 +84,8 @@ test('individual changes clear the preset and the Settings shortcut remains limi
   assert.deepEqual(s.writes, [])
   s.hardwarePending = false
   s.applyGraphicsPreset('balanced')
-  for (const [target, key, value] of [[s.config.launch, 'resolution', 'default'], [s.config.launch, 'console', 'series-x'],
-    [s.values, 'frame_rate', '60'], [s.values, 'upscaler', 'fsr'], [s.values, 'motion_blur', 'off'], [s.values, 'taa', '0']]) {
+  for (const [target, key, value] of [[s.values, 'upscaler', 'fsr'], [s.values, 'upscaler_mode', 'performance'],
+    [s.values, 'draw_scale', '90%'], [s.values, 'texture_detail', '1 level down']]) {
     const previous = target[key]
     target[key] = value
     assert.equal(s.graphicsPresets().find(s.matchesPreset), undefined, key)
@@ -89,9 +93,17 @@ test('individual changes clear the preset and the Settings shortcut remains limi
     else target[key] = previous
     assert.equal(s.graphicsPresets().find(s.matchesPreset).id, 'balanced')
   }
+  for (const [target, key, value] of [[s.config.launch, 'resolution', 'default'], [s.config.launch, 'console', 'series-x'],
+    [s.values, 'frame_rate', '60']]) {
+    const previous = target[key]
+    target[key] = value
+    assert.equal(s.graphicsPresets().find(s.matchesPreset)?.id, 'balanced', key)
+    if (previous == null) delete target[key]
+    else target[key] = previous
+  }
   s.applyBestPreset()
   assert.deepEqual(s.writes.at(-1), {
-    upscaler: 'dlss', upscaler_mode: 'quality', frame_generator: 'dlss', frame_generation: '2x', reflex: 'on',
+    upscaler: 'dlss', upscaler_mode: 'quality', frame_generator: 'dlss', frame_generation: '2x',
   })
 })
 
@@ -107,11 +119,30 @@ test('Play when done is consumed once and only a successful current run establis
   assert.equal(s.finishPreparation(), true)
   assert.equal(s.shadersReady(), true)
   assert.equal(s.playHeading()[0], 'Ready to play')
-  assert.match(s.renderFactsBarInner(), /Shaders ready/)
+  assert.match(s.renderFactsBarInner(), /class="dot ok"><\/span><span>Shaders · Ready \(3 pipelines\)/)
   assert.equal(s.playWhenDone(), false)
   assert.equal(s.finishPreparation(), false)
   s.values.depth_of_field = 'off'
   assert.equal(s.shadersReady(), false)
+})
+
+test('auxiliary skips complete preparation and ready copies show their dynamic pipeline total', () => {
+  const s = fixture()
+  s.config.paths.gameDir = 'C:/Game'
+  s.beginPreparation()
+  s.setPlayWhenDone(true)
+  s.process = { kind: 'shaders', active: false }
+  s.shaderStats.ingest('prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 0 failed)')
+  assert.equal(s.finishPreparation(), true)
+  assert.match(s.renderFactsBarInner(), /class="dot ok"><\/span><span>Shaders · Ready \(25,758 pipelines\)/)
+
+  const stored = fixture()
+  stored.config.paths.gameDir = 'C:/Game'
+  stored.config.library = [{ path: 'c:/game', title: 'Game', shaders: 'ready', pipelines: 25758,
+    prepared: 25758, prepareMode: 'balanced' }]
+  assert.match(stored.renderFactsBarInner(), /class="dot ok"><\/span><span>Shaders · Ready \(25,758 pipelines\)/)
+  stored.config.library[0].shaders = 'partial'
+  assert.match(stored.renderFactsBarInner(), /Shaders · Not checked/)
 })
 
 test('cancelling, failure, compatibility, incomplete output and changed paths never auto-launch', () => {

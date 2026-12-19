@@ -519,6 +519,23 @@ pub(crate) struct Pending {
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
+    /// Offline prewarm releases a made graphics pipeline after its blob is
+    /// kept instead of retaining it in RAM.
+    warm_only: AtomicBool,
+}
+
+/// Result of one offline warm make, kept per thread because two workers make
+/// pipelines at the same time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WarmMake {
+    Cached,
+    Compiled,
+    Failed,
+    Skipped,
+}
+
+thread_local! {
+    static WARM_MAKE: std::cell::Cell<WarmMake> = const { std::cell::Cell::new(WarmMake::Failed) };
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -569,6 +586,7 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             evidence: DropEvidence::default(),
             base: None,
+            warm_only: AtomicBool::new(false),
         }
     }
 
@@ -594,6 +612,28 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             evidence: DropEvidence::default(),
             base: Some(base.clone()),
+            warm_only: AtomicBool::new(false),
+        }
+    }
+
+    /// Offline warm keeps blobs, not every made pipeline in RAM.
+    pub(super) fn mark_warm_only(&self) {
+        self.warm_only.store(true, Ordering::Relaxed);
+    }
+
+    /// Makes this pipeline once for offline warm and reports whether its blob
+    /// was cached, newly compiled, failed, or intentionally skipped.
+    pub(super) fn warm_make(&self) -> WarmMake {
+        WARM_MAKE.with(|result| result.set(WarmMake::Failed));
+        super::blobs::reset_loaded_blob();
+        self.make(false);
+        let result = WARM_MAKE.with(|result| result.get());
+        // A compute pipeline has no manifest entry, but loading its cached
+        // blob is still a cache hit, not a fresh compilation.
+        if result == WarmMake::Compiled && super::blobs::take_loaded_blob() {
+            WarmMake::Cached
+        } else {
+            result
         }
     }
 
@@ -608,7 +648,7 @@ impl Pending {
     }
 
     fn should_preload_keep(&self) -> bool {
-        if self.computes() {
+        if self.computes() || self.warm_only.load(Ordering::Relaxed) {
             return false;
         }
         let tier = self.preload_tier();
@@ -647,6 +687,7 @@ impl Pending {
     /// finds the pipeline not queued.
     fn make(&self, prebind_on_worker: bool) {
         if self.made.get().is_some() {
+            WARM_MAKE.with(|result| result.set(WarmMake::Cached));
             return;
         }
         let build = || match &self.base {
@@ -689,6 +730,7 @@ impl Pending {
             && self.release_unasked(false)
         {
             PREDICTIONS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            WARM_MAKE.with(|result| result.set(WarmMake::Skipped));
             notify_done();
             return;
         }
@@ -743,6 +785,9 @@ impl Pending {
             super::manifest::SKIPPED.fetch_add(1, Ordering::Relaxed);
         }
         let Some(mut made) = warmed else {
+            WARM_MAKE.with(|result| result.set(
+                if skip || passed_over { WarmMake::Cached } else { WarmMake::Skipped },
+            ));
             notify_done();
             return;
         };
@@ -758,6 +803,15 @@ impl Pending {
             }
             asked
         };
+        let made_ok = made.is_some();
+        let warm_result = if skip || passed_over {
+            WarmMake::Cached
+        } else if made_ok {
+            WarmMake::Compiled
+        } else {
+            WarmMake::Failed
+        };
+        WARM_MAKE.with(|result| result.set(warm_result));
         if keep {
             // No queue lock here. Only startup workers may exercise a retained
             // PSO while it is private, before publishing it to draw/dispatch.
@@ -2479,6 +2533,45 @@ fn pipeline_banner_visible(
     hold || (waiting != 0 && eligible)
 }
 
+/// A mid-game uncached pipeline is handled by background workers where
+/// possible. While at least one is compiling, show a compact top badge instead
+/// of a blocking bar. The same switches that hide the startup banner hide it.
+fn pipeline_badge_visible(
+    banner: &str,
+    hidden: bool,
+    hold: bool,
+    at_phases: bool,
+    waiting: u64,
+) -> bool {
+    if hidden || matches!(banner, "off" | "0" | "startup") {
+        return false;
+    }
+    waiting != 0 && !hold && !at_phases
+}
+
+fn badge_panel(waiting: u64) -> crate::overlay::Panel {
+    use crate::overlay::{Band, Panel, Row, Span, Tone};
+    let text = if waiting == 1 {
+        "Compiling uncached pipeline…".to_owned()
+    } else {
+        format!("Compiling {waiting} uncached pipelines…")
+    };
+    let columns = text.chars().count().min(48) as u16;
+    Panel {
+        columns,
+        rows: vec![Row {
+            band: Band::Plain,
+            spans: vec![Span { column: 0, text, tone: Tone::Text }],
+        }],
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum ShownPanel {
+    Full(ProgressText, u64, u64, Option<Pressure>),
+    Badge(u64),
+}
+
 /// Cumulative activity indicators. A pipeline can use several shaders,
 /// and a manifest skip is already included in the pass count.
 #[derive(Clone, Copy, Default)]
@@ -2596,7 +2689,7 @@ fn progress(baseline: ProgressCounts) {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
-        let mut shown = None;
+        let mut shown: Option<ShownPanel> = None;
         let mut window = ProgressWindow::new(baseline);
         let mut stall = StallWatch::default();
         loop {
@@ -2648,11 +2741,20 @@ fn progress(baseline: ProgressCounts) {
             } else {
                 None
             };
-            let state = (text, made, of, pressure);
-            if visible && shown != Some(state) {
-                shown = Some(state);
-                crate::overlay::show_at_top(progress_panel(text, made, of, pressure));
-            } else if !visible && shown.take().is_some() {
+            let badge = pipeline_badge_visible(&banner, hide_banner, hold, at_phases, waiting);
+            if badge {
+                let state = ShownPanel::Badge(waiting);
+                if shown.as_ref() != Some(&state) {
+                    shown = Some(state);
+                    crate::overlay::show_at_top(badge_panel(waiting));
+                }
+            } else if visible {
+                let state = ShownPanel::Full(text, made, of, pressure);
+                if shown.as_ref() != Some(&state) {
+                    shown = Some(state);
+                    crate::overlay::show_at_top(progress_panel(text, made, of, pressure));
+                }
+            } else if shown.take().is_some() {
                 crate::overlay::hide_top();
             }
         }

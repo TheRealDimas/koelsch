@@ -130,9 +130,28 @@ fn upscaler_of(taken: u64) -> u32 {
 /// not ready leaves the title's own ([`status`] says why).
 fn asked_upscaler() -> u32 {
     match ASKED_UPSCALER.load(Relaxed) {
-        DEFAULT => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(OWN),
+        DEFAULT => default_upscaler(
+            crate::amd::fsr_frame_generation_enabled(),
+            ready(DLSS),
+            ready(FSR),
+        ),
         u if ready(u) => u,
         _ => OWN,
+    }
+}
+
+/// The default upscaler: AMD's launcher switch prefers FSR when its runtime
+/// is ready, else the existing DLSS-then-FSR order. An explicit setting still
+/// wins in [`asked_upscaler`].
+fn default_upscaler(amd_fsr: bool, dlss_ready: bool, fsr_ready: bool) -> u32 {
+    if amd_fsr && fsr_ready {
+        FSR
+    } else if dlss_ready {
+        DLSS
+    } else if fsr_ready {
+        FSR
+    } else {
+        OWN
     }
 }
 
@@ -1879,6 +1898,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
     }
     SIZES.store(pack_sizes([render[0], render[1], upscale[0], upscale[1]]), Relaxed);
+    crate::dlss::nr::before_upscale(render, upscale);
     if upscale[0] > 0 && render[0] > 0 {
         crate::mip_bias::set_scale(Some(render[0] as f32 / upscale[0] as f32));
     }
@@ -2701,6 +2721,17 @@ mod tests {
         assert_eq!(sanitize_pre_exposure(f32::MIN_POSITIVE), f32::MIN_POSITIVE);
         assert_eq!(sanitize_pre_exposure(0.25), 0.25);
         assert_eq!(sanitize_pre_exposure(4.0), 4.0);
+    }
+
+    #[test]
+    fn amd_fsr_switch_prefers_fsr_only_when_its_runtime_is_ready() {
+        use super::{DLSS, FSR, OWN, default_upscaler};
+        assert_eq!(default_upscaler(true, true, true), FSR);
+        assert_eq!(default_upscaler(true, true, false), DLSS);
+        assert_eq!(default_upscaler(true, false, false), OWN);
+        assert_eq!(default_upscaler(false, true, true), DLSS);
+        assert_eq!(default_upscaler(false, false, true), FSR);
+        assert_eq!(default_upscaler(false, false, false), OWN);
     }
 
     /// Each mode's render width on the title's grid, at the common output

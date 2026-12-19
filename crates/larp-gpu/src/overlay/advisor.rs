@@ -45,6 +45,10 @@ use std::time::{Duration, Instant};
 use super::{Band, Panel, Row, Span, Tone};
 use crate::console::Console;
 
+const VRAM_MODEL: &str = include_str!("../../../../launcher/src/vram-model.json");
+#[path = "../vram.rs"]
+pub(crate) mod vram;
+
 /// The key that dismisses an alert, as its text says. F8 is taken by the
 /// vehicle auto-center cycle (`larp_hle` mnk) and, in diagnostics builds,
 /// by the pass recorder; F5, F6, F7, F9 and F10 are VODKA's too.
@@ -99,6 +103,8 @@ const BAR_VALUE_AT: u16 = 9;
 /// The longest summary ([`Diagnosis::summary`]), figures up to 9999 GB:
 /// what the settings menu's row holds after its `Limiter:` label.
 pub const SUMMARY_MOST: usize = 66;
+/// The longest `Why` or `Fix` line in F9: 30 columns less the label and its gap.
+pub const LIMITER_DETAIL_MOST: usize = 26;
 const BAR_COLUMNS: u16 = BAR_VALUE_AT + SUMMARY_MOST as u16;
 
 /// `perf_alerts`: when the advisor shows anything outside F9 and F10.
@@ -200,6 +206,10 @@ pub struct AdvisorSample {
     pub neural_rendering: bool,
     pub ray_reconstruction: bool,
     pub frame_generation: bool,
+    /// Frame Warp is on.
+    pub frame_warp: bool,
+    /// The title's output size, when known.
+    pub resolution: Option<(u32, u32)>,
 }
 
 /// Whether the frame rate suffers: under 90% of the cap, or without one
@@ -383,55 +393,68 @@ struct Config {
     fg: u32,
     warp: bool,
     preset: Option<String>,
+    settings: vram::Settings,
 }
 
 impl Config {
     fn current() -> Option<Self> {
         let output = crate::dlss::output_size()?;
         let preset = crate::dlss::active_preset();
+        let mut settings = crate::cardmem::vram_settings(output).unwrap_or_default();
+        let fg = if let Some((_, each)) = crate::xefg::status() {
+            settings.frame_generator = "xess".into();
+            each
+        } else {
+            crate::dlssfg::generated_each() + 1
+        };
         Some(Self {
             console: crate::console::current(),
             output,
             // Switching to SR would be a change only if RR last succeeded.
             rr: preset.is_some() && crate::rr::ready() && crate::rr::switching(false),
             neural: crate::dlss::nr::epoch() != 0,
-            fg: crate::xefg::status().map_or_else(|| crate::dlssfg::generated_each() + 1, |(_, each)| each),
+            fg,
             warp: crate::framewarp::active(),
+            settings,
             preset,
         })
     }
 
-    fn estimate_gb(&self) -> f64 {
-        // RTX 3070 anchors in hundredths of a GiB. The 6.80 Series X
-        // measurement already includes the 1.10 cost of 4K output.
-        let base = match self.console {
-            Console::SeriesS => 540,
-            Console::SeriesX => 570,
+    fn estimate_mib(&self, budget: u64, arch: &str) -> i64 {
+        let mut s = self.settings.clone();
+        s.console = if self.console == Console::SeriesX { "series-x" } else { "series-s" }.into();
+        s.resolution = format!("{}x{}", self.output.0, self.output.1);
+        if s.upscaler.is_empty() { s.upscaler = "default".into(); }
+        if s.upscaler_mode.is_empty() { s.upscaler_mode = "default".into(); }
+        if s.scaling_mode.is_empty() { s.scaling_mode = "default".into(); }
+        if s.dlss_preset.is_empty() { s.dlss_preset = "default".into(); }
+        if s.dlss_int8.is_empty() { s.dlss_int8 = "off".into(); }
+        if s.frame_generator.is_empty() { s.frame_generator = "default".into(); }
+        if s.texture_detail.is_empty() { s.texture_detail = "default".into(); }
+        // Use live feature state for log triage. The last-run record keeps
+        // the running settings so the launcher can compare like with like.
+        s.ray_reconstruction = if self.rr { "on" } else { "off" }.into();
+        s.neural_rendering = if self.neural { "on" } else { "off" }.into();
+        s.frame_generation = format!("{}x", self.fg);
+        s.frame_warp = if self.warp { "on" } else { "off" }.into();
+        let uncompacted = crate::vendor::vram_model_uncompacted_pool(arch, crate::cardmem::observed_vendor());
+        let model = vram::model();
+        let budget = model.budget(0, (budget >> 20) as i64, s.card_budget);
+        let adapter = vram::Adapter {
+            dedicated_bytes: if s.stream_budget > 0 {
+                crate::host::host().map_or(0, |host| host.adapter_memory())
+            } else {
+                0
+            },
+            nvidia: !uncompacted,
+            amd: uncompacted,
+            nvidia_wine: crate::vendor::policy().limit_pager_budget,
         };
-        let pixels = u64::from(self.output.0) * u64::from(self.output.1);
-        let resolution = if pixels >= 3840 * 2160 { 110 } else if pixels >= 2560 * 1440 { 50 } else { 0 };
-        let fg = match self.fg {
-            0 | 1 => 0,
-            2 => 45,
-            3 => 60,
-            _ => 75,
-        };
-        let extras = 90 * i32::from(self.rr) + 80 * i32::from(self.neural) + 25 * i32::from(self.warp);
-        f64::from(base + resolution + fg + extras) / 100.0
+        model.costs(&s, budget, adapter).total()
     }
 
     fn fit(&self, budget: u64, arch: &str) -> &'static str {
-        // DXGI already discounts physical VRAM. Allow another 0.55 GiB
-        // for streaming peaks, matching the launcher's headroom threshold.
-        let budget_gb = gb(budget);
-        let est_gb = self.estimate_gb();
-        if est_gb >= budget_gb {
-            "over"
-        } else if est_gb >= (budget_gb - 0.55).max(0.0) || self.heavy_preset(arch) {
-            "tight"
-        } else {
-            "fits"
-        }
+        vram::model().verdict(self.estimate_mib(budget, arch), (budget >> 20) as i64, self.heavy_preset(arch))
     }
 
     fn heavy_preset(&self, arch: &str) -> bool {
@@ -461,7 +484,7 @@ impl Config {
             features.push("heavy_compute".into());
         }
         tracing::info!(
-            config_fit = %self.fit(budget, arch), est_gb = format_args!("{:.2}", self.estimate_gb()),
+            config_fit = %self.fit(budget, arch), est_gb = format_args!("{:.2}", self.estimate_mib(budget, arch) as f64 / 1024.0),
             budget_gb = format_args!("{:.2}", gb(budget)), %arch,
             features = format_args!("[{}]", features.join(",")), "performance advisor: configuration estimate"
         );
@@ -548,25 +571,90 @@ impl Diagnosis {
         }
     }
 
-    /// What helps, for the performance panel, at most 30 characters.
-    pub fn tip(&self) -> Option<&'static str> {
-        Some(match *self {
-            Diagnosis::Measuring => return None,
+    /// Why the limiter is here: short lines for the F9 panel, each at most
+    /// [`LIMITER_DETAIL_MOST`] characters.
+    pub fn why(&self, sample: Option<&AdvisorSample>) -> Vec<&'static str> {
+        match *self {
+            Diagnosis::Measuring => Vec::new(),
+            Diagnosis::VramFull { .. } => vec!["settings use too much VRAM"],
+            Diagnosis::LowMemory { shared: false, .. } => vec!["RAM + pagefile are low"],
+            Diagnosis::LowMemory { shared: true, .. } => vec!["shared GPU memory is low"],
+            Diagnosis::CompilingShaders { .. } => vec!["pipelines are compiling"],
+            Diagnosis::FrameCap { .. } => vec!["FPS cap is active"],
+            Diagnosis::CpuBound { frame_generation: true, .. } => vec!["CPU limit with Frame Gen"],
+            Diagnosis::CpuBound { frame_generation: false, .. } => vec!["CPU is the limit, not GPU"],
+            Diagnosis::GpuBound { fix, .. } => {
+                let mut why = Vec::new();
+                if let Some(s) = sample {
+                    if s.neural_rendering {
+                        why.push("Neural Rendering is on");
+                    }
+                    if s.ray_reconstruction {
+                        why.push("Ray Reconstruction is on");
+                    }
+                    if s.frame_generation {
+                        why.push("Frame Gen adds GPU work");
+                    }
+                    if let Some((w, h)) = s.resolution {
+                        if w >= 3840 && h >= 2160 {
+                            why.push("4K output is heavy");
+                        } else if w >= 2560 && h >= 1440 {
+                            why.push("1440p output is heavy");
+                        }
+                    }
+                    if s.frame_warp {
+                        why.push("Frame Warp is on");
+                    }
+                }
+                if why.is_empty() {
+                    why.push(match fix {
+                        GpuFix::NeuralRendering => "Neural Rendering is on",
+                        GpuFix::FrameGeneration => "Frame Gen is off",
+                        GpuFix::Resolution => "high graphics settings",
+                    });
+                }
+                why.truncate(2);
+                why
+            }
+        }
+    }
+
+    /// How to reduce the load for more performance: short lines for the F9
+    /// panel, each at most [`LIMITER_DETAIL_MOST`] characters.
+    pub fn reduce(&self, sample: Option<&AdvisorSample>) -> Vec<&'static str> {
+        match *self {
+            Diagnosis::Measuring => Vec::new(),
             Diagnosis::VramFull { fix, .. } => match fix {
-                VramFix::NeuralRendering => "off NR or lower Texture detail",
-                VramFix::RayReconstruction => "lower Texture detail or off RR",
-                VramFix::TextureDetail => "lower Texture detail or DLSS",
+                VramFix::NeuralRendering => vec!["off Neural Rendering", "lower Texture detail/DLSS"],
+                VramFix::RayReconstruction => vec!["off Ray Reconstruction", "or lower Texture detail"],
+                VramFix::TextureDetail => vec!["lower Texture detail", "or lower DLSS/resolution"],
             },
-            Diagnosis::LowMemory { .. } => "close background apps",
-            Diagnosis::CompilingShaders { .. } => "clears by itself",
-            Diagnosis::FrameCap { cap } if cap >= HIGHEST_CAP => "no higher cap in F10",
-            Diagnosis::FrameCap { .. } => "raise the cap in F10",
-            Diagnosis::GpuBound { fix: GpuFix::NeuralRendering, .. } => "turn off Neural Rendering",
-            Diagnosis::GpuBound { fix: GpuFix::FrameGeneration, .. } => "enable Frame Gen",
-            Diagnosis::GpuBound { fix: GpuFix::Resolution, .. } => "lower DLSS or resolution",
-            Diagnosis::CpuBound { frame_generation: false, .. } => "Frame Gen; graphics won't help",
-            Diagnosis::CpuBound { frame_generation: true, .. } => "close background apps",
-        })
+            Diagnosis::LowMemory { .. } => vec!["close background apps", "or free disk space"],
+            Diagnosis::CompilingShaders { .. } => vec!["wait; clears by itself"],
+            Diagnosis::FrameCap { cap } if cap >= HIGHEST_CAP => vec!["no higher cap in F10"],
+            Diagnosis::FrameCap { .. } => vec!["raise the cap in F10"],
+            Diagnosis::GpuBound { fix: GpuFix::NeuralRendering, .. } => {
+                vec!["off Neural Rendering", "or lower DLSS mode"]
+            }
+            Diagnosis::GpuBound { fix: GpuFix::FrameGeneration, .. } => {
+                vec!["enable Frame Gen", "if offered, or lower DLSS"]
+            }
+            Diagnosis::GpuBound { fix: GpuFix::Resolution, .. } => {
+                if sample.is_some_and(|s| s.ray_reconstruction) {
+                    vec!["lower DLSS or resolution", "or off Ray Reconstruction"]
+                } else if sample.is_some_and(|s| s.frame_warp) {
+                    vec!["lower DLSS or resolution", "or turn off Frame Warp"]
+                } else {
+                    vec!["lower DLSS or resolution"]
+                }
+            }
+            Diagnosis::CpuBound { frame_generation: true, .. } => {
+                vec!["close background apps", "lower graphics won't help"]
+            }
+            Diagnosis::CpuBound { frame_generation: false, .. } => {
+                vec!["enable Frame Gen", "if offered; or close apps"]
+            }
+        }
     }
 
     /// A memory problem: the performance panel shows it even when small.
@@ -836,22 +924,29 @@ fn bar_panel(diagnosis: &Diagnosis) -> Panel {
     Panel { columns: BAR_COLUMNS, rows: vec![Row { band: Band::Plain, spans }] }
 }
 
-/// The latest diagnosis, and a number that changes with its summary.
-static LATEST: Mutex<Option<Diagnosis>> = Mutex::new(None);
+/// The latest diagnosis and its sample, and a number that changes with its
+/// summary.
+static LATEST: Mutex<Option<(Diagnosis, AdvisorSample)>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-fn publish(diagnosis: Option<Diagnosis>) {
-    let mut latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
-    if latest.map(|d| d.summary()) != diagnosis.map(|d| d.summary()) {
+fn publish(latest: Option<(Diagnosis, AdvisorSample)>) {
+    let mut held = LATEST.lock().unwrap_or_else(|e| e.into_inner());
+    if held.map(|(d, _)| d.summary()) != latest.map(|(d, _)| d.summary()) {
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
-    *latest = diagnosis;
+    *held = latest;
+}
+
+/// The latest diagnosis and sample; `None` before the first sample or while
+/// nothing watches (`perf_alerts = off` with F9 and F10 closed).
+pub fn latest_with_sample() -> Option<(Diagnosis, AdvisorSample)> {
+    *LATEST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The latest diagnosis; `None` before the first sample or while nothing
 /// watches (`perf_alerts = off` with F9 and F10 closed).
 pub fn latest() -> Option<Diagnosis> {
-    *LATEST.lock().unwrap_or_else(|e| e.into_inner())
+    latest_with_sample().map(|(diagnosis, _)| diagnosis)
 }
 
 /// Changes whenever [`latest`]'s summary does: the settings menu draws
@@ -978,7 +1073,7 @@ fn tick(now: Instant, fps: Option<f32>) {
     }
     let sample = gather(fps);
     let diagnosis = diagnose(&sample);
-    publish(Some(diagnosis));
+    publish(Some((diagnosis, sample)));
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let previous = state.alerts.shown;
     state.alerts.step_sample(now, &sample, mode);
@@ -1021,9 +1116,13 @@ fn gather(fps: Option<f32>) -> AdvisorSample {
         compiling: waiting,
         startup: crate::pipeline::startup_active(),
         cap: Some(FRAME_CAP.load(Ordering::Relaxed)).filter(|&c| c > 0),
-        neural_rendering: crate::dlss::nr::asked(),
+        neural_rendering: crate::dlss::nr::epoch() != 0,
         ray_reconstruction: crate::rr::ready() && crate::rr::switching(false),
         frame_generation: crate::dlssfg::generated_each() > 0 || crate::xefg::status().is_some(),
+        frame_warp: crate::framewarp::overlay_stats().is_some_and(|fw| {
+            matches!(fw.state, crate::framewarp::WarpState::Ready | crate::framewarp::WarpState::Active)
+        }),
+        resolution: crate::dlss::output_size(),
     }
 }
 
@@ -1048,34 +1147,21 @@ mod tests {
             preset: Some("K".into()),
             ..Default::default()
         };
-        assert_eq!(cfg.estimate_gb(), 5.4);
-        for budget in [68 * GB / 10, 7 * GB, 72 * GB / 10] {
-            assert_eq!(cfg.fit(budget, "ampere"), "fits");
-        }
+        let budget = 6900 << 20;
+        assert_eq!(cfg.estimate_mib(budget, "ampere"), 5650);
         cfg.rr = true;
-        assert_eq!(cfg.fit(7 * GB, "ampere"), "fits");
-        assert_eq!(cfg.fit(68 * GB / 10, "ampere"), "tight");
         cfg.fg = 2;
-        assert_eq!(cfg.fit(7 * GB, "ampere"), "tight");
-        assert_eq!(cfg.fit(145 * GB / 10, "ada"), "fits");
-        cfg.warp = true;
-        assert_eq!(cfg.estimate_gb(), 7.0);
-        assert_eq!(cfg.fit(7 * GB, "ampere"), "over");
-        assert_eq!(cfg.fit(7 * GB + 1, "ampere"), "tight");
-        assert_eq!(cfg.fit(101 * GB / 10, "ampere"), "fits");
-        assert_eq!(cfg.fit(145 * GB / 10, "ada"), "fits");
-
-        let mut x = Config { console: Console::SeriesX, output: (2560, 1440), ..Default::default() };
-        assert_eq!(x.estimate_gb(), 6.2);
-        assert_eq!(x.fit(7 * GB, "ampere"), "fits");
-        x.output = (3840, 2160);
-        assert_eq!(x.estimate_gb(), 6.8);
-        assert_eq!(x.fit(7 * GB, "ampere"), "tight");
-        x.neural = true;
-        for (fg, estimate) in [(1, 7.6), (2, 8.05), (3, 8.2), (4, 8.35)] {
-            x.fg = fg;
-            assert_eq!(x.estimate_gb(), estimate);
-        }
+        cfg.settings.dlss_int8 = "m-perf".into();
+        assert_eq!(cfg.estimate_mib(budget, "ampere"), 6220);
+        assert_eq!(cfg.fit(budget, "ampere"), "fits");
+        cfg.output = (2560, 1440);
+        cfg.settings.upscaler_mode = "performance".into();
+        assert_eq!(cfg.fit(budget, "ampere"), "tight");
+        cfg.console = Console::SeriesX;
+        cfg.settings.upscaler_mode = "quality".into();
+        assert_eq!(cfg.fit(budget, "ampere"), "over");
+        cfg.settings.pro_detail = true;
+        assert_eq!(cfg.fit(10814 << 20, "ada"), "fits");
     }
 
     #[test]
@@ -1104,14 +1190,14 @@ mod tests {
         ] {
             assert_eq!(architecture(name), arch, "{name}");
             let mut cfg = Config::default();
-            let base = cfg.estimate_gb();
+            let base = cfg.estimate_mib(101 * GB / 10, arch);
             for preset in ["K", "L", "M"] {
                 cfg.preset = Some(preset.into());
                 let heavy = preset != "K" && matches!(arch, "turing" | "ampere");
                 assert_eq!(cfg.heavy_preset(arch), heavy);
                 assert_eq!(cfg.fit(101 * GB / 10, arch), if heavy { "tight" } else { "fits" });
                 assert_eq!(cfg.fit(5 * GB, arch), "over");
-                assert_eq!(cfg.estimate_gb(), base);
+                assert_eq!(cfg.estimate_mib(101 * GB / 10, arch), base);
                 cfg.rr = true;
                 assert!(!cfg.heavy_preset(arch));
                 assert_eq!(cfg.fit(101 * GB / 10, arch), "fits");
@@ -1139,6 +1225,8 @@ mod tests {
             neural_rendering: false,
             ray_reconstruction: false,
             frame_generation: true,
+            frame_warp: false,
+            resolution: Some((1920, 1080)),
         }
     }
 
@@ -1610,10 +1698,9 @@ mod tests {
                     assert!(line.is_ascii() && line.len() <= usize::from(ALERT_COLUMNS), "{line}");
                 }
                 let summary = d.summary();
-                let tip = d.tip().unwrap();
+                let reduce = d.reduce(Some(&s)).join(" ");
                 assert!(summary.chars().count() <= SUMMARY_MOST, "{summary}");
-                assert!(tip.chars().count() <= 30, "{tip}");
-                for text in [lines[1].as_str(), &summary, tip] {
+                for text in [lines[1].as_str(), &summary, reduce.as_str()] {
                     assert!(text.contains("Texture detail"), "{text}");
                     assert_eq!(text.contains("Neural Rendering") || text.contains("NR"), neural_rendering, "{text}");
                     assert_eq!(
@@ -1686,11 +1773,16 @@ mod tests {
             let summary = d.summary();
             // F10 and the bar: "Limiter:" then the summary.
             assert!(summary.chars().count() <= SUMMARY_MOST, "{summary}");
-            // F9: "limiter" and the figure in 30 columns, the tip alone.
+            // F9: "limiter" and the figure in 30 columns, the why and fix lines.
             assert!(d.short().chars().count() <= 21, "{}", d.short());
-            assert!(d.tip().is_none_or(|t| t.chars().count() <= 30), "{:?}", d.tip());
             for text in [summary, d.short()] {
                 assert!(text.is_ascii(), "{text}");
+            }
+            for sample in [Some(&s), None] {
+                for text in d.why(sample).into_iter().chain(d.reduce(sample)) {
+                    assert!(text.chars().count() <= LIMITER_DETAIL_MOST, "{d:?}: {text}");
+                    assert!(text.is_ascii(), "{text}");
+                }
             }
         }
         // A 128 GB card fits with room to spare.
@@ -1705,10 +1797,14 @@ mod tests {
         assert_eq!(Diagnosis::CompilingShaders { left: 42 }.short(), "42 pipelines left");
         // Under the highest cap F10 offers, raising it helps; at it, not.
         assert_eq!(Diagnosis::FrameCap { cap: 30 }.summary(), "FPS cap (30 FPS) - raise cap in F10");
-        assert_eq!(Diagnosis::FrameCap { cap: 30 }.tip(), Some("raise the cap in F10"));
+        assert_eq!(Diagnosis::FrameCap { cap: 30 }.reduce(None), ["raise the cap in F10"]);
         for cap in [HIGHEST_CAP, 240] {
             let d = Diagnosis::FrameCap { cap };
-            assert!(!d.summary().contains("raise") && !d.tip().unwrap().contains("raise"), "{}", d.summary());
+            assert!(
+                !d.summary().contains("raise") && !d.reduce(None).iter().any(|t| t.contains("raise")),
+                "{}",
+                d.summary()
+            );
         }
         assert_eq!(Diagnosis::FrameCap { cap: 60 }.summary(), "Capped at 60 FPS (F10 -> Frame-rate cap)");
         assert_eq!(
@@ -1719,6 +1815,45 @@ mod tests {
         assert!(!Diagnosis::FrameCap { cap: 60 }.is_memory());
     }
 
+    #[test]
+    fn f9_limiter_explains_gpu_load_and_how_to_reduce_it() {
+        let gpu = AdvisorSample { gpu_busy: Some(99.0), fps: Some(48.0), ..healthy() };
+        let nr = AdvisorSample {
+            neural_rendering: true,
+            ray_reconstruction: true,
+            frame_warp: true,
+            resolution: Some((3840, 2160)),
+            ..gpu
+        };
+        let d = diagnose(&nr);
+        assert_eq!(d, Diagnosis::GpuBound { busy: 99.0, fix: GpuFix::NeuralRendering });
+        assert_eq!(d.why(Some(&nr)), ["Neural Rendering is on", "Ray Reconstruction is on"]);
+        assert_eq!(d.reduce(Some(&nr)), ["off Neural Rendering", "or lower DLSS mode"]);
+
+        let no_nr = AdvisorSample { neural_rendering: false, ray_reconstruction: false, ..nr };
+        let d = diagnose(&no_nr);
+        assert_eq!(d, Diagnosis::GpuBound { busy: 99.0, fix: GpuFix::Resolution });
+        assert_eq!(d.why(Some(&no_nr)), ["Frame Gen adds GPU work", "4K output is heavy"]);
+        assert_eq!(d.reduce(Some(&no_nr)), ["lower DLSS or resolution", "or turn off Frame Warp"]);
+
+        let off_fg = AdvisorSample { frame_generation: false, frame_warp: false, resolution: None, ..no_nr };
+        let d = diagnose(&off_fg);
+        assert_eq!(d, Diagnosis::GpuBound { busy: 99.0, fix: GpuFix::FrameGeneration });
+        assert_eq!(d.why(Some(&off_fg)), ["Frame Gen is off"]);
+        assert_eq!(d.reduce(Some(&off_fg)), ["enable Frame Gen", "if offered, or lower DLSS"]);
+
+        let cpu = AdvisorSample { gpu_busy: Some(54.0), frame_generation: false, ..healthy() };
+        let d = diagnose(&cpu);
+        assert_eq!(d, Diagnosis::CpuBound { busy: 54.0, frame_generation: false });
+        assert_eq!(d.why(Some(&cpu)), ["CPU is the limit, not GPU"]);
+        assert_eq!(d.reduce(Some(&cpu)), ["enable Frame Gen", "if offered; or close apps"]);
+
+        let capped = AdvisorSample { cap: Some(60), fps: Some(60.0), ..healthy() };
+        let d = diagnose(&capped);
+        assert_eq!(d.why(Some(&capped)), ["FPS cap is active"]);
+        assert_eq!(d.reduce(Some(&capped)), ["no higher cap in F10"]);
+    }
+
     /// Held by the tests that change the advisor's globals.
     static GLOBALS: Mutex<()> = Mutex::new(());
 
@@ -1726,15 +1861,17 @@ mod tests {
     fn the_published_summary_moves_the_generation_only_when_it_changes() {
         let _globals = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         let d = Diagnosis::GpuBound { busy: 97.0, fix: GpuFix::Resolution };
-        publish(Some(d));
+        publish(Some((d, healthy())));
         let g = generation();
-        publish(Some(d));
+        publish(Some((d, healthy())));
         assert_eq!(generation(), g);
-        publish(Some(Diagnosis::GpuBound { busy: 96.0, fix: GpuFix::Resolution }));
+        publish(Some((Diagnosis::GpuBound { busy: 96.0, fix: GpuFix::Resolution }, healthy())));
         assert_ne!(generation(), g);
         assert_eq!(limiter().0, "GPU (96% busy) - lower DLSS mode or resolution");
+        assert_eq!(latest_with_sample(), Some((Diagnosis::GpuBound { busy: 96.0, fix: GpuFix::Resolution }, healthy())));
         publish(None);
         assert_eq!(limiter(), ("measuring...".to_owned(), Tone::Dim));
+        assert_eq!(latest_with_sample(), None);
     }
 
     #[test]

@@ -212,10 +212,16 @@ impl HostPolicy {
         };
         let setting = |key: &str| read(key).ok();
         // Native AMD remains opt-in. Pool layout also checks both hardware tiers.
-        let tiled_alias_allowed = match setting("LARP_ALIAS_TILED").as_deref().map(str::trim) {
-            Some("0") => false,
-            Some("1") => !wine,
-            _ => !amd && !wine,
+        let asked_tiled = setting("LARP_ALIAS_TILED")
+            .as_deref()
+            .and_then(|value| crate::nvidia::parse(value, false));
+        let tiled_alias_allowed = match asked_tiled {
+            Some(true) => !wine,
+            Some(false) => false,
+            None => match crate::nvidia::configured(crate::nvidia::Switch::VirtualMemoryAliasing) {
+                Some(on) if native_nvidia => on,
+                _ => !amd && !wine,
+            },
         };
         Self {
             translator: TranslatorPolicy::resolve(wine, amd && !wine, family, &read),
@@ -353,6 +359,11 @@ pub(crate) fn selected() -> bool {
     HOST.get().is_some()
 }
 
+/// Whether the VRAM estimator should apply the non-tiled/uncompacted pool delta.
+pub(crate) fn vram_model_uncompacted_pool(arch: &str, observed_vendor: Option<u32>) -> bool {
+    arch.starts_with("rdna") || observed_vendor == Some(AMD)
+}
+
 fn publish_translator_facts(policy: &HostPolicy, wave: Option<u32>, null_slot: Option<u32>) {
     emit::set_host_nvidia(policy.vendor == Vendor::Nvidia);
     emit::set_host_amd(policy.vendor == Vendor::Amd);
@@ -403,6 +414,16 @@ pub fn stand_in_for(profile: TranslationProfile) -> Result<(), &'static str> {
     );
     publish_translator_facts(&policy, Some(f.max_wave), Some(f.null_slot));
     Ok(())
+}
+
+/// Whether the selected host policy is an NVIDIA adapter (native or Wine).
+pub(crate) fn on_nvidia() -> bool {
+    policy().vendor == Vendor::Nvidia
+}
+
+/// Whether the selected host policy is an AMD adapter (native or Wine).
+pub(crate) fn on_amd() -> bool {
+    policy().vendor == Vendor::Amd
 }
 
 /// Pre-device probes and offline WARP must not initialize or lock in a real host.

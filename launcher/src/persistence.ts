@@ -1,10 +1,10 @@
-import { segmentedTitleControls, titleSwitchOff } from './controls'
+import { segmentedTitleControls, titleRowOverrides, titleSwitchOff } from './controls'
 import { flashSaved, setNotice, updateSyncPill } from './feedback'
 import { t } from './i18n'
 import { el, formatChoiceLabel, frameGenerationOptions, isLaunchModified, settingValue } from './render'
 import { vendor } from './runtimePlan'
 import { state } from './state'
-import type { LaunchOptions, LinuxOptions, Values } from './types'
+import type { Config, LaunchOptions, LinuxOptions, PrewarmState, Values } from './types'
 import { views } from './views'
 import { invoke } from '@tauri-apps/api/core'
 
@@ -24,7 +24,7 @@ function reportSaveFailure(error: unknown, retry?: () => Promise<void>): void {
 
 type ConfigEdit = { key: 'cacheDir' | 'larpExe' | 'gameDir', value: string, gameFile?: string } | { key: 'linux', value: LinuxOptions } | { key: 'rememberWindowState', value: boolean }
 
-function forkDefaultProfile(): void {
+export function forkDefaultProfile(): void {
   const names = Object.keys(state.config.profiles).map(name => name.toLowerCase())
   let index = 1
   while (names.includes(`profile ${index}`)) index++
@@ -61,6 +61,7 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
     snapshot.paths.cacheDir = state.config.paths.cacheDir
     snapshot.paths.larpExe = state.config.paths.larpExe
     snapshot.paths.gameDir = state.config.paths.gameDir
+    snapshot.library = structuredClone(state.config.library)
     if (state.config.linux) snapshot.linux = structuredClone(state.config.linux)
     snapshot.rememberWindowState = state.config.rememberWindowState
     if (edit?.key === 'rememberWindowState') snapshot.rememberWindowState = edit.value
@@ -72,7 +73,10 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
         if (snapshot.linux.automatic) delete snapshot.linux.automatic.gameDir
       }
     }
-    await invoke<void>('save_config', { config: snapshot })
+    const saved = await invoke<Config | undefined>('save_config', { config: snapshot })
+    // The backend keeps the game-copy library in step with paths.gameDir and
+    // returns the normalised copy, including a newly chosen folder.
+    if (saved?.library) state.config.library = saved.library
     if (edit?.key === 'rememberWindowState') state.config.rememberWindowState = edit.value
     else if (edit?.key === 'linux') state.config.linux = snapshot.linux
     else if (edit) {
@@ -164,7 +168,7 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
     }
   }
 
-  const readable = label ?? state.definitions.get(key)?.label ?? key
+  const readable = label ?? titleRowOverrides[key]?.label ?? state.definitions.get(key)?.label ?? key
   // A default write can mean Off, Borderless or Full depending on the control.
   const option = segmentedTitleControls[key]?.find(opt => opt.matches?.includes(nextValue) ?? opt.value === nextValue)
   const valLabel = option ? t(option.label)
@@ -193,9 +197,16 @@ async function refreshSettings(report = false): Promise<void> {
   if (state.savingCount > 0 || Object.keys(state.pendingSettingWrites).length > 0 || !state.config.paths.dataDir) return
   const request = ++state.settingsRequest
   try {
-    const snapshot = await invoke<Values>('load_settings', { dataDir: state.config.paths.dataDir })
+    const args = { dataDir: state.config.paths.dataDir }
+    const [snapshot, observed] = await Promise.all([
+      invoke<Values>('load_settings', args),
+      state.process?.active && state.process.kind === 'play' ? state.vramObserved
+        : invoke<import('./budget').VramObserved | null>('load_vram_observed', args).catch(() => null),
+    ])
     if (request !== state.settingsRequest) return
     const changed = !state.settingsLoaded || JSON.stringify(snapshot) !== JSON.stringify(state.values)
+      || JSON.stringify(observed ?? undefined) !== JSON.stringify(state.vramObserved)
+    state.vramObserved = observed ?? undefined
     state.settingsLoaded = true
     state.values = snapshot
     if (changed) {
@@ -208,8 +219,38 @@ async function refreshSettings(report = false): Promise<void> {
   }
 }
 
+// Chain per-copy prewarm results through the same config queue as settings
+// saves so a queued save cannot write an older library snapshot back to disk.
+function recordPrewarm(
+  path: string,
+  shaders: PrewarmState,
+  pipelines: number,
+  prepared: number,
+  prepareMode: string,
+): Promise<void> {
+  state.savingCount++
+  updateSyncPill()
+  const write = state.configQueue.then(async () => {
+    const snapshot = structuredClone(state.config)
+    const next = await invoke<Config>('library_prewarm_record', {
+      config: snapshot, path, shaders, pipelines, prepared, prepareMode,
+    })
+    if (next?.library) state.config.library = next.library
+  })
+  state.configQueue = write
+    .catch(error => {
+      reportSaveFailure(error)
+    })
+    .finally(() => {
+      state.savingCount = Math.max(0, state.savingCount - 1)
+      updateSyncPill()
+    })
+  return write
+}
+
 export {
   flushSettingWrites,
+  recordPrewarm,
   refreshSettings,
   reportSaveFailure,
   saveConfig,

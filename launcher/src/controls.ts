@@ -71,6 +71,7 @@ export interface LaunchFieldMeta {
   label: string
   description: string
   control: LaunchControlType
+  tab?: SettingsTab
   choices?: [string, string][]
   placeholder?: string
   unit?: string
@@ -83,12 +84,31 @@ const pairChoices = (...values: string[]): [string, string][] => values.map(v =>
 export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'console',
-    label: 'Console Profile',
-    description: 'Series S uses less video memory. Series X shows more detail.',
+    label: 'Console profile',
+    description: 'Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM). Handheld uses tight shared-memory budgets.',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],
       ['series-x', 'Series X'],
+      ['ps5-pro', 'PS5 Pro'],
+      ['handheld', 'Handheld'],
+    ],
+  },
+  {
+    key: 'handheldMode',
+    label: 'Handheld Optimization Mode',
+    description: 'Scales the launcher for small high-DPI screens, enables controller navigation, and applies a low-power game preset. Turn off to use your desktop setup.',
+    control: 'toggle',
+  },
+  {
+    key: 'handheldProfile',
+    label: 'Handheld profile',
+    description: 'Balanced mixes sharpness and battery life. Battery Saver lowers resolution and caps at 40 FPS. Plugged-In Performance raises resolution and caps at 60 FPS.',
+    control: 'segmented',
+    choices: [
+      ['balanced', 'Handheld Balanced'],
+      ['battery-saver', 'Handheld Battery Saver'],
+      ['plugged-in', 'Plugged-In Performance'],
     ],
   },
   {
@@ -338,11 +358,153 @@ export const launchFields: LaunchFieldMeta[] = [
     description: 'Enable if you own this pack.',
     control: 'toggle',
   },
+  {
+    key: 'nvidiaNtc',
+    label: 'RTX Neural Texture Compression (NTC)',
+    description: 'Compresses textures with AI to cut VRAM usage and prevent pop-in.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaRtxIo',
+    label: 'NVIDIA RTX IO (GPU Decompression)',
+    description: 'Decompresses game assets directly on the GPU to eliminate traversal stutters.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaRebarHeapTuning',
+    label: 'ReBAR Heap Tuning',
+    description: 'Maps unified memory straight into dedicated VRAM via Resizable BAR.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaWorkGraphs',
+    label: 'GPU Work Graphs & NVAPI Multi-Draw Indirect',
+    description: 'Lets the GPU schedule draw calls itself, replacing slow software indirect guards.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaMegaGeometry',
+    label: 'RTX Mega Geometry',
+    description: 'Updates complex ray-tracing meshes incrementally instead of rebuilding them every frame.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaOmmDmm',
+    label: 'Opacity Micromaps (OMM) & Displaced Micro-Meshes (DMM)',
+    description: 'Speeds up ray-traced foliage, fences, and fine geometry.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaSer',
+    label: 'Shader Execution Reordering (SER)',
+    description: 'Regroups divergent ray-tracing and RDNA2-translated shader threads for smoother frame times.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaDirectQueuePso',
+    label: 'NVAPI Direct Queue & PSO Cache Overrides',
+    description: 'Forces padded copy/direct transfers and bypasses driver shader stutters.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaDrsAutoTuning',
+    label: 'NVAPI Driver Settings (DRS) Auto-Tuning',
+    description: 'Automatically configures optimal shader cache and low-latency driver profiles on launch.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaFastClearDepthBounds',
+    label: 'NVAPI Fast-Clear & Depth Bounds Extensions',
+    description: 'Skips shading pixels outside light volumes for faster night and neon scenes.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaAsyncPriority',
+    label: 'NVAPI Async Compute & Copy Queue Priority',
+    description: 'Prevents background compute tasks from stalling frame presentation or causing cloth flicker.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaVirtualMemoryAliasing',
+    label: 'NVAPI Virtual Memory & Tiled Resource Aliasing',
+    description: 'Shares VRAM pages across textures and buffers to prevent crashes on 8 GB GPUs.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaVrsTier2',
+    label: 'NVAPI Variable Rate Shading (VRS) Tier 2',
+    description: 'Lowers shading detail in motion blur and screen edges to boost FPS.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaAftermathDiagnostics',
+    label: 'Nsight Aftermath Crash Diagnostics',
+    description: 'Saves lightweight .nv-gpudmp files when a GPU hang occurs to pinpoint faulty shaders.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'amdFsrFrameGen',
+    label: 'AMD FSR Upscaling & Frame Generation',
+    description: 'Boosts FPS using FidelityFX temporal/ML upscaling and generated intermediate frames.',
+    control: 'toggle',
+    tab: 'amd',
+  },
+  {
+    key: 'amdAntiLag2',
+    label: 'AMD Anti-Lag 2',
+    description: 'Reduces controller and mouse input delay, especially when Frame Generation is active.',
+    control: 'toggle',
+    tab: 'amd',
+  },
+  {
+    key: 'amdRayDenoiserVrs',
+    label: 'AMD FidelityFX VRS Tier 2',
+    description: 'Enables Tier 2 variable-rate shading on Radeon GPUs when supported.',
+    control: 'toggle',
+    tab: 'amd',
+  },
+  {
+    key: 'amdAgsWave64',
+    label: 'AGS Native RDNA Wave64 Pass-Through',
+    description: 'Verifies the AGS runtime and native 64-lane wave support on Radeon GPUs.',
+    control: 'toggle',
+    tab: 'amd',
+  },
+  {
+    key: 'amdAgsDepthBoundsSam',
+    label: 'AGS Depth Bounds & Smart Access Memory (SAM)',
+    description: 'Skips out-of-bounds light pixels and maps unified console memory straight to Radeon VRAM.',
+    control: 'toggle',
+    tab: 'amd',
+  },
+  {
+    key: 'amdRgdCrashDiagnostics',
+    label: 'Radeon GPU Detective (RGD) Crash Diagnostics',
+    description: 'Captures detailed RDNA execution markers when a GPU hang occurs to pinpoint faulty shaders.',
+    control: 'toggle',
+    tab: 'amd',
+  },
 ]
 
 export const settingsTabs: { id: SettingsTab; label: string }[] = [
   { id: 'graphics', label: 'Display' },
   { id: 'upscaling', label: 'Upscaling & Frame Gen' },
+  { id: 'nvidia', label: 'NVIDIA RTX' },
+  { id: 'amd', label: 'AMD Radeon' },
   { id: 'quality', label: 'Quality & World' },
   { id: 'effects', label: 'Effects & Camera' },
   { id: 'keybinds', label: 'Mouse & Keyboard' },
@@ -469,6 +631,8 @@ export const keybindGroups: KeybindGroupMeta[] = [
 /** Display settings, including the in-game overlay. */
 export const graphicsTabFields: string[] = [
   'console',
+  'handheldMode',
+  'handheldProfile',
   'display_mode',
   'hdr',
   'hdr_peak_brightness',
@@ -521,8 +685,6 @@ export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
   'ray_reconstruction',
-  'neural_rendering',
-  'neural_rendering_scale',
   'upscaler_sharpening',
   'frame_generation',
   'frame_generator',
@@ -531,6 +693,17 @@ export const upscalingTabFields: string[] = [
   'frame_warp',
   'frame_warp_reach',
 ]
+
+/** Dedicated NVIDIA RTX tab fields. Neural rendering is the existing title setting. */
+export const nvidiaFields: string[] = [
+  'nvidiaNtc',
+  'neural_rendering',
+  'neural_rendering_scale',
+  ...launchFields.filter(field => field.tab === 'nvidia' && field.key !== 'nvidiaNtc').map(field => field.key),
+]
+
+/** Dedicated AMD Radeon tab fields. */
+export const amdFields: string[] = launchFields.filter(field => field.tab === 'amd').map(field => field.key)
 
 /** Game & everyday paths tab (launch preference + core user directories). */
 export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'rain_fix']
@@ -559,6 +732,14 @@ export const advancedEngineFields: string[] = [
 ]
 
 export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition', 'viceCityPack']
+
+/** Labels and plain-English explanations for title settings shown in another tab. */
+export const titleRowOverrides: Record<string, { label?: string; description?: string }> = {
+  neural_rendering: {
+    label: 'Pre-Upscale DLSS 5 Neural Rendering',
+    description: 'Runs neural rendering at internal resolution before upscaling for higher FPS.',
+  },
+}
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
@@ -658,6 +839,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '20', label: '20' },
     { value: '30', label: '30' },
     { value: '40', label: '40' },
+    { value: '45', label: '45' },
     { value: '60', label: '60' },
   ],
   perf_alerts: [
@@ -748,6 +930,9 @@ export const runtimeHighlights: Record<string, string> = {
   'dlss-latewarp': 'RTX Reflex 2 Frame Warp',
   'dlss-int8': 'RTX 20/30 INT8 Acceleration',
   fsr: 'Universal FSR',
+  'amd-fidelityfx': 'AMD FSR & Frame Gen',
+  'amd-antilag2': 'AMD Anti-Lag 2',
+  'amd-ags-rgd': 'AMD AGS & RGD',
   xess: 'Intel XeSS SR + FG',
   streamline: 'DLSS Frame Gen + Reflex',
   mfg: 'RTX 20/30/40 DLSS FG Unlocker',

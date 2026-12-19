@@ -3,7 +3,7 @@ import { createContext, Script } from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
 import { launcherScript, statements } from './launcher-source.mjs'
-import { fovSlider, friendlyDescriptions, hdrSliderFields, percentageKeys, segmentedTitleControls, titleSwitchOff } from '../src/controls.ts'
+import { fovSlider, friendlyDescriptions, hdrSliderFields, percentageKeys, segmentedTitleControls, titleRowOverrides, titleSwitchOff } from '../src/controls.ts'
 import { vendor } from '../src/runtimePlan.ts'
 
 // Evaluate the real launcher handlers without booting Tauri (same pattern as rollback.test.mjs).
@@ -29,8 +29,10 @@ function launcher(hardware, saved) {
       ['frame_generation', { label: 'Frame generation' }], ['frame_generator', { key: 'frame_generator', label: 'Frame generator' }],
       ['hdr', { label: 'HDR' }], ['display_mode', { label: 'Display mode' }], ['texture_detail', { label: 'Texture detail' }],
     ]),
-    friendlyDescriptions, hdrSliderFields, segmentedTitleControls, titleSwitchOff, t: text => text, flashes: [],
+    friendlyDescriptions, hdrSliderFields, segmentedTitleControls, titleRowOverrides, titleSwitchOff, t: text => text, flashes: [],
     vendor, hardware, hardwarePending: true,
+    activeConsoleProfile: () => 'series-s', needsMoreVram: () => false,
+    consoleProfileEdit: () => ({ launch: { console: 'series-s' }, settings: {} }), presetHistory: () => undefined,
     flushSettingWrites(message) {
       state.flashes.push(message)
       state.batch = { ...state.pendingSettingWrites }
@@ -53,7 +55,7 @@ function detecting(tab, saved) {
   Object.assign(app, {
     tab, probe, config: { paths: { dataDir: 'A' }, launch: {} }, savingCount: 0,
     invoke(command) { assert.equal(command, 'hardware_info'); return probe.promise },
-    updateChrome() {}, updateFactsBar() {}, el() {},
+    updateChrome() {}, updateFactsBar() {}, el() {}, applyHandheldUi() {}, updateHandheldPill() {}, maybeAutoHandheld() {},
     updateQuickGraphics() { app.html = app.renderQuickGraphicsInner() },
     drawSettingsTabContent() { app.html = app.renderTitleSettingRow(app.definitions.get('frame_generator')) },
     renderSegmentedHtml(_kind, key, _current, _options, disabled) {
@@ -126,7 +128,11 @@ test('probe completion cannot edit an Auto profile loaded during startup or undo
 test('a debounced edit invalidates an older read and keeps its timer when detection settles', async () => {
   const app = detecting('Play', { frame_generation: '3x' })
   const read = Promise.withResolvers()
-  app.invoke = command => { assert.equal(command, 'load_settings'); return read.promise }
+  app.invoke = command => {
+    if (command === 'load_vram_observed') return Promise.resolve(null)
+    assert.equal(command, 'load_settings')
+    return read.promise
+  }
   const loading = app.refreshSettings()
   app.saveTitleSetting('gamma', '15', undefined, 180)
   read.resolve({ gamma: '1', frame_generation: '4x' })

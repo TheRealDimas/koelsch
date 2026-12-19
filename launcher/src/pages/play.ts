@@ -1,7 +1,10 @@
 import { backendText } from '../backend-text'
 import { icons, segmentedTitleControls } from '../controls'
 import { updateFrameMetrics } from '../frameMetrics'
-import { graphicsPresets, matchesPreset, presetOverrides } from '../graphics-presets'
+import {
+  activeConsoleProfile, graphicsPresets, matchesPreset, needsMoreVram, presetHistory, presetOverrides,
+} from '../graphics-presets'
+import { activeHandheldProfile, handheldProfileChoices } from '../handheld'
 import { getLanguage, t } from '../i18n'
 import {
   compactGpuName,
@@ -21,7 +24,7 @@ import {
   settingValue,
   tx,
 } from '../render'
-import { playWhenDone, shadersReady } from '../preparation'
+import { playWhenDone, preparedPipelines, shadersReady } from '../preparation'
 import { ShaderStats } from '../shaderStats'
 import { renderProfileSelect } from '../profiles'
 import { state } from '../state'
@@ -30,6 +33,9 @@ import { esc } from '../ui'
 import { type Page, views } from '../views'
 import { renderFitHint } from '../vram-fit'
 import { firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
+import { renderLibrary } from './library'
+import { hydrateLibraryArt } from '../libraryArt'
+import { renderPrewarm, updatePrewarmProgress } from '../prewarm'
 
 function resetLiveMetrics(kind: ProcessKind): void {
   state.telemetry = { startedAt: Date.now(), fps: null, frameMs: null }
@@ -45,10 +51,14 @@ function ingestLogMetrics(line: LogLine): void {
   if (state.process?.active && state.process.kind === 'play') {
     updateFrameMetrics(state.telemetry, text)
   }
-  if (state.process?.active && state.process.kind === 'shaders' && state.shaderStats.ingest(text)) updateShaderDrawer()
+  if (state.process?.active && state.process.kind === 'shaders' && state.shaderStats.ingest(text)) {
+    updateShaderDrawer()
+    if (typeof updatePrewarmProgress === 'function') updatePrewarmProgress()
+  }
 }
 
 function updateShaderDrawer(): void {
+  if (typeof updatePrewarmProgress === 'function') updatePrewarmProgress()
   const result = el('shader-result')
   const summary = el('shader-result-text')
   if (result && summary) {
@@ -132,7 +142,8 @@ function playHeading(): [string, string] {
   if (isPlaying()) return [t('Playing'), t('Changes here apply the next time you start the game. Press F10 in game to change settings now.')]
   if (showFirstRun()) return [t('Set up KOELSCH'), firstRunSubtitle()]
   if (state.process?.active && state.process.kind === 'shaders') {
-    return [t('Preparing shaders'), playWhenDone()
+    const prewarm = !!state.prewarmPath
+    return [t('Preparing shaders'), !prewarm && playWhenDone()
       ? t('The game starts when preparation finishes.')
       : t('You can change settings while shaders are prepared.')]
   }
@@ -150,7 +161,9 @@ function renderFactsBarInner(): string {
   const problems = state.setupChecks.filter(check => check.status === 'bad' || check.status === 'warn').length
   const gameProblem = state.setupChecks.some(check => check.id === 'gamefiles' && check.status === 'bad')
   const preparing = state.process?.active && state.process.kind === 'shaders'
-  const ready = shadersReady()
+  const prewarm = preparing && !!state.prewarmPath
+  const readyPipelines = preparedPipelines()
+  const ready = readyPipelines != null
   const fact = (id: string, dot: string, label: string, action: string): string => `
     <button type="button" class="fact-item clickable" id="fact-${id}" ${action}>
       <span class="dot ${dot}"></span><span>${esc(label)}</span>
@@ -161,7 +174,9 @@ function renderFactsBarInner(): string {
       !checked ? t('Runtimes') : pending.length ? t('Runtimes · {0} pending', pending.length) : t('Runtimes verified'),
       'data-tab="Runtimes"'),
     fact('shaders', preparing ? 'live' : ready ? 'ok' : 'hollow',
-      preparing ? t('Shaders · Preparing') : ready ? t('Shaders ready') : t('Shaders · Not checked'),
+      prewarm ? t('Prewarm') : preparing ? t('Shaders · Preparing') : ready
+        ? t('Shaders · Ready ({0} pipelines)', readyPipelines.toLocaleString(getLanguage()))
+        : t('Shaders · Not checked'),
       preparing || ready ? 'data-tab="Logs"' : 'popovertarget="launch-menu"'),
     fact('pc', problems ? 'warn' : state.setupChecks.length ? 'ok' : 'hollow',
       state.setupChecks.length ? t('PC recommendations · {0}', problems) : t('Review PC recommendations'), 'data-tab="Setup"'),
@@ -190,9 +205,12 @@ function renderPresetRow(): { hint: string; control: string } {
     <button type="button" class="seg-btn" role="radio" id="graphics-${item.id}" data-action="graphics-preset"
       data-profile="${item.id}" title="${esc(item.description)}" aria-checked="${item === current}"
       tabindex="${item === entry ? 0 : -1}"${state.hardwarePending ? ' disabled' : ''}>${tx(item.label)}</button>`).join('')
+  const history = presetHistory(current?.id)
+  const undo = history?.undo && !history.undo.launch.console ? history.undo : undefined
   return {
-    hint: state.hardwarePending ? t('Detecting…') : current?.description ?? t('Custom mix'),
-    control: `<div class="segmented" role="radiogroup" aria-label="${tx('Preset')}">${buttons}</div>`,
+    hint: state.config.launch.handheldMode ? t('Handheld mode') : state.hardwarePending ? t('Detecting…') : current?.description ?? t('Custom mix'),
+    control: `<div class="segmented" role="radiogroup" aria-label="${tx('Preset')}">${buttons}</div>` +
+      (undo ? ` <button type="button" class="link-btn" data-action="undo-preset">${tx('Undo')}</button>` : ''),
   }
 }
 
@@ -228,12 +246,24 @@ function renderQuickGraphicsInner(): string {
       <div class="quick-pair">${control}</div>
       ${note}
     </div>`
+  const consoleProfile = activeConsoleProfile()
+  const lowVram = needsMoreVram('ps5-pro')
+  const consoleUndo = presetHistory()?.undo?.launch.console
+    ? `<button type="button" class="link-btn" data-action="undo-preset">${tx('Undo')}</button>` : ''
   return `${renderFitHint()}<div class="quick-grid">
     ${row(t('Preset'), preset.hint, preset.control, overrides)}
-    ${row(t('Console profile'), t('Series S uses less video memory. Series X shows more detail.'),
-      renderSegmentedHtml('option', 'console', state.config.launch.console, [
+    ${row(t('Console profile'), lowVram && consoleProfile === 'ps5-pro'
+      ? t('Needs 12 GB VRAM')
+      : t('Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM). Handheld uses tight shared-memory budgets.'),
+      renderSegmentedHtml('option', 'console', consoleProfile, [
         { value: 'series-s', label: 'Series S' }, { value: 'series-x', label: 'Series X' },
-      ]))}
+        lowVram ? { value: 'ps5-pro', label: 'PS5 Pro', title: 'Needs 12 GB VRAM' } : { value: 'ps5-pro', label: 'PS5 Pro' },
+        { value: 'handheld', label: 'Handheld' },
+      ]), consoleUndo)}
+    ${state.config.launch.handheldMode ? row(t('Handheld profile'), '', renderSegmentedHtml(
+      'option', 'handheldProfile', activeHandheldProfile(),
+      handheldProfileChoices.map(([value, label]) => ({ value, label })),
+    )) : ''}
     ${row(t('Resolution'), '', renderResolutionSelectHtml('quick-resolution'))}
     ${row(t('Upscaler'), pins?.upscaler || pins?.upscaler_mode ? pinned : displayChoice('upscaler_mode') !== settingValue('upscaler_mode') && up !== 'off'
       ? t('DLAA is unavailable with these settings. Using Quality.') : '',
@@ -280,6 +310,10 @@ function renderPlay(): string {
         </dl>
       </div>
 
+      ${renderLibrary()}
+
+      ${renderPrewarm()}
+
       <section class="quick-card" aria-label="${tx('Settings profile')}">
         <div class="section-head">
           <label class="section-title" for="play-profile">${tx('Settings profile')}</label>
@@ -306,6 +340,7 @@ function renderPlay(): string {
 
 const playPage: Page = {
   render: renderPlay, restoreFocus: true,
+  mounted() { hydrateLibraryArt() },
   update() {
     if (showFirstRun()) updateFirstRunActions()
     updateFactsBar()

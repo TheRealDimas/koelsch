@@ -1,0 +1,409 @@
+/* Local game-copy library shelf on the Play page. */
+
+.library-shelf {
+  padding: 14px 18px 16px;
+}
+
+.library-head {
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 11px;
+}
+
+.library-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.library-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--well);
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.library-sort {
+  flex: none;
+  padding: 2px;
+  gap: 1px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--well);
+}
+
+.library-sort .seg-btn {
+  min-height: 26px;
+  padding: 2px 11px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.copy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(248px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.copy-card {
+  position: relative;
+  min-height: 112px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 34%, var(--bg-elevated));
+  box-shadow: none;
+  overflow: hidden;
+  transition: border-color 160ms var(--ease), background 160ms var(--ease);
+}
+
+.copy-card::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 3px;
+  background: var(--border);
+  transition: background 160ms var(--ease);
+}
+
+.copy-card:not(.copy-add):hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--surface) 58%, var(--bg-elevated));
+}
+
+.copy-card.is-active {
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--border));
+  background:
+    linear-gradient(118deg, color-mix(in srgb, var(--accent) 11%, var(--bg-elevated)), color-mix(in srgb, var(--surface) 30%, var(--bg-elevated)) 62%);
+}
+
+.copy-card.is-active::before {
+  background: var(--accent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 46%, transparent);
+}
+
+.copy-select {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  height: 100%;
+  min-height: 110px;
+  padding: 13px 16px 12px 18px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.copy-art {
+  display: none;
+  position: relative;
+  width: calc(100% + 34px);
+  height: 92px;
+  margin: -13px -16px 2px -18px;
+  overflow: hidden;
+  background: var(--copy-backdrop, var(--well));
+}
+
+.copy-art.has-art {
+  display: block;
+}
+
+.copy-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.copy-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, transparent 45%, color-mix(in srgb, var(--bg-elevated) 82%, transparent));
+  pointer-events: none;
+}
+
+.copy-card.is-active .copy-art::after {
+  background: linear-gradient(to bottom, transparent 45%, color-mix(in srgb, var(--accent) 14%, var(--bg-elevated)));
+}
+
+.copy-shaders {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--well);
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.copy-shaders.ready {
+  border-color: color-mix(in srgb, var(--ok) 38%, var(--border));
+  color: var(--ok);
+}
+
+.copy-shaders.partial,
+.copy-shaders.needed {
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--border));
+  color: var(--warn);
+}
+
+.copy-select:focus-visible {
+  outline-offset: -3px;
+}
+
+.copy-title {
+  display: -webkit-box;
+  max-width: 100%;
+  padding-inline-end: 58px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 750;
+  line-height: 1.25;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.copy-path {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+  user-select: text;
+}
+
+.copy-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  width: 100%;
+  margin-top: auto;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.copy-console {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--well);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--fg-muted);
+}
+
+.copy-card.is-active .copy-console {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  color: var(--fg);
+}
+
+.copy-played {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  margin-inline-start: auto;
+  padding: 0 8px 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.copy-active-icon {
+  display: inline-flex;
+}
+
+.copy-active-icon svg {
+  width: 11px;
+  height: 11px;
+}
+
+.copy-actions {
+  position: absolute;
+  top: 7px;
+  inset-inline-end: 7px;
+  display: flex;
+  gap: 2px;
+}
+
+.copy-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-subtle);
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.copy-card:hover .copy-action,
+.copy-action:focus-visible {
+  opacity: 1;
+}
+
+.copy-action svg {
+  width: 14px;
+  height: 14px;
+}
+
+.copy-action:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--fg);
+}
+
+.copy-action.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+
+.copy-add {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 16px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.copy-add::before {
+  display: none;
+}
+
+.copy-add:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--fg);
+}
+
+.copy-add:focus-visible {
+  outline-offset: -3px;
+}
+
+.copy-add-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.copy-add-plus svg {
+  width: 16px;
+  height: 16px;
+}
+
+.copy-add-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.copy-add-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.copy-add-hint {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--fg-muted);
+}
+
+.copy-rename {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 9px;
+  min-height: 110px;
+  padding: 14px 14px 12px 18px;
+}
+
+.copy-rename-input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+}
+
+.copy-rename-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.copy-rename .btn {
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copy-card,
+  .copy-card::before {
+    transition: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .copy-grid {
+    grid-template-columns: 1fr;
+  }
+}

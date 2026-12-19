@@ -7,7 +7,7 @@ import ts from 'typescript'
 import { launcherScript, modules, statements } from './launcher-source.mjs'
 import {
   upscalingTabFields, titleSwitchOff, decorationResolution,
-  launchFields, dualsenseFields, advancedEngineFields, graphicsTabFields, friendlyDescriptions, allowsNative, defaultUpscalerMode, renderDimensions, segmentedTitleControls,
+  launchFields, dualsenseFields, advancedEngineFields, graphicsTabFields, friendlyDescriptions, allowsNative, defaultUpscalerMode, renderDimensions, segmentedTitleControls, titleRowOverrides,
   advancedGroups, runtimeHighlights, keybindGroups, sprintModeOptions, promptStyleOptions, autoCenterOptions, hdrSliderFields, autoPadLayoutControl, pathsReady,
 } from '../src/controls.ts'
 import { getLanguage, LAUNCHER_LANGUAGES, setLanguage, systemLocale, t } from '../src/i18n.ts'
@@ -161,7 +161,7 @@ test('texture controls explain defaults and retain numeric values in every langu
     setLaunchOptionValue(key, value) { launch[key] = value },
     getFieldDimState: () => ({ disabled: false }), isLaunchModified: () => false,
     isTitleModified: () => false, isBinarySwitchDef: () => false, percentageKeys: new Set(),
-    titleSwitchOff, segmentedTitleControls, friendlyDescriptions, decorationResolution, hdrSliderFields,
+    titleSwitchOff, segmentedTitleControls, friendlyDescriptions, titleRowOverrides, decorationResolution, hdrSliderFields,
     t, esc, tx: (...args) => esc(t(...args)),
   }
   runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), state)
@@ -330,7 +330,7 @@ test('Frame Warp and reach show localized requirements and preserve degree choic
   const state = {
     config: { launch: {} }, isNvidiaGpu: () => true, settingValue: value, displayChoice: value,
     isTitleModified: () => false, isBinarySwitchDef: () => false, percentageKeys: new Set(),
-    titleSwitchOff, segmentedTitleControls, friendlyDescriptions, hdrSliderFields, TITLE_CASE: {}, icons: {},
+    titleSwitchOff, segmentedTitleControls, friendlyDescriptions, titleRowOverrides, hdrSliderFields, TITLE_CASE: {}, icons: {},
     t, esc, tx: (...args) => esc(t(...args)), renderSwitch,
   }
   runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), state)
@@ -366,7 +366,7 @@ test('Frame Warp and reach show localized requirements and preserve degree choic
 test('the Play page keeps preparation results and cancellation available while the data folder needs setup', () => {
   const render = statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'renderPlay')
   const state = {
-    tx: esc, icons: {}, renderFactsBarInner: () => '', renderFirstRunSetup: () => 'SETUP',
+    tx: esc, icons: {}, renderFactsBarInner: () => '', renderFirstRunSetup: () => 'SETUP', renderLibrary: () => '', renderPrewarm: () => '',
     showFirstRun: () => !state.ready || state.firstRunPending,
     renderQuickGraphicsInner: () => 'QUICK', renderProfileSelect: id => '<select id="' + id + '"></select>',
   }
@@ -563,7 +563,7 @@ function requiredMessages() {
     "Enabled in Windows settings. The current state could not be checked.",
     "Disabled in Windows settings. The current state could not be checked.",
     "The driver's shader heap is raised for koelsch.exe (fewer 0x887A0005 device resets).",
-    "Missing shader-replace folder next to koelsch.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
+    "Missing shader-replace folder next to koelsch.exe. Extract the full koelsch-win64.zip archive (including shader-replace) into one folder.",
     "Downloading official archive",
     "Verifying archive files",
     "Installing verified files",
@@ -1017,7 +1017,7 @@ test('Play: the missing shader-replace launch error is localized and keeps its p
   assert.ok(literal, 'The launch environment no longer sends this message')
   const path = 'F:\\Games (SSD)\\KOELSCH\\shader-replace'
   const message = literal.replace('{}', path)
-  const key = 'Missing shader-replace folder next to koelsch.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.'
+  const key = 'Missing shader-replace folder next to koelsch.exe. Extract the full koelsch-win64.zip archive (including shader-replace) into one folder.'
   await setLanguage('en', null)
   assert.equal(backendText(message), message)
   for (const code of languages) {
@@ -1040,7 +1040,7 @@ test('Play: the first shader scan line is not shown as raw tool output', async (
 test('Updater: a failed download is not shown as a download in progress', async () => {
   // main.rs formats the context chain as "outer: cause" in its IPC reply.
   const contexts = [...read('../src-tauri/src/updater.rs').matchAll(/\.context\("(Downloading [^"]+)"\)/g)].map(match => match[1])
-  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading vodka-win64.zip'))
+  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading koelsch-win64.zip'))
   const cause = 'error sending request for url (https://example.invalid/file)'
   for (const code of languages) {
     await setLanguage(code, null)

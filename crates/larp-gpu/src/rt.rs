@@ -3484,8 +3484,28 @@ struct Job {
 /// it lies in, when its host size fits the range the title gave it ([`placed`], decided here,
 /// where no lock of the layer is held: the arena's entries take a lock of the title's), with
 /// the scratch the title gave it ([`title_scratch`]).
+fn gpu_extension_hook() {
+    if crate::nvidia::env_or_active("LARP_MEGA_GEOMETRY", false, crate::nvidia::Switch::MegaGeometry) {
+        static MEGA: std::sync::Once = std::sync::Once::new();
+        MEGA.call_once(|| {
+            tracing::info!(
+                "RTX Mega Geometry: acceleration-structure build/update hook; the title has no cluster geometry data, standard BLAS/TLAS builds continue"
+            );
+        });
+    }
+    if crate::nvidia::env_or_active("LARP_OMM_DMM", false, crate::nvidia::Switch::OmmDmm) {
+        static OMM: std::sync::Once = std::sync::Once::new();
+        OMM.call_once(|| {
+            tracing::info!(
+                "RTX OMM/DMM: geometry-descriptor hook; the title supplies triangle geometries only, standard geometry descriptions continue"
+            );
+        });
+    }
+}
+
 pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let count = u64::from(count.min(4096));
+    gpu_extension_hook();
     if off() {
         ready();
         answer_off(list, count, descs as u64);
@@ -3678,6 +3698,7 @@ fn answer_off(list: usize, count: u64, descs: u64) {
 /// cpu)`: full builds from the descriptions' inputs. Diagnostics builds also count the opaque
 /// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
 pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const u64) {
+    gpu_extension_hook();
     if off() {
         ready();
         return;
@@ -6505,6 +6526,7 @@ fn pass(device: &ID3D12Device, what: &str, source: &str, shape: &RootShape) -> O
     params.extend((0..shape.srvs).map(|r| crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, r)));
     params.extend((0..shape.uavs).map(|r| crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, r)));
     let root = crate::host::root_signature_from_params(device, &params).ok()?;
+    let _ = crate::nvapi::ser_prepare(device);
     // SAFETY: the blob's own bytes; the root signature outlives the call.
     let pso = unsafe {
         let bytes = std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize());

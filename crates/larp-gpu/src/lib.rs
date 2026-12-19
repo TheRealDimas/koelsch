@@ -27,6 +27,12 @@ mod barriers;
 mod byteviews;
 mod cullfirst;
 pub mod nvprofile;
+pub mod nvidia;
+mod nvapi;
+/// Whether this build has NVIDIA Aftermath crash dumps (`aftermath` feature).
+pub fn aftermath_built() -> bool {
+    cfg!(feature = "aftermath")
+}
 mod pix;
 mod made;
 mod heaps;
@@ -59,6 +65,8 @@ pub mod dlssfg;
 pub mod framewarp;
 pub mod rr;
 pub(crate) mod mip_bias;
+pub mod amd;
+pub mod antilag;
 pub mod ffx;
 pub mod fsr;
 pub mod xess;
@@ -104,6 +112,7 @@ pub mod query;
 pub mod queue;
 mod queues;
 pub mod reflex;
+pub mod rtx_runtime;
 pub mod streamline;
 pub mod regions;
 mod residency;

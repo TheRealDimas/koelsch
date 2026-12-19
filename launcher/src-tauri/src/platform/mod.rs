@@ -31,7 +31,8 @@ pub(crate) fn authorize_update() -> Reply<()> {
     }
 }
 pub(crate) fn runtime_allowed(id: &str) -> bool {
-    cfg!(windows) || id != "agility"
+    cfg!(windows)
+        || !matches!(id, "agility" | "ntc" | "rtxio" | "aftermath" | "nvapi")
 }
 
 #[derive(Serialize)]
@@ -62,7 +63,7 @@ pub(crate) fn capabilities(base: &Path, c: &Config) -> Capabilities {
     let root = c.paths.larp_exe.parent().map(Path::to_owned);
     let facts = Capabilities {
         update_mode: "automatic",
-        archive: "vodka-win64.zip",
+        archive: "koelsch-win64.zip",
         profile: true,
         agility: true,
         shortcut: true,

@@ -509,6 +509,8 @@ impl CopyBatch {
             // SAFETY: one open copy list on its own lease, retained below.
             let sent = unsafe {
                 crate::submitzones::host(|| -> windows::core::Result<()> {
+                    #[cfg(feature = "aftermath")]
+                    crate::aftermath::mark_list(&list, "copy queue command list");
                     list.Close()?;
                     crate::residency::execute(&host.copy_queue, &[Some((*list).clone())]);
                     Ok(())
@@ -2313,6 +2315,25 @@ mod device_startup_tests {
     }
 
     #[test]
+    fn amd_toggles_reach_vrs_and_dred_decisions() {
+        use super::{dred_marks_requested, hardware_dred_requested, vrs_requested};
+        assert!(vrs_requested(false, true));
+        assert!(vrs_requested(true, false));
+        assert!(!vrs_requested(false, false));
+        let empty: Option<&std::ffi::OsStr> = None;
+        let hw = Some(std::ffi::OsStr::new("hw"));
+        let on = Some(std::ffi::OsStr::new("1"));
+        assert!(hardware_dred_requested(empty, true));
+        assert!(hardware_dred_requested(hw, false));
+        assert!(!hardware_dred_requested(empty, false));
+        assert!(dred_marks_requested(empty, true));
+        assert!(dred_marks_requested(hw, true));
+        assert!(dred_marks_requested(on, false));
+        assert!(!dred_marks_requested(empty, false));
+        assert!(!dred_marks_requested(hw, false));
+    }
+
+    #[test]
     fn a_failed_feature_query_is_not_an_unsupported_feature() {
         let failed = check_barrier_support(Err(failure(0x8000_4005).error)).err().unwrap();
         assert!(!failed.missing_barriers);
@@ -2434,6 +2455,7 @@ fn checked_device(
             #[cfg(feature = "aftermath")]
             crate::aftermath::enable();
             crate::nvprofile::apply();
+            crate::rtx_runtime::probe();
         });
     }
     // SAFETY: a hardware adapter and feature buffers of the indicated sizes.
@@ -2721,6 +2743,10 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         };
         let policy = crate::vendor::init(desc.VendorId, desc.DeviceId, name, wave, || umd);
         let (driver_umd, release) = driver_labels(desc.VendorId, umd);
+        if usage == HostUse::Gameplay && umd.is_some_and(|v| v != 0) {
+            let version = release.as_ref().map_or_else(|| driver_umd.clone(), |v| format!("{driver_umd} (NVIDIA {v})"));
+            crate::cardmem::observe_adapter(name, version, desc.VendorId);
+        }
         tracing::info!(
             name = %name.replace(char::is_control, " "),
             luid = %adapter_luid(&desc),
@@ -2744,6 +2770,9 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             #[cfg(feature = "aftermath")]
             crate::aftermath::initialize(&device);
         }
+        if crate::vendor::on_amd() {
+            crate::amd::prepare_host(&device, wave);
+        }
         // The runtime's background work (the driver compiling shaders again
         // on the "D3D Background Thread"s, for minutes after pipelines were
         // made or loaded) is left as it is: while those threads ran, the
@@ -2753,8 +2782,13 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
+        let nvidia = crate::vendor::on_nvidia();
+        crate::nvapi::low_latency_queue_hint(&device);
+        crate::nvapi::work_graphs_supported(&device);
+        let graphics_priority = crate::queues::graphics_priority(nvidia);
         let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            Priority: graphics_priority,
             ..Default::default()
         })?;
         let compute: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -3040,6 +3074,8 @@ pub(crate) struct HostList {
     /// True when this host list is backed by a `D3D12_COMMAND_LIST_TYPE_COMPUTE`
     /// allocator (`LARP_ASYNC_COMPUTE=1`).
     pub(crate) compute: bool,
+    /// Whether the Tier 2 shading-rate image is already bound on this list.
+    pub(crate) vrs_bound: std::sync::atomic::AtomicBool,
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
     /// Copies the list holds (`Deferred::copies_held`), each at the place
@@ -3227,10 +3263,14 @@ impl SubmissionTail<'_> {
         match self {
             Self::Title(title) => title.finish_pending_close(),
             Self::CopyBack(owner, list) => {
+                #[cfg(feature = "aftermath")]
+                crate::aftermath::mark_list(list, "copy-back command list");
                 owner.close_behind(list);
                 lists.push(Some((*list).clone().into()));
             }
             Self::Prelude(compute, small) => {
+                #[cfg(feature = "aftermath")]
+                crate::aftermath::mark_list(&small.1, "submission prelude");
                 // SAFETY: this thread owns the open list and its allocator lease.
                 let closed = unsafe { small.1.Close() }.and_then(|()| small.1.cast());
                 match closed {
@@ -4097,19 +4137,28 @@ fn record_twin_copy(
     true
 }
 
-/// Whether device-removed data is on (`LARP_D3D12_DRED`, in every
-/// build): the runtime keeps each list's commands by kind and how far the
-/// card came in it, and names what a faulting address lies in. A diagnostics
-/// build notes every command for it ([`HostList::note_op`]); a build
-/// without, the program of each of the title's draws and dispatches
-/// ([`HostList::note_program`]), so the report of either names the programs
-/// the card stood in.
+/// Whether device-removed data markers are on (`LARP_D3D12_DRED`, in every
+/// build, or AMD's launcher RGD diagnostics switch): the runtime keeps each
+/// list's commands by kind and how far the card came in it, and names what a
+/// faulting address lies in. A diagnostics build notes every command for it
+/// ([`HostList::note_op`]); a build without, the program of each of the
+/// title's draws and dispatches ([`HostList::note_program`]), so the report
+/// of either names the programs the card stood in. RGD's switch also emits
+/// the existing D3D12/PIX markers so RGD's execution marker tree has names.
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var_os("LARP_D3D12_DRED")
-            .is_some_and(|v| !v.to_string_lossy().trim().eq_ignore_ascii_case("hw"))
+        dred_marks_requested(
+            std::env::var_os("LARP_D3D12_DRED").as_deref(),
+            crate::amd::rgd_crash_diagnostics_enabled(),
+        )
     })
+}
+
+/// Markers are on for any explicit `LARP_D3D12_DRED` value except `hw`
+/// (hardware-only), and for AMD's RGD diagnostics switch.
+fn dred_marks_requested(dred: Option<&std::ffi::OsStr>, rgd: bool) -> bool {
+    rgd || dred.is_some_and(|v| !v.to_string_lossy().trim().eq_ignore_ascii_case("hw"))
 }
 
 /// Hardware DRED (auto-breadcrumbs + page-fault allocation data + resource
@@ -4117,7 +4166,23 @@ pub(crate) fn dred_on() -> bool {
 /// enabled by either `LARP_D3D12_DRED=1` or `LARP_D3D12_DRED=hw`.
 pub(crate) fn dred_hw_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").is_some())
+    *ON.get_or_init(|| {
+        hardware_dred_requested(
+            std::env::var_os("LARP_D3D12_DRED").as_deref(),
+            crate::amd::rgd_crash_diagnostics_enabled(),
+        )
+    })
+}
+
+/// Hardware DRED for the explicit switch or AMD's launcher RGD diagnostics
+/// switch, which asks the driver for auto-breadcrumb and page-fault data.
+fn hardware_dred_requested(dred: Option<&std::ffi::OsStr>, rgd: bool) -> bool {
+    dred.is_some() || rgd
+}
+
+/// Whether either vendor's switch asks the existing Tier 2 VRS path on.
+fn vrs_requested(nvidia: bool, amd: bool) -> bool {
+    nvidia || amd
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -9625,6 +9690,205 @@ impl Host {
         DEVICE.get_or_init(|| self.device.cast().ok()).as_ref()
     }
 
+    /// Binds the Tier 2 VRS shading-rate image on `list` once per list when
+    /// `nvidia_vrs_tier2` or `LARP_VRS_TIER2` (or AMD's launcher VRS switch)
+    /// is on and the device has Tier 2.
+    pub(crate) fn bind_vrs(&self, list: &HostList) {
+        if list.compute || list.vrs_bound.load(Ordering::Relaxed) {
+            return;
+        }
+        static ON: OnceLock<bool> = OnceLock::new();
+        let on = *ON.get_or_init(|| {
+            vrs_requested(
+                crate::nvidia::env_or_active("LARP_VRS_TIER2", false, crate::nvidia::Switch::VrsTier2),
+                crate::amd::ray_denoiser_vrs_enabled(),
+            )
+        });
+        if !on {
+            return;
+        }
+        let Some(image) = self.vrs_image() else { return };
+        let Ok(list5) = list.list.cast::<windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList5>() else {
+            return;
+        };
+        // SAFETY: a live graphics list and a shading-rate image in
+        // SHADING_RATE_SOURCE state. All texels are 1x1.
+        unsafe {
+            let combiners = [
+                windows::Win32::Graphics::Direct3D12::D3D12_SHADING_RATE_COMBINER_PASSTHROUGH,
+                windows::Win32::Graphics::Direct3D12::D3D12_SHADING_RATE_COMBINER_PASSTHROUGH,
+            ];
+            list5.RSSetShadingRate(
+                windows::Win32::Graphics::Direct3D12::D3D12_SHADING_RATE_1X1,
+                Some(combiners.as_ptr()),
+            );
+            list5.RSSetShadingRateImage(image);
+        }
+        list.vrs_bound.store(true, Ordering::Relaxed);
+    }
+
+    /// A 1x1 shading-rate image for Tier 2 VRS, made once per device.
+    fn vrs_image(&self) -> Option<&'static windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+        static IMAGE: OnceLock<Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>> =
+            OnceLock::new();
+        IMAGE.get_or_init(|| self.make_vrs_image()).as_ref()
+    }
+
+    fn make_vrs_image(&self) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UINT;
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
+        // SAFETY: writes `options` of the given size.
+        let ok = unsafe {
+            self.device
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS6,
+                    (&raw mut options).cast(),
+                    size_of_val(&options) as u32,
+                )
+                .is_ok()
+        };
+        let tier2 = ok
+            && options.VariableShadingRateTier.0
+                >= D3D12_VARIABLE_SHADING_RATE_TIER_2.0;
+        if !tier2 {
+            tracing::info!(
+                supported = false,
+                "host device: VRS Tier 2 shading-rate image unavailable"
+            );
+            return None;
+        }
+        let tile = options.ShadingRateImageTileSize.max(8);
+        let tiles = (4096 / tile).clamp(1, 256);
+        let (width, height) = (tiles, tiles);
+        let row_pitch = width.next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let upload_size = row_pitch * height;
+        let default_heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        };
+        let upload_heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_UPLOAD,
+            ..Default::default()
+        };
+        let tex_desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Alignment: 0,
+            Width: u64::from(width),
+            Height: height,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R8_UINT,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+        };
+        let buf_desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Alignment: 0,
+            Width: u64::from(upload_size),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+        };
+        // SAFETY: plain D3D12 creation of a default texture, an upload
+        // buffer and then a one-time copy into SHADING_RATE_SOURCE state.
+        unsafe {
+            let mut texture: Option<ID3D12Resource> = None;
+            self.device
+                .CreateCommittedResource(
+                    &default_heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &tex_desc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    None,
+                    &mut texture,
+                )
+                .ok()?;
+            let texture = texture?;
+            let mut upload: Option<ID3D12Resource> = None;
+            self.device
+                .CreateCommittedResource(
+                    &upload_heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &buf_desc,
+                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                    None,
+                    &mut upload,
+                )
+                .ok()?;
+            let upload = upload?;
+            let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
+            upload.Map(0, None, Some(&mut mapped)).ok()?;
+            std::ptr::write_bytes(mapped.cast::<u8>(), 0, upload_size as usize);
+            upload.Unmap(0, None);
+            let list = self.new_list().ok()?;
+            let to_copy = D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                        pResource: std::mem::ManuallyDrop::new(Some(texture.clone())),
+                        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                        StateBefore: D3D12_RESOURCE_STATE_COMMON,
+                        StateAfter: D3D12_RESOURCE_STATE_COPY_DEST,
+                    }),
+                },
+            };
+            let to_src = D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                        pResource: std::mem::ManuallyDrop::new(Some(texture.clone())),
+                        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                        StateBefore: D3D12_RESOURCE_STATE_COPY_DEST,
+                        StateAfter: D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE,
+                    }),
+                },
+            };
+            list.list.ResourceBarrier(&[to_copy]);
+            let dst = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(texture.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let src = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(upload.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 0,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                            Format: DXGI_FORMAT_R8_UINT,
+                            Width: width,
+                            Height: height,
+                            Depth: 1,
+                            RowPitch: row_pitch,
+                        },
+                    },
+                },
+            };
+            list.list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+            list.list.ResourceBarrier(&[to_src]);
+            list.note_gpu_work();
+            list.keep(&upload);
+            list.close();
+            self.execute(&[&list]);
+            tracing::info!(
+                width,
+                height,
+                tile,
+                "host device: VRS Tier 2 shading-rate image ready (all 1x1)"
+            );
+            Some(texture)
+        }
+    }
+
     /// Whether the host GPU supports the depth bounds test; logged once.
     pub(crate) fn depth_bounds(&self) -> bool {
         static BOUNDS: OnceLock<bool> = OnceLock::new();
@@ -9758,6 +10022,7 @@ impl Host {
                 list,
                 list7,
                 compute: is_compute,
+                vrs_bound: std::sync::atomic::AtomicBool::new(false),
                 deferred: Mutex::default(),
                 held_lately: std::array::from_fn(|_| HeldSet::default()),
                 used_lately: std::array::from_fn(|_| UsedSet::default()),
@@ -14301,6 +14566,10 @@ impl HostList {
                 self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
             }
         }
+        #[cfg(feature = "aftermath")]
+        if self.has_gpu_work() {
+            crate::aftermath::mark_list(&self.list, "host command list");
+        }
     }
 
     fn close_inline(&self) {
@@ -14397,6 +14666,7 @@ impl HostList {
     fn clear(&self) {
         self._alive.used();
         self.id.store(fresh_id(), Ordering::Relaxed);
+        self.vrs_bound.store(false, Ordering::Relaxed);
         self.gpu_work.store(GPU_EMPTY, Ordering::Relaxed);
         let dirty = self.dirty.swap(0, Ordering::Relaxed);
         if dirty & DIRTY_SYNCED_TWIN != 0 {
@@ -19098,36 +19368,50 @@ impl Host {
     }
 
     /// [`Host::uav_buffer_in_heap`] in card memory the CPU maps
-    /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`, where the host has it), the buffer
-    /// mapped: what the CPU writes there the card reads in place, with no
-    /// copy (`LARP_HEAP_DIRECT=1`, `crate::heapfeed`; LarpCity #5707). `None`
-    /// where the host has no such heaps (Windows 11 before 24H2, or no large
-    /// BAR), or one could not be made or mapped: the caller then makes the
-    /// default one and feeds it through the copy queue.
+    /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`, where the host has it; else NVAPI's
+    /// CPU-visible video-memory heap where `NvAPI_D3D12_CreateHeap2` offers
+    /// one), the buffer mapped: what the CPU writes there the card reads in
+    /// place, with no copy (`LARP_HEAP_DIRECT=1`, `crate::heapfeed`; LarpCity
+    /// #5707). `None` where the host has no such heaps (Windows 11 before
+    /// 24H2, or no large BAR), or one could not be made or mapped: the caller
+    /// then makes the default one and feeds it through the copy queue.
     pub(crate) fn uav_buffer_in_mapped_heap(
         &self,
         pool: Pool,
         size: u64,
     ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
-        if !crate::heapfeed::mapped_heap_allowed(self.card_mapped_supported()) {
+        let upload_heaps = self.card_mapped_supported();
+        let cpu_visible_vidmem = crate::nvapi::cpu_visible_heap_available(&self.device);
+        if !crate::heapfeed::mapped_heap_allowed(upload_heaps || cpu_visible_vidmem) {
             return None;
         }
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
-        let desc = D3D12_HEAP_DESC {
-            SizeInBytes: size.max(1),
-            Properties: D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
-                ..Default::default()
-            },
-            Alignment: 0,
-            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+        let mut heap = if upload_heaps {
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: size.max(1),
+                Properties: D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
+                    ..Default::default()
+                },
+                Alignment: 0,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            // SAFETY: plain creation.
+            let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
+            if let Err(error) = &made {
+                tracing::debug!(%error, size, "host buffers: GPU upload heap refused; trying an NVAPI CPU-visible heap");
+            }
+            made.ok().and(heap)
+        } else {
+            None
         };
-        let mut heap: Option<ID3D12Heap> = None;
-        // SAFETY: plain creation.
-        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
-        let Some(heap) = made.ok().and(heap) else {
+        if heap.is_none() && cpu_visible_vidmem {
+            heap = crate::nvapi::create_cpu_visible_heap(&self.device, size);
+        }
+        let Some(heap) = heap else {
             tracing::warn!(size, "host buffers: no heap in card memory the CPU maps for an unordered-access buffer");
             return None;
         };

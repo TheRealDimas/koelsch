@@ -1374,6 +1374,7 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
     #[cfg(feature = "diagnostics")]
     larp_gpu::ticks::entered();
+    larp_gpu::antilag::tick_start();
     larp_hle::reflex::tick_begin();
     #[cfg(feature = "diagnostics")]
     larp_gpu::ticks::calling();

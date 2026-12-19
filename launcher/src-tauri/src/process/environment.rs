@@ -69,6 +69,15 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DATA_DIR",
     "LARP_DLSS_PATH",
     "LARP_FSR_PATH",
+    "LARP_AMD_FIDELITYFX_PATH",
+    "LARP_AMD_ANTILAG2_PATH",
+    "LARP_AMD_AGS_PATH",
+    "LARP_AMD_FSR_FG",
+    "LARP_AMD_ANTILAG2",
+    "LARP_AMD_RAY_DENOISER_VRS",
+    "LARP_AMD_AGS_WAVE64",
+    "LARP_AMD_AGS_DEPTH_BOUNDS_SAM",
+    "LARP_AMD_RGD_DIAGNOSTICS",
     "LARP_XESS_PATH",
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
@@ -90,6 +99,17 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_NO_TEARING",
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
+    "LARP_ASYNC_PRIORITY",
+    "LARP_NTC",
+    "LARP_RTX_IO",
+    "LARP_WORK_GRAPHS",
+    "LARP_MEGA_GEOMETRY",
+    "LARP_OMM_DMM",
+    "LARP_SER",
+    "LARP_DIRECT_QUEUE_PSO",
+    "LARP_DRS_AUTO_TUNING",
+    "LARP_FAST_CLEAR_DEPTH_BOUNDS",
+    "LARP_VRS_TIER2",
     "LARP_WEATHER_FIX",
     "LARP_RAIN_FIX",
     "LARP_DS_TRIGGERS",
@@ -99,6 +119,8 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_MIP_BIAS",
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
+    "LARP_HANDHELD",
+    "LARP_HANDHELD_PROFILE",
 ];
 
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
@@ -109,6 +131,7 @@ pub(crate) fn is_managed_larp_env(upper_name: &str) -> bool {
     MANAGED_LARP_ENV_KEYS.contains(&upper_name)
         || SETTINGS
             .iter()
+            .filter(|def| !def.f10_only())
             .filter_map(|def| def.env)
             .any(|key| key.eq_ignore_ascii_case(upper_name))
 }
@@ -193,12 +216,125 @@ pub(super) fn build(
         );
         #[cfg(windows)]
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to koelsch.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to koelsch.exe ({}). Extract the full koelsch-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
     child.env("LARP_SHADER_REPLACE", dir);
     let launch = &config.launch;
+    // Pipeline compilation switches must match Play so warm manifests and PSO
+    // blob identities name the same pipelines. Set them before the Shaders
+    // early returns below.
+    if launch.nvidia_ser {
+        child.env("LARP_SER", "1");
+    }
+    if launch.nvidia_ntc {
+        child.env("LARP_NTC", "1");
+    }
+    if launch.nvidia_rtx_io {
+        child.env("LARP_RTX_IO", "1");
+    }
+    if launch.nvidia_work_graphs {
+        child.env("LARP_WORK_GRAPHS", "1");
+    }
+    if launch.nvidia_mega_geometry {
+        child.env("LARP_MEGA_GEOMETRY", "1");
+    }
+    if launch.nvidia_omm_dmm {
+        child.env("LARP_OMM_DMM", "1");
+    }
+    if launch.nvidia_fast_clear_depth_bounds {
+        child.env("LARP_FAST_CLEAR_DEPTH_BOUNDS", "1");
+    }
+    if launch.nvidia_vrs_tier2 {
+        child.env("LARP_VRS_TIER2", "1");
+    }
+    if launch.nvidia_direct_queue_pso {
+        child.env("LARP_DIRECT_QUEUE_PSO", "1");
+    }
+    if launch.nvidia_drs_auto_tuning {
+        child.env("LARP_DRS_AUTO_TUNING", "1");
+    }
+    if launch.amd_fsr_frame_gen {
+        child.env("LARP_AMD_FSR_FG", "1");
+    }
+    if launch.amd_antilag2 {
+        child.env("LARP_AMD_ANTILAG2", "1");
+    }
+    if launch.amd_ray_denoiser_vrs {
+        child.env("LARP_AMD_RAY_DENOISER_VRS", "1");
+    }
+    if launch.amd_ags_wave64 {
+        child.env("LARP_AMD_AGS_WAVE64", "1");
+    }
+    if launch.amd_ags_depth_bounds_sam {
+        child.env("LARP_AMD_AGS_DEPTH_BOUNDS_SAM", "1");
+    }
+    if launch.amd_rgd_crash_diagnostics {
+        child.env("LARP_AMD_RGD_DIAGNOSTICS", "1");
+    }
+    if launch.handheld_mode {
+        // Handheld profiles cap pipeline and prewarm workers so APU thermals and
+        // fan noise stay in check; the runtime also reads these for pacing.
+        child
+            .env("LARP_HANDHELD", "1")
+            .env("LARP_HANDHELD_PROFILE", &launch.handheld_profile)
+            .env(
+                "LARP_PIPELINE_WORKERS",
+                handheld_worker_cap(&launch.handheld_profile).to_string(),
+            );
+    }
+    if launch.amd_fsr_frame_gen || launch.amd_ray_denoiser_vrs {
+        let fidelityfx_dir = resolve_runtime_dir(
+            root,
+            &paths.game_dir,
+            "amd-fidelityfx",
+            "amd_fidelityfx_dx12.dll",
+        )
+        .or_else(|| {
+            resolve_runtime_dir(
+                root,
+                &paths.game_dir,
+                "amd-fidelityfx",
+                "ffx_fsr3_x64.dll",
+            )
+        })
+        .unwrap_or_else(|| root.join("amd-fidelityfx"));
+        child.env(
+            "LARP_AMD_FIDELITYFX_PATH",
+            ctx.inherited("LARP_AMD_FIDELITYFX_PATH")
+                .unwrap_or(fidelityfx_dir.as_os_str()),
+        );
+    }
+    if launch.amd_antilag2 || launch.amd_ags_wave64 || launch.amd_ags_depth_bounds_sam || launch.amd_rgd_crash_diagnostics {
+        let antilag_dir = resolve_runtime_dir(
+            root,
+            &paths.game_dir,
+            "amd-antilag2",
+            "ffx_antilag2_x64.dll",
+        )
+        .or_else(|| resolve_runtime_dir(root, &paths.game_dir, "amd-antilag2", "amd_ags_x64.dll"))
+        .unwrap_or_else(|| root.join("amd-antilag2"));
+        let ags_dir = resolve_runtime_dir(root, &paths.game_dir, "amd-ags-rgd", "amd_ags_x64.dll")
+            .or_else(|| resolve_runtime_dir(root, &paths.game_dir, "amd-antilag2", "amd_ags_x64.dll"))
+            .unwrap_or_else(|| root.join("amd-ags-rgd"));
+        child
+            .env(
+                "LARP_AMD_ANTILAG2_PATH",
+                ctx.inherited("LARP_AMD_ANTILAG2_PATH")
+                    .unwrap_or(antilag_dir.as_os_str()),
+            )
+            .env(
+                "LARP_AMD_AGS_PATH",
+                ctx.inherited("LARP_AMD_AGS_PATH")
+                    .unwrap_or(ags_dir.as_os_str()),
+            );
+    }
+    if config.prewarm_active {
+        child.env("KOELSCH_WARM_CONTROL", paths.cache_dir.join("warm-control"));
+    } else {
+        child.env_remove("KOELSCH_WARM_CONTROL");
+    }
     if kind == Kind::Shaders {
         // Match the screen effects selected during play without requiring a writable profile.
         if paths.data_dir.is_absolute() {
@@ -275,6 +411,22 @@ pub(super) fn build(
         "fsr",
         "amd_fidelityfx_loader_dx12.dll",
     )
+    .or_else(|| {
+        resolve_runtime_dir(
+            root,
+            &paths.game_dir,
+            "amd-fidelityfx",
+            "amd_fidelityfx_dx12.dll",
+        )
+    })
+    .or_else(|| {
+        resolve_runtime_dir(
+            root,
+            &paths.game_dir,
+            "amd-fidelityfx",
+            "ffx_fsr3_x64.dll",
+        )
+    })
     .unwrap_or_else(|| root.join("fsr"));
     let xess_dir = resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess.dll")
         .or_else(|| resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess_fg.dll"))
@@ -471,6 +623,22 @@ pub(super) fn build(
 
     if kind == Kind::Shaders {
         return Ok(child);
+    }
+    // NVIDIA RTX launch switches with core consumers. Only Play uses the
+    // device queues, heaps and crash dumps; non-NVIDIA launches clear them
+    // first. NTC and RTX IO load their optional runtimes in the guarded probe,
+    // while title assets stay on the standard texture and CPU asset paths.
+    if launch.nvidia_rebar_heap_tuning {
+        child.env("LARP_HEAP_DIRECT", "1").env("LARP_OBJECT_DIRECT", "1");
+    }
+    if launch.nvidia_async_priority {
+        child.env("LARP_ASYNC_PRIORITY", "1");
+    }
+    if launch.nvidia_virtual_memory_aliasing {
+        child.env("LARP_ALIAS_SHARE", "1").env("LARP_ALIAS_TILED", "1");
+    }
+    if launch.nvidia_aftermath_diagnostics {
+        child.env("LARP_AFTERMATH", root.join("crashes"));
     }
     ctx.play(&mut child, config);
     child.args(["--console", &launch.console]);

@@ -65,9 +65,23 @@ const SPAN: usize = 64 << 10;
 /// lower P95/P99 latency on 6C/12T CPU-bound city runs. Read once.
 pub(crate) fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| requested(std::env::var("LARP_HEAP_DIRECT").ok().as_deref()))
+    *ON.get_or_init(|| {
+        direct_requested(
+            crate::nvidia::env_value("LARP_HEAP_DIRECT", true),
+            crate::nvidia::active(crate::nvidia::Switch::RebarHeapTuning),
+            crate::amd::ags_depth_bounds_sam_enabled(),
+        )
+    })
 }
 
+/// Raw environment wins; else NVIDIA's ReBAR switch; else AMD's launcher SAM
+/// switch asks for CPU-mapped card memory (only used where the device reports
+/// `GPUUploadHeapSupported`).
+fn direct_requested(env: Option<bool>, nvidia_active: Option<bool>, amd_sam: bool) -> bool {
+    env.or(nvidia_active).unwrap_or(amd_sam)
+}
+
+#[cfg(test)]
 fn requested(value: Option<&str>) -> bool {
     value.is_some_and(|v| {
         let v = v.trim();
@@ -532,6 +546,16 @@ mod tests {
     fn no_upload_heaps_falls_back_to_the_copy_queue() {
         assert!(!mapped_heap_allowed(false));
         assert!(mapped_heap_allowed(true));
+    }
+
+    #[test]
+    fn amd_sam_switch_requests_direct_heap_unless_explicitly_overridden() {
+        assert!(super::direct_requested(None, None, true));
+        assert!(!super::direct_requested(None, None, false));
+        assert!(!super::direct_requested(Some(false), None, true));
+        assert!(super::direct_requested(Some(true), None, false));
+        assert!(super::direct_requested(None, Some(true), false));
+        assert!(!super::direct_requested(None, Some(false), true));
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { esc } from './ui'
 import { views } from './views'
 import { invoke } from '@tauri-apps/api/core'
 
-const laterKey = 'vodka.updateLater'
+const laterKey = 'koelsch.updateLater'
 
 function dismissUpdate(): void {
   const version = state.updateInfo?.latestVersion

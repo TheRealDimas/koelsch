@@ -32,7 +32,7 @@ def hygiene(text, name):
     require(not BAD.search(text), "public copy: " + name)
 
 def versions(repo, version):
-    require(re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?", version), "bad version")
+    require(re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:beta|rc)(?:\.\d+)?)?", version), "bad version")
     for file, name in MANIFESTS.items():
         path = repo / file
         if name:
@@ -92,7 +92,7 @@ def provenance(build, pkg):
 def translation(dist, manifest):
     # Compare the checked private shader-manifest output with the embedded table.
     # The shader-key subcommand verifies table checksums and the source digest.
-    exe = dist / "vodka-win64/koelsch.exe"
+    exe = dist / "koelsch-win64/koelsch.exe"
     with tempfile.TemporaryDirectory() as temp:
         out = native([exe, "shader-key", "--diff", manifest.parent, "--require-equal"], cwd=temp)
     require(re.search(r"key manifest [0-9a-f]{16} profiles \S+ programs [1-9]\d*", out),
@@ -162,7 +162,7 @@ def tests(dist, results):
         ("shader_cache", ["-p", "larp-gpu", "--lib"], CACHE, True)]:
         suite_env = env
         if name == "v072_cache_compat":
-            suite_env = dict(env, VODKA_SHADER_REPLACE_DIR=str(dist / "vodka-win64/shader-replace"))
+            suite_env = dict(env, VODKA_SHADER_REPLACE_DIR=str(dist / "koelsch-win64/shader-replace"))
         results.append(cargo_suite(name, target, wanted, suite_env, exact))
 
 def prologue(path, pkg, checks):
@@ -236,7 +236,7 @@ def release(dist, evidence, output):
                 require(proof.sha(source(key)) == proof.sha(proof.local(dist, name)), "stale " + key)
             require(inspect_package(dist / ZIP, pkg["revision"], pkg["version"], True) == pkg, "stale package")
             for name in ("README.md", "CHANGELOG.md", "LICENSE"):
-                require(proof.sha(dist / "vodka-win64" / name) == proof.sha(REPO / name), "stale copy " + name)
+                require(proof.sha(dist / "koelsch-win64" / name) == proof.sha(REPO / name), "stale copy " + name)
         verify_dist()
         installer(dist, pkg)
         checks.append(proof.check(step, "release"))

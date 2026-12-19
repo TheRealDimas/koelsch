@@ -201,7 +201,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ARENA_KEEP",
     "LARP_SUBRENDER_WORKERS",
     "LARP_ASYNC_COMPUTE",
+    "LARP_ASYNC_PRIORITY",
     "LARP_ASYNC_PRELUDE_SPLIT",
+    "LARP_DRS_AUTO_TUNING",
+    "LARP_AFTERMATH",
     "LARP_CARD_CLOCK",
     "LARP_HEAP_DIRECT",
     "LARP_HEAP_SCATTER",
@@ -451,6 +454,22 @@ fn active() -> Option<&'static Loaded> {
 /// The mode of a loaded manifest; [`Mode::Off`] without one.
 pub(crate) fn mode() -> Mode {
     active().map_or(Mode::Off, |loaded| loaded.mode)
+}
+
+/// Number of validated entries in the active manifest.
+pub(crate) fn entry_count() -> usize {
+    active().map_or(0, |loaded| state(loaded).entries.len())
+}
+
+/// Manifest entries whose blob is present in the cache.
+pub(crate) fn cached_entries_on_disk() -> usize {
+    let Some(loaded) = active() else { return 0 };
+    let state = state(loaded);
+    state
+        .entries
+        .values()
+        .filter(|name| super::blobs::on_disk(&to_hex(name)))
+        .count()
 }
 
 /// The blob's name the manifest has for the title pipeline with `key`.
@@ -998,7 +1017,8 @@ mod tests {
             "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_TRIGGER_RUMBLE", "LARP_DS_HAPTICS", "LARP_DS_LIGHTBAR",
             "LARP_DS_TOUCHPAD", "LARP_DS_SDL", "LARP_OWNED", "LARP_DSTORAGE_CACHE_GB", "LARP_DSTORAGE_PRIORITY",
             "LARP_SUBRENDER_WORKERS", "LARP_ADAPTIVE_MIP_LIMITS",
-            "LARP_ASYNC_COMPUTE", "LARP_HOST_RAM_FLOOR_MB", "LARP_RECORD_PRIORITY", "LARP_TEXTURE_AT_CACHE",
+            "LARP_ASYNC_COMPUTE", "LARP_ASYNC_PRIORITY", "LARP_DRS_AUTO_TUNING", "LARP_AFTERMATH",
+            "LARP_HOST_RAM_FLOOR_MB", "LARP_RECORD_PRIORITY", "LARP_TEXTURE_AT_CACHE",
             "LARP_TITLE_PRIORITY_MAX", "LARP_CORES", "LARP_AUDIO_CORES", "LARP_AUDIO_LOGICAL_CAP",
             "LARP_AUDIO_MMCSS", "LARP_AUDIO_TIMING",
             "LARP_MIXER_CADENCE", "LARP_PIPELINE_RECOVERY", "LARP_RAIN_FIX",

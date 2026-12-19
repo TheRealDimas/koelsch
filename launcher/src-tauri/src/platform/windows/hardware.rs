@@ -89,7 +89,94 @@ pub fn detect() -> Hardware {
     } else {
         "Windows".into()
     };
-    describe(adapters(), os)
+    let mut hardware = describe(adapters(), os);
+    apply_handheld_facts(&mut hardware);
+    hardware
+}
+
+fn bios_string(name: windows::core::PCWSTR) -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let key = windows::core::w!(r"HARDWARE\DESCRIPTION\System\BIOS");
+    let mut size = 0u32;
+    // SAFETY: key and name are NUL-terminated and the first call only sizes the value.
+    let status = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ, None, None, Some(&mut size))
+    };
+    status.ok().ok()?;
+    let mut data = vec![0u16; (size as usize).div_ceil(2) + 1];
+    size = u32::try_from(std::mem::size_of_val(data.as_slice())).ok()?;
+    // SAFETY: size is the writable byte capacity of the UTF-16 buffer.
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key,
+            name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+        .ok()
+        .ok()?;
+    }
+    data.truncate(size as usize / 2);
+    Some(String::from_utf16_lossy(&data).trim_end_matches('\0').trim().to_owned())
+}
+
+fn apply_handheld_facts(hardware: &mut Hardware) {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: GetSystemPowerStatus fills the plain structure.
+    let power = unsafe {
+        let mut status = SYSTEM_POWER_STATUS::default();
+        GetSystemPowerStatus(&mut status).ok().map(|()| status)
+    };
+    if let Some(status) = power {
+        if status.BatteryLifePercent != u8::MAX {
+            hardware.battery_percent = Some(status.BatteryLifePercent.min(100));
+        }
+        if status.ACLineStatus != 255 {
+            hardware.power_plugged = Some(status.ACLineStatus == 1);
+        }
+        const NO_BATTERY: u8 = 128;
+        if status.BatteryFlag != NO_BATTERY && status.BatteryFlag != 255 {
+            hardware.battery_charging = Some(status.BatteryFlag & 8 != 0);
+        }
+    }
+    // SAFETY: GlobalMemoryStatusEx fills the sized memory structure.
+    unsafe {
+        let mut memory = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        if GlobalMemoryStatusEx(&mut memory).is_ok() {
+            hardware.memory_bytes = Some(memory.ullTotalPhys as usize);
+        }
+    }
+    let product = [
+        bios_string(windows::core::w!("SystemProductName")),
+        bios_string(windows::core::w!("BoardProduct")),
+        bios_string(windows::core::w!("SystemManufacturer")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ");
+    let battery = hardware.battery_percent.is_some()
+        || hardware.battery_charging.is_some();
+    let gpu_names = hardware
+        .gpu
+        .iter()
+        .chain(hardware.additional_adapters.iter().map(|adapter| &adapter.gpu))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if let Some(name) =
+        crate::hardware::identify_handheld(&product, Some(&gpu_names), battery)
+    {
+        hardware.handheld = true;
+        hardware.handheld_name = Some(name);
+    }
 }
 
 fn describe(adapters: Vec<Adapter>, os: String) -> Hardware {
@@ -113,6 +200,7 @@ fn describe(adapters: Vec<Adapter>, os: String) -> Hardware {
         gpu: primary.map(|card| card.gpu),
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os,
+        ..Default::default()
     }
 }
 

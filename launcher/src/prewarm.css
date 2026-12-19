@@ -1,0 +1,264 @@
+/* Prewarm controls on the Play page. */
+
+.prewarm-card {
+  padding: 16px 18px 16px;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, #94a3b8);
+  border-radius: 16px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-elevated) 86%, #1e293b) 0%, color-mix(in srgb, var(--bg-elevated) 94%, #0f172a) 100%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #f8fafc 6%, transparent), 0 8px 24px color-mix(in srgb, #020617 22%, transparent);
+}
+
+.prewarm-head {
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+}
+
+.prewarm-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.prewarm-hint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-muted);
+}
+
+.prewarm-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prewarm-level,
+.prewarm-mode {
+  flex: none;
+  padding: 2px;
+  gap: 1px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, #64748b);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--well) 84%, #0f172a);
+}
+
+.prewarm-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 14px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--border) 76%, #334155);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--well) 82%, #111827);
+}
+
+.prewarm-progress[hidden] {
+  display: none;
+}
+
+.prewarm-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.prewarm-progress-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--fg);
+}
+
+.prewarm-progress-pct {
+  font-size: 13px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.prewarm-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, #0b1220 70%, var(--well));
+  box-shadow: inset 0 1px 2px color-mix(in srgb, #020617 50%, transparent);
+}
+
+.prewarm-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 82%, #38bdf8), var(--accent));
+  transition: width 0.2s linear;
+}
+
+.prewarm-track.indeterminate .prewarm-fill {
+  width: 34% !important;
+  animation: prewarm-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes prewarm-indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
+
+.prewarm-progress-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.prewarm-count {
+  color: var(--fg);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.prewarm-metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.prewarm-metric-label {
+  color: var(--fg-muted);
+}
+
+.prewarm-progress-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.prewarm-progress-actions .btn {
+  min-width: 76px;
+}
+
+.prewarm-level .seg-btn,
+.prewarm-mode .seg-btn {
+  min-height: 26px;
+  padding: 2px 11px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.prewarm-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
+.prewarm-auto input {
+  accent-color: var(--accent);
+}
+
+.prewarm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prewarm-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 26%, var(--bg-elevated));
+}
+
+.prewarm-row.is-active {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-elevated));
+}
+
+.prewarm-art {
+  display: none;
+  flex: none;
+  width: 64px;
+  height: 40px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--copy-backdrop, var(--well));
+}
+
+.prewarm-art.has-art {
+  display: block;
+}
+
+.prewarm-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.prewarm-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.prewarm-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.prewarm-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.prewarm-status .dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-subtle);
+}
+
+.prewarm-status.ready .dot { background: var(--ok); }
+.prewarm-status.partial .dot { background: var(--warn); }
+.prewarm-status.needed .dot { background: var(--warn); }
+.prewarm-status.preparing .dot { background: var(--accent); }
+.prewarm-status.queued .dot { background: var(--fg-subtle); }
+
+.prewarm-btn {
+  flex: none;
+}
+
+@media (max-width: 560px) {
+  .prewarm-row {
+    flex-wrap: wrap;
+  }
+  .prewarm-btn {
+    margin-inline-start: auto;
+  }
+}

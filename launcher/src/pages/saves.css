@@ -13,6 +13,9 @@
   font-size: 13px;
   color: var(--fg-muted);
 }
+.saves-page .runtime-title-line .dot.hollow {
+  display: none;
+}
 .save-path {
   font-family: var(--font-mono);
   font-size: 12px;

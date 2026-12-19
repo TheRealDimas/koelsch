@@ -468,6 +468,18 @@ thread_local! {
     /// The last graphics or mesh pipeline name for the warm manifest
     /// on this thread ([`take_last_name`]).
     static LAST_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Whether the last pipeline creation on this thread loaded a cached blob.
+    static LOADED_BLOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Clears the cached-load mark before an offline warm creation.
+pub(super) fn reset_loaded_blob() {
+    LOADED_BLOB.with(|loaded| loaded.set(false));
+}
+
+/// Whether the last pipeline creation on this thread loaded its cached blob.
+pub(super) fn take_loaded_blob() -> bool {
+    LOADED_BLOB.with(|loaded| loaded.replace(false))
 }
 
 /// Takes the graphics or mesh pipeline name recorded for the warm manifest
@@ -743,12 +755,29 @@ pub(super) fn pipeline(
     kind: &str,
     create: impl Fn(Attempt<'_>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    if pass_over_if_on_disk(kind, name) {
+    let direct_pso = crate::nvidia::env_or_active(
+        "LARP_DIRECT_QUEUE_PSO",
+        false,
+        crate::nvidia::Switch::DirectQueuePso,
+    );
+    if !direct_pso && pass_over_if_on_disk(kind, name) {
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
     }
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
     let began = Instant::now();
-    let (found, replace) = match read(name) {
+    let (found, replace) = if direct_pso {
+        if let (Some(index), Some(key)) = (DISK_INDEX.get(), parse_hex(name)) {
+            index.remove(&key);
+        }
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                "pipeline blobs: direct PSO cache override on (nvidia_direct_queue_pso); cached blobs are bypassed"
+            );
+        });
+        ("direct PSO cache override".to_owned(), true)
+    } else {
+        match read(name) {
         Found::Blob(blob, source) => {
             let created = Instant::now();
             let made = {
@@ -759,6 +788,7 @@ pub(super) fn pipeline(
                 Ok(pso) => {
                     COUNTS.with_blob[kind].add(created.elapsed());
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
+                    LOADED_BLOB.with(|loaded| loaded.set(true));
                     source.accepted(&LOADED, &DISK_LOADED);
                     crate::host::trail(|| {
                         format!(
@@ -800,6 +830,7 @@ pub(super) fn pipeline(
             invalidate_indexed(name);
             COUNTS.damaged.fetch_add(1, Relaxed);
             ("its blob damaged".to_owned(), true)
+        }
         }
     };
     let created = Instant::now();

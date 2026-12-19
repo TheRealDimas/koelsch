@@ -218,6 +218,22 @@ enum Command {
         #[arg(long)]
         jobs: Option<usize>,
     },
+    /// Dynamic manifest-driven Shader & Pipeline Prewarm. The full tier
+    /// compiles every missing pipeline from the active manifest; --known
+    /// prepares the known-shader subset only.
+    Warm {
+        /// Game folder to scan for --known. Defaults to the configured game.
+        paths: Vec<PathBuf>,
+        /// Quick tier: known shaders only, not the full pipeline manifest.
+        #[arg(long)]
+        known: bool,
+        /// Worker threads. Leaves 1-2 logical CPUs free for Windows.
+        #[arg(long)]
+        jobs: Option<usize>,
+        /// Cooperative pause/resume/cancel control file.
+        #[arg(long, hide = true)]
+        control: Option<PathBuf>,
+    },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -257,7 +273,12 @@ enum Command {
     /// administrator rights, 3 nothing to do here.
     // VILauncher reports the hyphenated spelling (#668).
     #[command(visible_alias = "nv-profile")]
-    Nvprofile,
+    Nvprofile {
+        /// Also write the NVIDIA DRS auto-tuning profile (unlimited shader
+        /// cache and low-latency mode).
+        #[arg(long)]
+        drs_auto_tune: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -380,6 +401,10 @@ fn main() -> Result<()> {
             let mode = prepare_mode.unwrap_or(if pipelines { PrepareMode::Full } else { PrepareMode::Fast });
             translate::prepare_shaders(paths, mode, jobs)
         }
+        Command::Warm { paths, known, jobs, control } => {
+            larp_loader::report_unhandled_crashes();
+            translate::warm(paths, known, jobs, control)
+        }
         Command::Run {
             exe,
             unimplemented,
@@ -398,8 +423,8 @@ fn main() -> Result<()> {
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
         Command::Config => show_config(),
-        Command::Nvprofile => {
-            let status = larp_hle::nvprofile::command();
+        Command::Nvprofile { drs_auto_tune } => {
+            let status = larp_hle::nvprofile::command_with(drs_auto_tune);
             larp_core::logging::flush();
             std::process::exit(status)
         }
@@ -465,7 +490,9 @@ mod tests {
     fn nvprofile_answers_to_nv_profile_too() {
         for name in ["nvprofile", "nv-profile"] {
             let cli = Cli::try_parse_from(["koelsch", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(matches!(cli.command, Command::Nvprofile), "{name}");
+            assert!(matches!(cli.command, Command::Nvprofile { drs_auto_tune: false }), "{name}");
+            let cli = Cli::try_parse_from(["koelsch", name, "--drs-auto-tune"]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(matches!(cli.command, Command::Nvprofile { drs_auto_tune: true }), "{name}");
             let help = Cli::try_parse_from(["koelsch", name, "--help"]).err().expect("subcommand help");
             assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}");
         }

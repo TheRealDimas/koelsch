@@ -4674,6 +4674,7 @@ fn make_inner(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> MakeResult<MadeVi
         View::Shader(resource, desc) => {
             let resource = *resource as crate::object::This;
             if let Some(copy) = crate::resource::host_copy(resource) {
+                let _ = crate::rtx_runtime::ntc::hook("shader resource view");
                 let texture = &copy.texture;
                 // SAFETY: a live resource. Its immutable description serves
                 // both the format and the subresource checks.

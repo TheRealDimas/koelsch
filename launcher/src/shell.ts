@@ -1,7 +1,8 @@
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
-import { applyGraphicsPreset } from './graphics-presets'
-import { handleFitAction } from './vram-fit'
+import { applyGraphicsPreset, undoGraphicsPreset } from './graphics-presets'
+import { applyHandheldUi, updateHandheldPill } from './handheld'
+import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
 import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu } from './updates'
 import { icons, pathsReady } from './controls'
@@ -23,6 +24,7 @@ import {
   selectSettingsSection,
   syncSettingsCounts,
   settingsPage,
+  toggleVramDetails,
 } from './pages/settings'
 import {
   installRuntimeIds,
@@ -58,8 +60,9 @@ import {
   tx,
 } from './render'
 import { profileEditBlocked, refreshProfileControls, renderProfileControls, runProfileAction } from './profiles'
+import { applyUiScale } from './scale'
 import { state } from './state'
-import { type ProcessKind, type Tab } from './types'
+import { type Config, type ProcessKind, type Tab } from './types'
 import { esc } from './ui'
 import { connectViews, type Page } from './views'
 import { invoke } from '@tauri-apps/api/core'
@@ -168,6 +171,8 @@ function updateChrome(): void {
   updatePaletteTrigger()
 
   updateCrashCard()
+  applyHandheldUi()
+  updateHandheldPill()
   pages[state.tab].page.update?.()
   updateSyncPill()
   drawUpdateUi()
@@ -353,7 +358,7 @@ function renderPane(): void {
 }
 
 async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void> {
-  if (state.editingProfile || isBusyProcess() || state.setupBusy || state.runtimeBusy || state.modsBusy || state.updateInstalling) return
+  if (state.editingProfile || state.prewarmPath || isBusyProcess() || state.setupBusy || state.runtimeBusy || state.modsBusy || state.updateInstalling) return
   if (state.boot?.platform?.importPath || (kind !== 'profile' && requiredSetupFailure())) return
   if (kind === 'profile' && state.boot?.platform?.profile === false) return
   if (!pathsReady(kind, state.pathStates)) return
@@ -379,8 +384,12 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
     // previous run's counters until launch passes validation. The first active
     // status resets the counters for the new child.
     setNotice()
+    if (kind !== 'shaders' || !state.prewarmPath) state.prewarmQueue = []
     if (kind === 'shaders') setPlayWhenDone(playAfter)
-    await invoke<void>('start_process', { config: state.config, kind, changes: {} })
+    const updated = await invoke<Config | null>('start_process', { config: state.config, kind, changes: {} })
+    // Play records last-played in the library on disk; keep the local copy in
+    // step so the next settings save cannot write the old timestamp back.
+    if (updated?.library) state.config.library = updated.library
   } catch (error) {
     if (kind === 'shaders') setPlayWhenDone(false)
     state.telemetry.startedAt = null
@@ -425,6 +434,7 @@ function selectTab(destination: string, focus = false): void {
   if (state.tab !== next) {
     state.tab = next
     if (state.tab === 'Mods') state.mods = undefined
+    if (state.tab !== 'Play') state.libraryRename = null
     if (state.notice && !state.notice.error) setNotice()
     renderPane()
     const canvas = el('canvas')
@@ -553,13 +563,21 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       drawSettingsTabContent()
       break
     }
+    case 'toggle-vram':
+      toggleVramDetails()
+      break
     case 'trim-fit':
     case 'undo-fit':
     case 'dismiss-fit':
       handleFitAction(name)
       break
     case 'graphics-preset':
+      clearTrimUndo()
       applyGraphicsPreset(triggerBtn?.dataset.profile ?? '')
+      break
+    case 'undo-preset':
+      clearTrimUndo()
+      undoGraphicsPreset()
       break
     case 'apply-best-preset':
       applyBestPreset()
@@ -668,8 +686,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 }
 
 async function syncWindowMaxState(): Promise<void> {
+  let maximized = false
   try {
-    const maximized = await getCurrentWindow().isMaximized()
+    maximized = await getCurrentWindow().isMaximized()
     const frame = el('app-frame')
     if (frame) frame.classList.toggle('is-maximized', maximized)
     const btn = el<HTMLButtonElement>('win-max-btn')
@@ -681,6 +700,7 @@ async function syncWindowMaxState(): Promise<void> {
   } catch {
     // Ignore when running outside Tauri window context
   }
+  await applyUiScale(maximized)
 }
 
 function mountShell(): void {
@@ -727,6 +747,7 @@ function mountShell(): void {
                 <p class="page-meta" id="topbar-meta"></p>
                 ${renderLogActions()}
                 <button type="button" class="btn sm" id="setup-recheck" data-action="setup-recheck" hidden>${icons.refresh}<span>${tx('Recheck all')}</span></button>
+                <button type="button" class="handheld-pill" id="handheld-pill" data-action="rail-status" hidden></button>
                 <div class="facts-bar" id="play-facts" hidden></div>
               </header>
               <div class="notice" id="notice" role="status" hidden></div>

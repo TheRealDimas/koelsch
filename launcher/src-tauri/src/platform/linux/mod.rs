@@ -20,10 +20,22 @@ use std::{path::Path, process::Command};
 pub(crate) fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
     Command::new(path)
 }
+#[allow(dead_code)]
 pub(crate) fn run_nvprofile_elevated(_: &Path, _: &Path) -> bool {
     false
 }
+pub(crate) fn run_nvprofile_elevated_with(_: &Path, _: &Path, _: bool) -> bool {
+    false
+}
+#[allow(dead_code)]
 pub(crate) fn ensure_nvprofile(_: &Path, _: &Path, _: &mut crate::process::Output) {}
+pub(crate) fn ensure_nvprofile_with(
+    _: &Path,
+    _: &Path,
+    _: bool,
+    _: &mut crate::process::Output,
+) {
+}
 
 use crate::config::Config;
 pub(crate) fn host_facts(
@@ -32,7 +44,7 @@ pub(crate) fn host_facts(
     mut f: super::Capabilities,
 ) -> super::Capabilities {
     f.update_mode = "manual";
-    f.archive = "vodka-linux-x86_64.tar.gz";
+    f.archive = "koelsch-linux-x86_64.tar.gz";
     f.profile = false;
     f.agility = false;
     f.actions = vec![

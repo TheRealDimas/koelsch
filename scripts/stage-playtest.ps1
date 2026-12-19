@@ -7,7 +7,7 @@ Use a portable build from this checkout's HEAD with its SHA256SUMS.txt.
 The report's references are relative to the receipt directory (proof.py --root).
 No save or cache is replaced. Keep the old installation and the transaction files.
 .EXAMPLE
-.\scripts\stage-playtest.ps1 -Package dist\vodka-win64.zip -JsonOut playtest.json
+.\scripts\stage-playtest.ps1 -Package dist\koelsch-win64.zip -JsonOut playtest.json
 .EXAMPLE
 .\scripts\stage-playtest.ps1 --restore F:\private\receipt.json -JsonOut playtest.json
 #>
@@ -84,7 +84,7 @@ def verify_stage(root, pkg):
             {f["path"] for f in pkg["files"] if f["role"] == "sidecar"}, "extra replacement")
 
 def staged_dir(old, pkg, tx):
-    return old.parent.parent / ("vodka-" + pkg["buildId"] + "-" + tx)
+    return old.parent.parent / ("koelsch-" + pkg["buildId"] + "-" + tx)
 
 def config_bytes(original, root):
     saved = proof.loads(original.decode("utf-8-sig"))
@@ -335,8 +335,8 @@ def stage(base, archive, result, path, diagnostics):
         if item["role"] == "sidecar":
             require(Path(item["path"]) in replacements,
                     "extra replacement in previous installation: " + item["path"])
-    if (archive.parent / "vodka-win64").exists():
-        proof.verify_package(pkg, archive.parent / "vodka-win64")
+    if (archive.parent / "koelsch-win64").exists():
+        proof.verify_package(pkg, archive.parent / "koelsch-win64")
     result["package"] = pkg
     root = staged_dir(old, pkg, tx)
     require(not root.exists() and not root.is_relative_to(REPO), "unsafe stage destination")
@@ -380,7 +380,7 @@ def stage(base, archive, result, path, diagnostics):
     diagnostics.append(dict(receipt=str(path), stage=str(root)))
     print("Receipt", path, flush=True)
     idle("plan")
-    plan = proof.loads(native([root / "vodka-launcher.exe", "--playtest-plan", path.parent], cwd=root, timeout=30))
+    plan = proof.loads(native([root / "koelsch-launcher.exe", "--playtest-plan", path.parent], cwd=root, timeout=30))
     check_plan(plan, root, paths)
     idle("plan-exit")
     require(proof.sha(backup) == before and preview.read_bytes() == staged, "changed backup or plan")

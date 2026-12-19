@@ -39,6 +39,11 @@ export function runtimePlan(packages: Package[], gpu: Hardware | undefined, sele
     if (selected.int8) wanted.add('dlss-int8')
   }
   if (rtx && selected.frameWarp === 'on') wanted.add('dlss-latewarp')
+  if (target === 'amd') {
+    wanted.add('amd-fidelityfx')
+    wanted.add('amd-antilag2')
+    wanted.add('amd-ags-rgd')
+  }
   if (!['default', 'off'].includes(selected.generation)) {
     wanted.add(fg)
     if (fg === 'dlss') {

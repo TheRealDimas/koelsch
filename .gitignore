@@ -52,3 +52,8 @@ node_modules/
 /warm-manifest-v2-*.bin
 /blobs/
 /blobs-*/
+
+# Python bytecode caches.
+__pycache__/
+*.pyc
+*.pyo

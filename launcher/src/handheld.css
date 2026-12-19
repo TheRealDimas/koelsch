@@ -1,0 +1,327 @@
+/* Handheld Optimization Mode: larger typography, hitboxes and switches for
+   7–8 inch 1280×800 / 1920×1080 screens, with no horizontal scrolling. */
+
+html.handheld-mode {
+  --rail-width: 188px;
+  --footer-height: 56px;
+  font-size: 17px;
+  overflow-x: hidden;
+  max-width: 100vw;
+}
+
+html.handheld-mode body {
+  font-size: 15px;
+}
+
+html.handheld-mode .link-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 8px;
+  font-size: 14.5px;
+}
+
+html.handheld-mode .fact-item {
+  min-height: 44px;
+  padding: 8px 10px;
+  font-size: 14px;
+}
+
+html.handheld-mode .kb-pill-key {
+  min-height: 38px;
+  min-width: 38px;
+  font-size: 13.5px;
+}
+
+html.handheld-mode .kb-pill-remove {
+  min-width: 38px;
+  min-height: 38px;
+}
+
+html.handheld-mode .runtime-row,
+html.handheld-mode .mod-row {
+  font-size: 14.5px;
+}
+
+html.handheld-mode body,
+html.handheld-mode #app,
+html.handheld-mode .app-frame,
+html.handheld-mode .shell,
+html.handheld-mode .workspace,
+html.handheld-mode .canvas {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+html.handheld-mode .shell {
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+}
+
+html.handheld-mode .canvas-inner {
+  max-width: 100%;
+  padding: 18px 22px 22px;
+}
+
+html.handheld-mode .rail {
+  padding: 0 10px 12px;
+}
+
+html.handheld-mode .wordmark {
+  padding: 4px 10px 14px;
+}
+
+html.handheld-mode .nav-item {
+  height: 52px;
+  min-height: 44px;
+  font-size: 16px;
+  gap: 12px;
+}
+
+html.handheld-mode .nav-item > svg {
+  width: 21px;
+  height: 21px;
+}
+
+html.handheld-mode .page-title {
+  font-size: 34px;
+}
+
+html.handheld-mode .page-meta {
+  font-size: 15px;
+  line-height: 1.45;
+  max-width: 100%;
+}
+
+html.handheld-mode .btn,
+html.handheld-mode .seg-btn,
+html.handheld-mode .palette-trigger,
+html.handheld-mode .theme-chip {
+  min-height: 44px;
+  font-size: 15.5px;
+  padding-inline: 14px;
+}
+
+html.handheld-mode .btn.sm {
+  height: auto;
+  min-height: 44px;
+  font-size: 14px;
+  padding-inline: 12px;
+}
+
+html.handheld-mode .btn.icon-only {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
+html.handheld-mode .btn.icon-only svg {
+  width: 18px;
+  height: 18px;
+}
+
+html.handheld-mode .seg-btn {
+  padding: 6px 14px;
+  min-width: 44px;
+}
+
+html.handheld-mode .setting-label {
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+html.handheld-mode .setting-desc {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+html.handheld-mode .setting-row {
+  min-height: 68px;
+  gap: 14px;
+  padding: 14px 0;
+}
+
+html.handheld-mode .setting-control-cell {
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+html.handheld-mode .segmented,
+html.handheld-mode .quick-pair,
+html.handheld-mode .console-choice,
+html.handheld-mode .theme-presets-inline {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+html.handheld-mode .switch {
+  height: 44px;
+  min-width: 54px;
+}
+
+html.handheld-mode .switch-track {
+  width: 54px;
+  height: 30px;
+}
+
+html.handheld-mode .switch-track::after {
+  width: 24px;
+  height: 24px;
+  top: 3px;
+  inset-inline-start: 3px;
+}
+
+html.handheld-mode .switch input:checked + .switch-track::after {
+  transform: translateX(calc(var(--inline-sign) * 24px));
+}
+
+html.handheld-mode .switch input:focus-visible + .switch-track {
+  outline-width: 3px;
+  outline-offset: 3px;
+}
+
+html.handheld-mode .settings-layout {
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 14px;
+}
+
+html.handheld-mode .settings-sections button {
+  font-size: 14px;
+  min-height: 40px;
+  padding: 9px 10px;
+}
+
+html.handheld-mode .settings-tools .input,
+html.handheld-mode .select-native,
+html.handheld-mode input[type="text"],
+html.handheld-mode input[type="number"] {
+  min-height: 42px;
+  font-size: 15px;
+  max-width: 100%;
+}
+
+html.handheld-mode .select-wrap,
+html.handheld-mode .path-input-group,
+html.handheld-mode .slider-control {
+  max-width: 100%;
+  min-width: 0;
+}
+
+html.handheld-mode .page-head,
+html.handheld-mode .quick-grid,
+html.handheld-mode .quick-item,
+html.handheld-mode .facts-bar,
+html.handheld-mode .settings-shell,
+html.handheld-mode .settings-content,
+html.handheld-mode .settings-group {
+  max-width: 100%;
+  min-width: 0;
+}
+
+html.handheld-mode .quick-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Strong D-pad / keyboard focus ring across the whole launcher. */
+html.handheld-mode :is(button, input, select, a, summary, [tabindex]):focus {
+  outline: 3px solid var(--accent) !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+html.handheld-mode .switch input:focus + .switch-track {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* Header status pill: battery, power, APU thermal and unified VRAM budget. */
+.handheld-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 4px 12px;
+  margin: 8px 0 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.handheld-pill[hidden] {
+  display: none;
+}
+
+.handheld-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+
+.handheld-pill-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok, var(--accent));
+}
+
+html.handheld-battery .handheld-pill-dot {
+  background: var(--warn, var(--accent));
+}
+
+html.handheld-mode .handheld-pill {
+  font-size: 13.5px;
+  min-height: 40px;
+  padding: 6px 14px;
+}
+
+/* Cap launcher animations and transitions while running on battery power. */
+html.handheld-battery *,
+html.handheld-battery *::before,
+html.handheld-battery *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html.handheld-mode.handheld-battery .live-chip .dot,
+html.handheld-mode.handheld-battery .dot.live {
+  animation: none !important;
+}
+
+html.handheld-mode .handheld-detected-note {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  html.handheld-mode {
+    --rail-width: 150px;
+  }
+
+  html.handheld-mode .canvas-inner {
+    padding: 14px 14px 18px;
+  }
+
+  html.handheld-mode .settings-layout {
+    grid-template-columns: 118px minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  html.handheld-mode .page-title {
+    font-size: 28px;
+  }
+}

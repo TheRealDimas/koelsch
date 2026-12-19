@@ -9,8 +9,9 @@
 //! process's and the card's memory (VRAM use, streaming target and DXGI
 //! budget), what of the card's memory each of the layer's
 //! pools holds (`crate::hostmem`), the host pipelines made and being
-//! made, and what limits the frame rate (`super::advisor`; in the simple
-//! panel only a memory problem). Toggled with F9 (`larp_hle`'s
+//! made, and what limits the frame rate (`super::advisor`), why the load is
+//! high and how to reduce it (both the simple and full F9 panels show the
+//! limiter; the simple one leaves out the detailed telemetry). Toggled with F9 (`larp_hle`'s
 //! gameinput), shown from the start with `LARP_PERF_OVERLAY=1`. The
 //! settings menu, in the middle, shows beside it.
 //!
@@ -21,7 +22,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// The panel's size: off, simple (FPS, frame time, 1% low), or full.
+/// The panel's size: off, simple (FPS, frame time, 1% low, limiter), or full.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Size {
     Off = 0,
@@ -652,7 +653,7 @@ mod sampler {
     /// A pool's colour, harmonized with the VODKA launcher theme palette.
     fn colour(pool: Pool) -> [u8; 3] {
         match pool {
-            Pool::Streamed => [0xef, 0x44, 0x44],   // Ember red
+            Pool::Streamed => [0xe8, 0xb0, 0x4a],   // Kölsch gold
             Pool::Textures => [0xfb, 0xbf, 0x24],   // Warm amber
             Pool::Copies => [0x4a, 0xde, 0x80],     // Ready green
             Pool::FedHeap => [0x38, 0xbd, 0xf8],    // Crisp sky
@@ -722,6 +723,13 @@ mod sampler {
 
     impl Sampler {
         fn panel(&self) -> Panel {
+            self.panel_with_limiter(super::super::advisor::latest_with_sample())
+        }
+
+        fn panel_with_limiter(
+            &self,
+            limiter: Option<(super::super::advisor::Diagnosis, super::super::advisor::AdvisorSample)>,
+        ) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
             // was given while frame generation runs.
@@ -767,16 +775,16 @@ mod sampler {
             if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
                 rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
             }
-            let limiter = super::super::advisor::latest();
             if Size::of(self.toggles) == Size::Simple {
                 if let Some([one, _, _]) = super::frame_lows(self.minute.iter().copied()) {
                     rows.push(line("1% low", rate_and_time(one), Tone::Value));
                 } else {
                     rows.push(line("1% low", "-", Tone::Dim));
                 }
-                // The simple panel stays small: only a memory problem.
-                if let Some(d) = limiter.filter(|d| d.is_memory()) {
-                    limiter_rows(&mut rows, &d);
+                // The simple panel stays small but always says what limits
+                // the frames, why the load is high and how to reduce it.
+                if let Some((d, sample)) = limiter {
+                    limiter_rows(&mut rows, &d, Some(&sample));
                 }
                 return Panel { columns: COLUMNS, rows };
             }
@@ -811,8 +819,8 @@ mod sampler {
                     rows.push(line(label, "-", Tone::Dim));
                 }
             }
-            if let Some(d) = limiter {
-                limiter_rows(&mut rows, &d);
+            if let Some((d, sample)) = limiter {
+                limiter_rows(&mut rows, &d, Some(&sample));
             }
             // The card's last second, from the frame line.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
@@ -880,11 +888,18 @@ mod sampler {
     }
 
     /// What limits the frame rate (`super::super::advisor`): the figure,
-    /// and under it what helps.
-    fn limiter_rows(rows: &mut Vec<Row>, d: &super::super::advisor::Diagnosis) {
+    /// why the load is high and under it how to reduce it.
+    fn limiter_rows(
+        rows: &mut Vec<Row>,
+        d: &super::super::advisor::Diagnosis,
+        sample: Option<&super::super::advisor::AdvisorSample>,
+    ) {
         rows.push(line("Limiter", d.short(), d.tone()));
-        if let Some(tip) = d.tip() {
-            rows.push(Row { band: Band::Plain, spans: vec![right(tip, Tone::Dim)] });
+        for (i, text) in d.why(sample).into_iter().enumerate() {
+            rows.push(line(if i == 0 { "Why" } else { "" }, text, Tone::Dim));
+        }
+        for (i, text) in d.reduce(sample).into_iter().enumerate() {
+            rows.push(line(if i == 0 { "Fix" } else { "" }, text, Tone::Dim));
         }
     }
 
@@ -966,8 +981,8 @@ mod sampler {
         }
 
         #[test]
-        fn limiter_rows_fit_columns_and_the_simple_panel_shows_only_memory() {
-            use super::super::super::advisor::{Diagnosis, GpuFix, Usage, VramFix};
+        fn limiter_rows_fit_columns_and_explain_the_load_and_reduction() {
+            use super::super::super::advisor::{AdvisorSample, Diagnosis, GpuFix, Usage, VramFix};
             let cases = [
                 Diagnosis::Measuring,
                 Diagnosis::VramFull {
@@ -985,16 +1000,64 @@ mod sampler {
                 Diagnosis::GpuBound { busy: 100.0, fix: GpuFix::NeuralRendering },
                 Diagnosis::CpuBound { busy: 54.0, frame_generation: false },
             ];
+            let sample = AdvisorSample {
+                neural_rendering: true,
+                gpu_busy: Some(99.0),
+                resolution: Some((3840, 2160)),
+                ..AdvisorSample::default()
+            };
             for d in cases {
                 let mut rows = Vec::new();
-                limiter_rows(&mut rows, &d);
-                assert_eq!(rows.len(), 1 + usize::from(d.tip().is_some()));
+                limiter_rows(&mut rows, &d, Some(&sample));
+                let why = d.why(Some(&sample));
+                let fix = d.reduce(Some(&sample));
+                assert_eq!(rows.len(), 1 + why.len() + fix.len(), "{d:?}");
+                assert_eq!(rows[0].spans[0].text, "Limiter");
+                if !why.is_empty() {
+                    assert_eq!(rows[1].spans[0].text, "Why");
+                }
+                if !fix.is_empty() {
+                    assert_eq!(rows[1 + why.len()].spans[0].text, "Fix");
+                }
                 let figure = &rows[0].spans[1];
                 assert!(rows[0].spans[0].text.len() < figure.column as usize, "{d:?}");
                 for row in &rows {
                     for span in &row.spans {
                         assert!(span.column as usize + span.text.chars().count() <= COLUMNS as usize, "{d:?}");
                     }
+                }
+            }
+        }
+
+        #[test]
+        fn simple_panel_shows_limiter_why_and_fix() {
+            use super::super::super::advisor::{AdvisorSample, diagnose};
+            let mut s = Sampler::new(Size::Simple as u32, Instant::now());
+            s.minute.extend([10.0; 120]);
+            s.times.extend([10.0; GRAPH]);
+            let sample = AdvisorSample {
+                fps: Some(55.0),
+                gpu_busy: Some(99.0),
+                neural_rendering: true,
+                ..AdvisorSample::default()
+            };
+            let d = diagnose(&sample);
+            let panel = s.panel_with_limiter(Some((d, sample)));
+            let texts: Vec<&str> = panel
+                .rows
+                .iter()
+                .flat_map(|row| row.spans.iter().map(|span| span.text.as_str()))
+                .collect();
+            assert!(texts.contains(&"Limiter"));
+            assert!(texts.contains(&"GPU 99% busy"));
+            assert!(texts.contains(&"Why"));
+            assert!(texts.contains(&"Neural Rendering is on"));
+            assert!(texts.contains(&"Fix"));
+            assert!(texts.contains(&"off Neural Rendering"));
+            assert!(!texts.contains(&"0.1% low"));
+            for row in &panel.rows {
+                for span in &row.spans {
+                    assert!(span.column as usize + span.text.chars().count() <= COLUMNS as usize);
                 }
             }
         }

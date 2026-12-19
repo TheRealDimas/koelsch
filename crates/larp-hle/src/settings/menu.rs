@@ -55,6 +55,9 @@ const VISIBLE: usize = 14;
 const LABEL_AT: u16 = 2;
 const VALUE_AT: u16 = 34;
 const WHEN_AT: u16 = 60;
+/// Columns a label or a value may use, leaving one space before the next column.
+const LABEL_ROOM: u16 = VALUE_AT - LABEL_AT - 1;
+const VALUE_ROOM: u16 = WHEN_AT - VALUE_AT - 1;
 /// Rows of the selected option's description.
 const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
@@ -62,10 +65,11 @@ const EFFECT_ROWS: usize = 2;
 
 const PICTURE_PAGE: usize = 0;
 const HDR_FX_PAGE: usize = 1;
-const UNTESTED_PAGE: usize = 2;
-const CONTROLS_PAGE: usize = 3;
-const PAGE_COUNT: usize = 4;
-const PAGE_NAMES: [&str; PAGE_COUNT] = ["Picture", "HDR & FX", "Untested", "Controls"];
+const NVIDIA_PAGE: usize = 2;
+const UNTESTED_PAGE: usize = 3;
+const CONTROLS_PAGE: usize = 4;
+const PAGE_COUNT: usize = 5;
+const PAGE_NAMES: [&str; PAGE_COUNT] = ["Picture", "HDR & FX", "NVIDIA RTX", "Untested", "Controls"];
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -199,6 +203,7 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
             }
             match def.page {
                 Page::Picture => picture_page(def.key) == page,
+                Page::Nvidia => page == NVIDIA_PAGE,
                 Page::Untested => page == UNTESTED_PAGE,
             }
         })
@@ -756,6 +761,7 @@ fn change(s: &mut State, o: usize, to: Pick) {
             if w == When::Now { "at once" } else { "at once, by the title's frame reset" }.to_owned()
         }
         When::Start(why) => format!("at the next start ({why})"),
+        When::Unavailable => "saved only; not implemented in this core yet".to_owned(),
     };
     println!(
         "settings       menu: {} {} -> {}, {when}; {saved}",
@@ -781,6 +787,37 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Shorten `text` to at most `room` columns. Text that does not fit ends in
+/// three dots, the widest ellipsis the overlay font has. Follows Kelvaroq's
+/// overlay text fitting (`fitting` in its `overlay/panel/ui.rs`,
+/// GPL-3.0-or-later): the text is cut to the room of its column instead of
+/// running into the column to its right.
+fn fit_columns(text: &str, room: u16) -> String {
+    let room = usize::from(room);
+    if text.chars().count() <= room {
+        return text.to_owned();
+    }
+    let keep = room.saturating_sub(3);
+    let mut kept: String = text.chars().take(keep).collect();
+    kept.truncate(kept.trim_end().len());
+    kept.push_str("...");
+    kept
+}
+
+/// Shorten `text` to at most `room` columns, keeping its end: for status and
+/// file lines whose last words carry the answer. Three dots at the start
+/// stand for what was cut.
+fn fit_tail(text: &str, room: u16) -> String {
+    let room = usize::from(room);
+    let count = text.chars().count();
+    if count <= room {
+        return text.to_owned();
+    }
+    let keep = room.saturating_sub(3);
+    let tail: String = text.chars().skip(count - keep).collect();
+    format!("...{tail}")
+}
+
 fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
     Span { column, text: text.into(), tone }
 }
@@ -798,6 +835,7 @@ fn when_text(when: When) -> (&'static str, Tone) {
         When::Now => ("now", Tone::Now),
         When::Reset => ("now, resets", Tone::Now),
         When::Start(_) => ("next start", Tone::Later),
+        When::Unavailable => ("not in core", Tone::Fixed),
     }
 }
 
@@ -914,7 +952,7 @@ fn control_row_view(s: &State, r: ControlRow) -> (&'static str, String, &'static
     }
 }
 
-fn show_controls(s: &State) {
+fn show_controls(s: &State) -> Panel {
     let list = control_rows(s);
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let top = s.menu.top[CONTROLS_PAGE];
@@ -943,7 +981,7 @@ fn show_controls(s: &State) {
             "rebind" => Tone::Dim,
             _ => Tone::Now,
         };
-        let mut spans = vec![span(LABEL_AT, label, label_tone)];
+        let mut spans = vec![span(LABEL_AT, fit_columns(label, LABEL_ROOM), label_tone)];
         if selected && s.menu.rebind.is_some() {
             spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
             spans.push(span(WHEN_AT, "listening", Tone::Later));
@@ -952,10 +990,14 @@ fn show_controls(s: &State) {
                 ControlRow::PadSetting(o) => s.opts[o].text(pick(e)),
                 _ => control_choice_text(item, e),
             };
-            spans.push(span(VALUE_AT, format!("< {value} >"), Tone::Value));
+            spans.push(span(
+                VALUE_AT,
+                fit_columns(&format!("< {value} >"), VALUE_ROOM),
+                Tone::Value,
+            ));
             spans.push(span(WHEN_AT, when, when_tone));
         } else {
-            spans.push(span(VALUE_AT, value, Tone::Value));
+            spans.push(span(VALUE_AT, fit_columns(&value, VALUE_ROOM), Tone::Value));
             spans.push(span(WHEN_AT, when, when_tone));
         }
         rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
@@ -1000,21 +1042,10 @@ fn show_controls(s: &State) {
             None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
         }
     });
-    let max_status = (COLUMNS - 2) as usize;
-    let status = if status.chars().count() > max_status {
-        let tail: String = status
-            .chars()
-            .rev()
-            .take(max_status - 3)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        format!("...{tail}")
-    } else {
-        status
-    };
-    rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
+    rows.push(row(
+        Band::Plain,
+        vec![span(1, fit_tail(&status, COLUMNS - 2), Tone::Later)],
+    ));
     rows.push(rule());
     let hints = if s.menu.rebind.is_some() {
         "Press key or Mouse1-5   Esc cancel   Delete clear"
@@ -1024,17 +1055,22 @@ fn show_controls(s: &State) {
         "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel { columns: COLUMNS, rows });
+    Panel { columns: COLUMNS, rows }
 }
 
 /// The panel for the menu as it stands, shown from the next present.
 fn show(s: &mut State) {
+    overlay::show(build_panel(s));
+}
+
+/// Builds the panel for the menu as it stands, and records the advisor
+/// generation and slider it was drawn for.
+fn build_panel(s: &mut State) -> Panel {
     let page = s.menu.page;
     s.menu.limiter_seen = advisor::generation();
     let mut previous = s.menu.slider.take();
     if page == CONTROLS_PAGE {
-        show_controls(s);
-        return;
+        return show_controls(s);
     }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
@@ -1045,6 +1081,7 @@ fn show(s: &mut State) {
     let about_page = match page {
         PICTURE_PAGE => "Display, performance, upscaling, and world density.",
         HDR_FX_PAGE => "HDR, camera, screen effects, and overlay options.",
+        NVIDIA_PAGE => "NVIDIA RTX switches for the driver and the host.",
         UNTESTED_PAGE => "Read by the title; their effect on this host is not known.",
         _ => unreachable!("Controls has its own panel"),
     };
@@ -1072,23 +1109,24 @@ fn show(s: &mut State) {
             continue;
         }
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let mut spans = vec![span(LABEL_AT, opt.def.label, label_tone)];
+        let mut spans = vec![span(LABEL_AT, fit_columns(opt.def.label, LABEL_ROOM), label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
-                spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
+                spans.push(span(VALUE_AT, fit_columns(text, VALUE_ROOM), Tone::Fixed));
                 spans.push(span(WHEN_AT, "environment", Tone::Fixed));
             }
             (None, Some(e)) => {
-                spans.push(span(
-                    VALUE_AT,
-                    format!("< {} >", opt.text(pick(e))),
-                    Tone::Value,
-                ));
+                let value = format!("< {} >", opt.text(pick(e)));
+                spans.push(span(VALUE_AT, fit_columns(&value, VALUE_ROOM), Tone::Value));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
             (None, None) => {
-                spans.push(span(VALUE_AT, opt.text(opt.wanted), Tone::Value));
+                spans.push(span(
+                    VALUE_AT,
+                    fit_columns(&opt.text(opt.wanted), VALUE_ROOM),
+                    Tone::Value,
+                ));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
@@ -1122,15 +1160,19 @@ fn show(s: &mut State) {
             ),
             _ => {
                 let when = o.when(s.live);
-                let tone = if matches!(when, When::Now | When::Reset) {
-                    Tone::Now
-                } else {
-                    Tone::Later
+                let tone = match when {
+                    When::Now | When::Reset => Tone::Now,
+                    When::Unavailable => Tone::Fixed,
+                    When::Start(_) => Tone::Later,
                 };
-                let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
+                let status = super::ours_status(o.def);
+                let running = if o.wanted != o.running
+                    && !matches!(when, When::Now | When::Reset)
+                    && status.is_empty()
+                {
                     format!("This run: {}.", o.text(o.running))
                 } else {
-                    super::ours_status(o.def)
+                    status
                 };
                 (file::when(when), tone, running)
             }
@@ -1143,7 +1185,10 @@ fn show(s: &mut State) {
         rows.push(row(Band::Plain, vec![span(1, line, effect_tone)]));
     }
     let line = s.menu.note.clone().unwrap_or(state_line);
-    rows.push(row(Band::Plain, vec![span(1, line, Tone::Later)]));
+    rows.push(row(
+        Band::Plain,
+        vec![span(1, fit_tail(&line, COLUMNS - 2), Tone::Later)],
+    ));
     if s.menu.note.is_none() && s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
         let last = rows.len() - 1;
         rows[last] = row(
@@ -1164,10 +1209,10 @@ fn show(s: &mut State) {
         "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel {
+    Panel {
         columns: COLUMNS,
         rows,
-    });
+    }
 }
 
 #[cfg(test)]
@@ -1206,13 +1251,19 @@ mod tests {
         };
         let picture = keys(PICTURE_PAGE);
         let fx = keys(HDR_FX_PAGE);
+        let nvidia = keys(NVIDIA_PAGE);
         let controls = keys(CONTROLS_PAGE);
-        let mut actual = [picture.as_slice(), fx.as_slice(), controls.as_slice()].concat();
+        let mut actual = [picture.as_slice(), fx.as_slice(), nvidia.as_slice(), controls.as_slice()].concat();
         let mut expected = visible(Page::Picture);
+        expected.extend(visible(Page::Nvidia));
         actual.sort_unstable();
         expected.sort_unstable();
         assert_eq!(actual, expected);
         assert!(actual.windows(2).all(|pair| pair[0] != pair[1]));
+        assert_eq!(nvidia, visible(Page::Nvidia));
+        assert_eq!(nvidia.len(), 14, "{nvidia:?}");
+        assert!(nvidia.starts_with(&["nvidia_ntc", "nvidia_rtx_io", "nvidia_rebar_heap_tuning"]));
+        assert!(nvidia.ends_with(&["nvidia_vrs_tier2", "nvidia_aftermath_diagnostics"]));
         assert_eq!(keys(UNTESTED_PAGE), visible(Page::Untested));
         assert_eq!(controls, [
             "left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve",
@@ -1238,8 +1289,90 @@ mod tests {
     }
 
     #[test]
+    fn nvidia_rtx_page_edits_save_and_show_guarded_status() {
+        use std::fs;
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("larp-nvidia-menu-{}-{unique}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("settings.ini");
+        let text = file::default_text();
+        fs::write(&path, &text).unwrap();
+        let mut s = open_menu();
+        s.path = path.clone();
+        s.file = file::File::parse(&text);
+        s.opts = crate::settings::options(&path, &s.file);
+        for o in &mut s.opts {
+            if matches!(o.def.target, Target::NvidiaSwitch(_)) {
+                o.env = None;
+            }
+        }
+        let list = on_page(&s, NVIDIA_PAGE);
+        let keys: Vec<_> = list.iter().map(|&i| s.opts[i].def.key).collect();
+        assert_eq!(keys.len(), 14);
+        assert_eq!(keys[0], "nvidia_ntc");
+        assert_eq!(keys[13], "nvidia_aftermath_diagnostics");
+        for def in larp_game::settings::SETTINGS.iter().filter(|def| def.page == Page::Nvidia) {
+            assert!(def.label.len() < usize::from(VALUE_AT - LABEL_AT), "{}", def.label);
+            assert!(wrap(def.about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS, "{}", def.about);
+            assert!(
+                wrap(&crate::settings::file::when(def.when), (COLUMNS - 2) as usize).len() <= EFFECT_ROWS,
+                "{}",
+                def.key
+            );
+        }
+
+        let rtx_io = list[1];
+        assert!(matches!(s.opts[rtx_io].def.when, When::Start(_)));
+        assert_eq!(when_text(When::Unavailable).0, "not in core");
+        assert_eq!(s.opts[rtx_io].def.env, Some("LARP_RTX_IO"));
+        assert!(crate::settings::ours_status(s.opts[rtx_io].def).contains("Guarded hook"));
+        let ntc = list[0];
+        assert!(matches!(s.opts[ntc].def.when, When::Start(_)));
+        assert_eq!(s.opts[ntc].def.env, Some("LARP_NTC"));
+        change(&mut s, rtx_io, Some(1));
+        assert_eq!(s.opts[rtx_io].wanted, Some(1));
+        assert_eq!(s.opts[rtx_io].running, None);
+        s.menu.page = NVIDIA_PAGE;
+        s.menu.cursor[NVIDIA_PAGE] = 1;
+        s.menu.top[NVIDIA_PAGE] = 0;
+        let panel = build_panel(&mut s);
+        assert!(
+            panel
+                .rows
+                .iter()
+                .any(|row| row.spans.iter().any(|span| span.text.contains("standard rendering path"))),
+            "the guarded-hook status stays visible after an edit"
+        );
+
+        let async_row = list
+            .iter()
+            .copied()
+            .find(|&i| s.opts[i].def.key == "nvidia_async_priority")
+            .unwrap();
+        assert!(matches!(s.opts[async_row].def.when, When::Start(_)));
+        assert_eq!(s.opts[async_row].def.env, Some("LARP_ASYNC_PRIORITY"));
+        change(&mut s, async_row, Some(1));
+        assert_eq!(s.opts[async_row].wanted, Some(1));
+        assert_eq!(s.opts[async_row].running, None);
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("[nvidia]"));
+        assert!(saved.contains("nvidia_rtx_io = on"));
+        assert!(saved.contains("nvidia_async_priority = on"));
+
+        let reloaded = crate::settings::options(&path, &file::File::parse(&saved));
+        for key in ["nvidia_rtx_io", "nvidia_async_priority"] {
+            let opt = reloaded.iter().find(|o| o.def.key == key).unwrap();
+            assert_eq!(opt.wanted, Some(1), "{key}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn title_tabs_fit_with_room_between_spans_on_every_page() {
-        let names = ["Picture", "HDR & FX", "Untested", "Controls"];
+        let names = ["Picture", "HDR & FX", "NVIDIA RTX", "Untested", "Controls"];
         for page in 0..names.len() {
             let title = title_bar(page);
             assert_eq!(title.spans.len(), names.len() + 1);
@@ -1267,19 +1400,28 @@ mod tests {
     fn page_keys_and_arrows_wrap_and_preserve_scroll_positions() {
         let mut s = menu_with_options();
         assert_eq!(s.menu.page, 0);
-        for page in 0..4 {
+        for page in 0..PAGE_COUNT {
             assert_eq!(s.menu.page, page);
             assert_eq!((s.menu.cursor[page], s.menu.top[page]), (0, 0));
+            let count = if page == CONTROLS_PAGE {
+                control_rows(&s).len()
+            } else {
+                on_page(&s, page).len()
+            };
             act_on(&mut s, UP);
-            assert!(s.menu.top[page] > 0);
+            if count > VISIBLE {
+                assert!(s.menu.top[page] > 0);
+            } else {
+                assert_eq!((s.menu.cursor[page], s.menu.top[page]), (count - 1, 0));
+            }
             act_on(&mut s, NEXT_PAGE);
         }
         assert_eq!(s.menu.page, 0);
         let positions = (s.menu.cursor, s.menu.top);
         for (action, order) in [
-            (PREV_PAGE, [3, 2, 1, 0]),
-            (RIGHT, [1, 2, 3, 0]),
-            (LEFT, [3, 2, 1, 0]),
+            (PREV_PAGE, [4, 3, 2, 1, 0]),
+            (RIGHT, [1, 2, 3, 4, 0]),
+            (LEFT, [4, 3, 2, 1, 0]),
         ] {
             for page in order {
                 act_on(&mut s, action);
@@ -1921,6 +2063,68 @@ mod tests {
         assert!(!nr::asked());
         assert_eq!(nr::scale(), 1.0);
         std::fs::remove_file(s.path).unwrap();
+    }
+
+    fn assert_spans_fit(panel: &Panel) {
+        for (n, row) in panel.rows.iter().enumerate() {
+            let mut end = 0u16;
+            for span in &row.spans {
+                assert!(
+                    span.column >= end,
+                    "row {n}: {:?} starts at {} before the text ending at {end}",
+                    span,
+                    span.column
+                );
+                end = span.column + span.text.chars().count() as u16;
+            }
+            assert!(end <= panel.columns, "row {n} ends at {end}, past {}", panel.columns);
+        }
+    }
+
+    #[test]
+    fn menu_text_fits_its_columns_without_overlapping_on_every_page() {
+        let mut s = menu_with_options();
+        for page in 0..PAGE_COUNT {
+            s.menu.page = page;
+            let count = if page == CONTROLS_PAGE {
+                control_rows(&s).len()
+            } else {
+                on_page(&s, page).len()
+            };
+            assert!(count > 0);
+            for at in 0..count {
+                s.menu.cursor[page] = at;
+                s.menu.top[page] = at.saturating_sub(VISIBLE - 1);
+                for edit in [None, Some(0)] {
+                    s.menu.edit = edit;
+                    let panel = build_panel(&mut s);
+                    assert_eq!(panel.columns, COLUMNS);
+                    assert_spans_fit(&panel);
+                }
+            }
+        }
+        overlay::hide();
+    }
+
+    #[test]
+    fn long_values_get_an_ellipsis_before_the_when_column() {
+        assert_eq!(fit_columns("default (borderless)", VALUE_ROOM), "default (borderless)");
+        assert_eq!(
+            fit_columns("default (DLSS where the card has it, else FSR)", VALUE_ROOM),
+            "default (DLSS where th..."
+        );
+        assert_eq!(fit_columns("12345678901234567890123456", VALUE_ROOM).chars().count(), 25);
+        for target in [Target::Upscaler, Target::FrameGenerator] {
+            let text = format!("default ({})", target.layer_default().unwrap());
+            assert!(text.chars().count() <= usize::from(VALUE_ROOM), "{text}");
+            assert_eq!(fit_columns(&text, VALUE_ROOM), text);
+        }
+        // Status lines keep their end: the last words give the answer.
+        assert_eq!(fit_tail("short", COLUMNS - 2), "short");
+        let long = "Fixed by LARP_DISPLAY_MODE=windowed in the environment; the file's value is not used.";
+        let cut = fit_tail(long, COLUMNS - 2);
+        assert_eq!(cut.chars().count(), usize::from(COLUMNS - 2));
+        assert!(cut.starts_with("...") && cut.ends_with("not used."), "{cut}");
     }
 
     /// The screen effects' help texts carry their warnings: each is shown whole in the

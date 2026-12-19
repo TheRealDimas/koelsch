@@ -254,9 +254,9 @@ impl Look {
 }
 
 /// Theme palette for all in-game overlays (F9 performance HUD, F10 settings
-/// menu, and pipeline compilation banner). Mirrors the VODKA launcher's CSS
-/// design tokens (`launcher/src/theme.css`), defaulting to **Ember** (dark
-/// volcanic charcoal & red) and overridable via `LARP_OVERLAY_THEME`.
+/// menu, and pipeline compilation banner). Mirrors the KOELSCH launcher's CSS
+/// design tokens (`launcher/src/theme.css`), defaulting to **Kölsch** (deep
+/// slate blue & cathedral gold) and overridable via `LARP_OVERLAY_THEME`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverlayPalette {
     bg: [u8; 3],
@@ -291,19 +291,19 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 
 impl OverlayPalette {
     const EMBER: Self = Self {
-        bg: [0x0c, 0x0b, 0x0a],
-        bg_elevated: [0x14, 0x12, 0x10],
-        surface: [0x1c, 0x19, 0x17],
-        surface_hover: [0x26, 0x22, 0x1f],
-        border: [0x2a, 0x25, 0x22],
-        border_strong: [0x43, 0x3b, 0x35],
-        fg: [0xf5, 0xf2, 0xee],
-        fg_muted: [0xa8, 0x9f, 0x96],
-        fg_subtle: [0x73, 0x6a, 0x62],
-        accent: [0xef, 0x44, 0x44],
-        ok: [0x4a, 0xde, 0x80],
-        warn: [0xfb, 0xbf, 0x24],
-        danger: [0xf8, 0x71, 0x71],
+        bg: [0x07, 0x0b, 0x12],
+        bg_elevated: [0x0d, 0x14, 0x1f],
+        surface: [0x14, 0x1f, 0x2e],
+        surface_hover: [0x1c, 0x2a, 0x3d],
+        border: [0x22, 0x33, 0x4a],
+        border_strong: [0x3a, 0x50, 0x6e],
+        fg: [0xf4, 0xef, 0xe3],
+        fg_muted: [0xa9, 0xb7, 0xc9],
+        fg_subtle: [0x74, 0x84, 0x9a],
+        accent: [0xe8, 0xb0, 0x4a],
+        ok: [0x6f, 0xd3, 0x9a],
+        warn: [0xf2, 0xc1, 0x4e],
+        danger: [0xf0, 0x7b, 0x7b],
     };
 
     const OBSIDIAN: Self = Self {
@@ -596,8 +596,9 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     }
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
-    // glyphs' size (1, or 2 for a head row's first span), text, colour.
-    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3])> = Vec::new();
+    // glyphs' size (1, or 2 for a head row's first span), text, colour, and
+    // the column it must stop before (the next span's column, or the edge).
+    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3], u32)> = Vec::new();
     for row in &panel.rows {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
@@ -673,7 +674,18 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 (true, _) => (1, first + 14),
                 (false, _) => (1, first),
             };
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));
+            let column = u32::from(span.column);
+            // Text stops at the next span's column, so long text never writes
+            // over a column to its right. Follows Kelvaroq's overlay text
+            // fitting (`fitting` in `overlay/panel/ui.rs`, GPL-3.0-or-later).
+            let limit = row.spans[n + 1..]
+                .iter()
+                .map(|next| u32::from(next.column))
+                .filter(|&next| next > column)
+                .min()
+                .unwrap_or(u32::from(panel.columns))
+                .min(u32::from(panel.columns));
+            texts.push((column, at, big, span.text.as_str(), tone(span.tone), limit));
         }
         y += rh;
     }
@@ -681,10 +693,10 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         let stripe = px(2).max(1);
         fill(one, one, width.saturating_sub(one), (one + stripe).min(height), p.accent);
     }
-    for (column, top, big, text, colour) in texts {
+    for (column, top, big, text, colour, limit) in texts {
         for (i, c) in text.chars().enumerate() {
             let column = column + i as u32 * big;
-            if column + big > u32::from(panel.columns) {
+            if column + big > limit {
                 break;
             }
             if c == ' ' {
@@ -1502,6 +1514,33 @@ mod theme_tests {
     }
 
     #[test]
+    fn text_stops_at_the_next_span_and_at_the_panel_edge() {
+        let look = Look::menu(1);
+        let spans = |value: &str| {
+            vec![
+                Span { column: 34, text: value.into(), tone: Tone::Value },
+                Span { column: 60, text: "now".into(), tone: Tone::Now },
+            ]
+        };
+        let panel = |columns: u16, spans: Vec<Span>| Panel {
+            columns,
+            rows: vec![Row { band: Band::Plain, spans }],
+        };
+        // The value column holds 26 characters before the "now" column at 60.
+        let long = raster(&panel(76, spans("default (DLSS where the card has it, else FSR)")), look);
+        let cut = raster(&panel(76, spans("default (DLSS where the ca")), look);
+        assert_eq!(long.pixels, cut.pixels);
+        // The last span stops at the panel's right edge.
+        let edge = |text: &str| {
+            raster(
+                &panel(10, vec![Span { column: 6, text: text.into(), tone: Tone::Text }]),
+                look,
+            )
+        };
+        assert_eq!(edge("abcdefghij").pixels, edge("abcd").pixels);
+    }
+
+    #[test]
     fn slider_hit_testing_follows_the_rendered_grid() {
         let panel = Panel {
             columns: 76,
@@ -1533,7 +1572,7 @@ mod theme_tests {
 
     #[test]
     fn overlay_palette_parses_presets_and_token_overrides() {
-        assert_eq!(OverlayPalette::EMBER.accent, [0xef, 0x44, 0x44]);
+        assert_eq!(OverlayPalette::EMBER.accent, [0xe8, 0xb0, 0x4a]);
         assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);

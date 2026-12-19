@@ -12,7 +12,7 @@ pub(crate) struct AdditionalAdapter {
     pub driver_version: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hardware {
     pub gpu: Option<String>,
@@ -26,6 +26,62 @@ pub struct Hardware {
     pub driver_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) additional_adapters: Vec<AdditionalAdapter>,
+    /// True when the system looks like a Windows/Linux handheld or a battery-powered APU.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handheld: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handheld_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_charging: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_plugged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal_c: Option<f32>,
+    /// Best-effort APU package power in watts when the OS exposes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apu_watts: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<usize>,
+}
+
+/// Identify a handheld from SMBIOS product names first, then from the
+/// battery + integrated APU topology used by unnamed white-label devices.
+pub(crate) fn identify_handheld(
+    product: &str,
+    gpu: Option<&str>,
+    battery: bool,
+) -> Option<String> {
+    let text = product.to_ascii_lowercase().replace(['_', '-'], " ");
+    let compact: String = text.split_whitespace().collect();
+    for (tokens, name) in [
+        (&["steamdeck", "jupiter", "galileo", "1jup"][..], "Steam Deck"),
+        (&["rogally", "rogxboxally", "xboxally", "rc71l", "rc72l", "rc73l", "rc71"][..], "ROG Ally"),
+        (&["legiongo", "83e1", "83l3", "83n6", "8apu1"][..], "Legion Go"),
+        (&["msiclaw", "claw", "a1m", "a2vm"][..], "MSI Claw"),
+        (&["ayaneo", "ayaspace"][..], "AyaNeo"),
+        (&["gpd", "win4", "winmini", "winmax"][..], "GPD"),
+    ] {
+        if tokens.iter().any(|token| compact.contains(token)) {
+            return Some(name.into());
+        }
+    }
+    let gpu = gpu.unwrap_or_default().to_ascii_lowercase();
+    let discrete = [
+        "nvidia", "geforce", " rtx ", " rtx", "gtx", "radeon rx", "radeon pro", " rx ",
+        "arc a", "arc b", "arc pro",
+    ]
+    .iter()
+    .any(|token| format!(" {gpu} ").contains(token));
+    let apu = [
+        "z1 extreme", "z1", "radeon 890m", "radeon 880m", "radeon 780m", "radeon 760m",
+        "radeon 740m", "radeon 680m", "radeon 660m", "radeon graphics", "radeon(tm) graphics",
+        "arc graphics", "arc(tm) graphics", "iris xe",
+    ]
+    .iter()
+    .any(|token| gpu.contains(token));
+    (battery && apu && !discrete).then(|| "Handheld APU".into())
 }
 
 pub(crate) fn architecture(name: Option<&str>) -> String {
@@ -141,6 +197,29 @@ mod tests {
     }
 
     #[test]
+    fn handheld_detection_uses_smbios_names_and_battery_apu_fallback() {
+        for (product, gpu, battery, expected) in [
+            ("Jupiter", Some("AMD Radeon Graphics"), true, Some("Steam Deck")),
+            ("ROG Ally RC71L", Some("AMD Radeon 780M"), true, Some("ROG Ally")),
+            ("83E1", Some("AMD Radeon 780M"), true, Some("Legion Go")),
+            ("MSI Claw A1M", Some("Intel Arc Graphics"), true, Some("MSI Claw")),
+            ("AYANEO 2S", Some("AMD Radeon 780M"), true, Some("AyaNeo")),
+            ("GPD WIN 4", Some("AMD Radeon 780M"), true, Some("GPD")),
+            ("BAP1106", Some("AMD Radeon 780M"), true, Some("Handheld APU")),
+            ("BAP1106", Some("AMD Radeon 780M"), false, None),
+            ("Desktop Tower", Some("NVIDIA GeForce RTX 4070"), true, None),
+            ("Laptop", Some("AMD Radeon 780M, NVIDIA GeForce RTX 4060"), true, None),
+            ("Laptop", Some("Intel(R) Arc(TM) Graphics"), true, Some("Handheld APU")),
+        ] {
+            assert_eq!(
+                identify_handheld(product, gpu, battery).as_deref(),
+                expected,
+                "{product}"
+            );
+        }
+    }
+
+    #[test]
     fn neural_rendering_receives_the_adapter_name_and_pci_vendor_even_without_a_driver_version() {
         for (name, vendor) in [
             (Some("NVIDIA GeForce RTX 2060"), Some(0x10de)),
@@ -161,6 +240,7 @@ mod tests {
                 driver: None,
                 driver_version: None,
                 additional_adapters: vec![],
+                ..Default::default()
             };
             let json = serde_json::to_value(hardware).unwrap();
             assert_eq!(json["gpu"].as_str(), name);

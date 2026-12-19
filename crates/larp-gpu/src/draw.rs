@@ -11915,6 +11915,9 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let recorded =
                 self.record_before(list, false, || format!("draw {count}x{instances} from {from} instance {first_instance}"));
+            if let Some(host) = crate::host::host() {
+                host.bind_vrs(list);
+            }
             list.note_gpu_work();
             // SAFETY: an open list with everything set.
             unsafe {
@@ -12097,6 +12100,9 @@ impl State {
             let recorded = self.record_before(list, false, || {
                 format!("indexed {indices}x{instances} from {first} base {base} instance {first_instance}")
             });
+            if let Some(host) = crate::host::host() {
+                host.bind_vrs(list);
+            }
             list.note_gpu_work();
             // SAFETY: an open list with everything set.
             unsafe {
@@ -13366,6 +13372,7 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
         format!("DEPTH BOUNDS {min}..{max}")
     });
     if crate::host::host().is_some_and(|h| h.depth_bounds()) {
+        let _ = crate::nvapi::set_depth_bounds_test_values(&list.list, min, max);
         // The list's `ID3D12GraphicsCommandList7`, already held, has
         // `OMSetDepthBounds` (from List1): no QueryInterface per call.
         // SAFETY: an open list on a device that supports depth bounds.

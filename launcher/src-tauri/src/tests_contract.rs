@@ -74,6 +74,9 @@ fn empty_config_has_the_windows_wire_defaults() {
         "language": "auto",
         "rememberWindowState": true,
         "theme": {"preset": "ember", "colors": {}},
+        "library": [],
+        "prewarmLevel": "complete", "prewarmAuto": false, "prewarmMode": "quiet",
+        "handheldChosen": false,
         "paths": {
             "gameDir": "", "larpExe": "", "dataDir": "", "cacheDir": "",
             "bindings": "", "shaderReplace": "", "modsDir": ""
@@ -90,7 +93,19 @@ fn empty_config_has_the_windows_wire_defaults() {
             "weatherFix": false, "rainFix": false, "gpuCrashDiagnostics": false,
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",
             "dsLightbar": "dynamic", "dsHaptics": true, "dstorageCacheGb": null,
-            "useMfgUnlocker": true, "mfgUnlocker": ""
+            "useMfgUnlocker": true, "mfgUnlocker": "",
+            "nvidiaNtc": false, "nvidiaRtxIo": false,
+            "nvidiaRebarHeapTuning": false,
+            "nvidiaWorkGraphs": false, "nvidiaMegaGeometry": false,
+            "nvidiaOmmDmm": false, "nvidiaSer": false,
+            "nvidiaDirectQueuePso": false, "nvidiaDrsAutoTuning": false,
+            "nvidiaFastClearDepthBounds": false, "nvidiaAsyncPriority": false,
+            "nvidiaVirtualMemoryAliasing": false, "nvidiaVrsTier2": false,
+            "nvidiaAftermathDiagnostics": false,
+            "amdFsrFrameGen": false, "amdAntiLag2": false,
+            "amdRayDenoiserVrs": false, "amdAgsWave64": false,
+            "amdAgsDepthBoundsSam": false, "amdRgdCrashDiagnostics": false,
+            "handheldMode": false, "handheldProfile": "balanced"
         }
     }"#,
     )
@@ -100,6 +115,139 @@ fn empty_config_has_the_windows_wire_defaults() {
         to_value(serde_json::from_str::<Config>("{}").unwrap()).unwrap(),
         defaults
     );
+}
+
+#[test]
+fn amd_toggles_round_trip_through_config() {
+    let mut config = Config::default();
+    config.launch.amd_fsr_frame_gen = true;
+    config.launch.amd_antilag2 = true;
+    config.launch.amd_ray_denoiser_vrs = true;
+    config.launch.amd_ags_wave64 = true;
+    config.launch.amd_ags_depth_bounds_sam = true;
+    config.launch.amd_rgd_crash_diagnostics = true;
+    let saved = to_value(&config).unwrap();
+    for key in [
+        "amdFsrFrameGen",
+        "amdAntiLag2",
+        "amdRayDenoiserVrs",
+        "amdAgsWave64",
+        "amdAgsDepthBoundsSam",
+        "amdRgdCrashDiagnostics",
+    ] {
+        assert_eq!(saved["launch"][key], true, "{key}");
+    }
+    let loaded: Config = serde_json::from_value(saved).unwrap();
+    assert_eq!(loaded, config);
+}
+
+#[test]
+fn nvidia_toggles_round_trip_through_config() {
+    let mut config = Config::default();
+    config.launch.nvidia_ntc = true;
+    config.launch.nvidia_rtx_io = true;
+    config.launch.nvidia_rebar_heap_tuning = true;
+    config.launch.nvidia_work_graphs = true;
+    config.launch.nvidia_mega_geometry = true;
+    config.launch.nvidia_omm_dmm = true;
+    config.launch.nvidia_ser = true;
+    config.launch.nvidia_direct_queue_pso = true;
+    config.launch.nvidia_drs_auto_tuning = true;
+    config.launch.nvidia_fast_clear_depth_bounds = true;
+    config.launch.nvidia_async_priority = true;
+    config.launch.nvidia_virtual_memory_aliasing = true;
+    config.launch.nvidia_vrs_tier2 = true;
+    config.launch.nvidia_aftermath_diagnostics = true;
+    let saved = to_value(&config).unwrap();
+    for key in [
+        "nvidiaNtc",
+        "nvidiaRtxIo",
+        "nvidiaRebarHeapTuning",
+        "nvidiaWorkGraphs",
+        "nvidiaMegaGeometry",
+        "nvidiaOmmDmm",
+        "nvidiaSer",
+        "nvidiaDirectQueuePso",
+        "nvidiaDrsAutoTuning",
+        "nvidiaFastClearDepthBounds",
+        "nvidiaAsyncPriority",
+        "nvidiaVirtualMemoryAliasing",
+        "nvidiaVrsTier2",
+        "nvidiaAftermathDiagnostics",
+    ] {
+        assert_eq!(saved["launch"][key], true, "{key}");
+    }
+    let loaded: Config = serde_json::from_value(saved).unwrap();
+    assert_eq!(loaded, config);
+}
+
+#[test]
+fn vendor_toggles_console_profiles_and_ps5_pro_detail_persist_on_disk() {
+    let model_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/vram-model.json");
+    let model_before = fs::read(&model_path).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path();
+    let mut config = Config::default();
+    config.launch.amd_fsr_frame_gen = true;
+    config.launch.amd_antilag2 = true;
+    config.launch.amd_ray_denoiser_vrs = true;
+    config.launch.amd_ags_wave64 = true;
+    config.launch.amd_ags_depth_bounds_sam = true;
+    config.launch.amd_rgd_crash_diagnostics = true;
+    config.launch.nvidia_ntc = true;
+    config.launch.nvidia_rtx_io = true;
+    config.launch.nvidia_rebar_heap_tuning = true;
+    config.launch.nvidia_work_graphs = true;
+    config.launch.nvidia_mega_geometry = true;
+    config.launch.nvidia_omm_dmm = true;
+    config.launch.nvidia_ser = true;
+    config.launch.nvidia_direct_queue_pso = true;
+    config.launch.nvidia_drs_auto_tuning = true;
+    config.launch.nvidia_fast_clear_depth_bounds = true;
+    config.launch.nvidia_async_priority = true;
+    config.launch.nvidia_virtual_memory_aliasing = true;
+    config.launch.nvidia_vrs_tier2 = true;
+    config.launch.nvidia_aftermath_diagnostics = true;
+    config.launch.console = "series-x".into();
+    config.save(base).unwrap();
+    let reloaded = Config::load(base).unwrap();
+    assert_eq!(reloaded.launch, config.launch);
+    assert_eq!(reloaded.paths, config.paths);
+    assert_eq!(reloaded.library, config.library);
+    let json: Value = serde_json::from_str(&fs::read_to_string(base.join("launcher-config.json")).unwrap()).unwrap();
+    assert_eq!(json["launch"]["console"], "series-x");
+    assert_eq!(json["launch"]["nvidiaRtxIo"], true);
+    assert_eq!(json["launch"]["amdRgdCrashDiagnostics"], true);
+
+    config.launch.console = "series-s".into();
+    config.save(base).unwrap();
+    assert_eq!(Config::load(base).unwrap().launch.console, "series-s");
+
+    // PS5 Pro uses the Series X config slot plus proDetail overrides saved in settings.ini.
+    config.launch.console = "series-x".into();
+    config.save(base).unwrap();
+    let data = base.join("data");
+    let changes: settings::Values = [
+        ("bvh_quality", "ultra"),
+        ("rt_directional_shadows", "low"),
+        ("tree_tessellation_enabled", "off"),
+        ("vehicle_max_texture_quality", "ultra"),
+        ("ray_reconstruction", "on"),
+        ("reflex", "boost"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .collect();
+    let saved_ini = settings::save(&data, &changes).unwrap();
+    let reloaded_ini = settings::load(&data).unwrap();
+    assert_eq!(reloaded_ini, saved_ini);
+    for (key, value) in changes {
+        assert_eq!(reloaded_ini.get(&key).map(String::as_str), Some(value.as_str()), "{key}");
+    }
+    // Saving defaults again keeps the custom profile untouched and never writes vram-model.json.
+    assert_eq!(settings::save(&data, &settings::Values::new()).unwrap(), saved_ini);
+    assert_eq!(fs::read(&model_path).unwrap(), model_before, "vram-model.json changed");
+    assert!(!base.join("vram-model.json").exists());
 }
 
 #[cfg(windows)]
@@ -297,6 +445,7 @@ fn path_picker_contract_validates_type_extension_and_writable_ancestors() {
         GAME_EXE,
         "custom.EXE",
         "larp-launcher.exe",
+        "koelsch-launcher.exe",
         "vodka-launcher.exe",
         "file.INI",
         "file.DLL",
@@ -361,6 +510,7 @@ fn path_picker_contract_validates_type_extension_and_writable_ancestors() {
     }
     for name in [
         "larp-launcher.exe",
+        "koelsch-launcher.exe",
         "vodka-launcher.exe",
         "file.INI",
         "missing.exe",

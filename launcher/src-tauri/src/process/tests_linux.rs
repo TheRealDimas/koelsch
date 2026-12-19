@@ -82,11 +82,11 @@ echo 'prepared 2/2 shaders (2 cached, 0 newly translated, 3 pipelines, 0 skipped
 #[test]
 fn native_argv_environment_checks_and_fallback() {
     isolated(fake_package, |root| {
-        let base = root.join(".config/vodka");
+        let base = root.join(".config/koelsch");
         let mut c = Config::initial(&base);
         assert_eq!(c.paths.larp_exe, root.join("install/koelsch.exe"));
-        assert_eq!(c.paths.data_dir, root.join(".local/share/vodka/data"));
-        assert_eq!(c.paths.cache_dir, root.join(".cache/vodka"));
+        assert_eq!(c.paths.data_dir, root.join(".local/share/koelsch/data"));
+        assert_eq!(c.paths.cache_dir, root.join(".cache/koelsch"));
         c.paths.game_dir = root.join("日本 '$ test");
         c.linux.wine_prefix = root.join("wine");
         c.linux
@@ -219,7 +219,7 @@ fn native_argv_environment_checks_and_fallback() {
 #[test]
 fn migration_is_explicit_once_and_preserves_the_source() {
     isolated(fake_package, |root| {
-        let base = root.join(".config/vodka");
+        let base = root.join(".config/koelsch");
         fs::create_dir_all(&base).unwrap();
         let legacy = base.join("launcher.json");
         fs::write(&legacy, "bad").unwrap();

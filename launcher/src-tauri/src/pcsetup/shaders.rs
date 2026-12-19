@@ -2,7 +2,7 @@ use super::*;
 /// Summary of files inside `shader-replace/` compared against VODKA's own shipped list.
 #[derive(Debug, Default)]
 pub struct ShaderPackAudit {
-    pub vodka_files: usize,
+    pub shipped_files: usize,
     missing: std::collections::BTreeSet<&'static str>,
     /// Shader files and pack markers that are not VODKA's (see [`release_shader_name`]).
     pub foreign_files: Vec<PathBuf>,
@@ -63,7 +63,7 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
             .is_some_and(|e| e.eq_ignore_ascii_case("hlsl"))
     }) {
         audit.is_source_tree = true;
-        audit.vodka_files = files.len();
+        audit.shipped_files = files.len();
         return audit;
     }
     audit.missing.extend(RELEASE_SHADERS.iter().copied());
@@ -73,7 +73,7 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
         };
         let lower = name.to_ascii_lowercase();
         if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok() {
-            audit.vodka_files += 1;
+            audit.shipped_files += 1;
             audit.missing.remove(name);
         } else if lower == ".shader-pack-version" || release_shader_name(&lower) {
             if lower == ".shader-pack-version" {
@@ -99,7 +99,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
             if crate::platform::WRAPPED {
                 "Missing shader-replace folder. Extract the complete Linux archive or select a shader folder."
             } else {
-                "Missing shader-replace folder next to koelsch.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder."
+                "Missing shader-replace folder next to koelsch.exe. Extract the full koelsch-win64.zip archive (including shader-replace) into one folder."
             },
         );
     };
@@ -131,7 +131,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
             false,
         );
     }
-    if audit.vodka_files == 0 && !audit.is_source_tree {
+    if audit.shipped_files == 0 && !audit.is_source_tree {
         return Check::new(
             "shaders",
             title,
@@ -164,7 +164,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
         Status::Ok,
         format!(
             "Clean ({} KOELSCH shader files, no foreign shader packs).",
-            audit.vodka_files
+            audit.shipped_files
         ),
     )
 }

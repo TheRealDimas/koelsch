@@ -1,17 +1,18 @@
 //! Offline shader preparation. Scan large files in windows and send distinct
 //! containers to workers as they are decoded. Only the scanner owns the hash set.
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use larp_gpu::pipeline::MemoryLimit;
 use larp_hle::modules::d3d12x;
-use larp_shader::HwStage;
+use larp_shader::{AuxiliaryKind, ContainerClass, HwStage};
 use larp_shader::emit::{self, host};
 
+use super::control::WarmControl;
 use super::{VertexStubs, check_pipeline, lock, open_host, worker_threads};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -244,6 +245,16 @@ impl Queue {
         // Another worker may have been held back by a low commit limit.
         self.ready.notify_one();
     }
+
+    fn abort(&self) {
+        let mut q = lock(&self.state);
+        q.closed = true;
+        q.aborted = true;
+        q.waiting.clear();
+        self.ready.notify_all();
+        self.space.notify_all();
+        self.limit_changed.notify_one();
+    }
 }
 
 // Close on EOF and on unwinding either side. A failed worker must not leave
@@ -264,10 +275,11 @@ impl Drop for Close<'_> {
     }
 }
 
-#[derive(Default)]
 struct Stats {
     done: usize,
     skipped: usize,
+    auxiliary: usize,
+    auxiliary_reasons: BTreeMap<&'static str, usize>,
     skipped_reasons: super::Skipped,
     pipelines: usize,
     failed_pipelines: usize,
@@ -277,6 +289,30 @@ struct Stats {
     pipeline_time: Duration,
     total: Option<usize>,
     last_reported: Option<usize>,
+    warm: bool,
+    start: Instant,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self {
+            done: 0,
+            skipped: 0,
+            auxiliary: 0,
+            auxiliary_reasons: BTreeMap::new(),
+            skipped_reasons: super::Skipped::default(),
+            pipelines: 0,
+            failed_pipelines: 0,
+            deferred_after_crash: 0,
+            unsupported_mesh: 0,
+            shader_time: Duration::ZERO,
+            pipeline_time: Duration::ZERO,
+            total: None,
+            last_reported: None,
+            warm: false,
+            start: Instant::now(),
+        }
+    }
 }
 
 impl Stats {
@@ -297,6 +333,17 @@ impl Stats {
         }
     }
 
+    // Expected non-graphics containers are counted separately from failures.
+    fn record_auxiliary(&mut self, kind: AuxiliaryKind) {
+        self.done += 1;
+        self.auxiliary += 1;
+        *self.auxiliary_reasons.entry(kind.label()).or_default() += 1;
+    }
+
+    fn prepared(&self) -> usize {
+        self.done - self.skipped - self.auxiliary
+    }
+
     fn report_completion(&mut self, emit: impl FnOnce(String)) {
         if self.done.is_multiple_of(64) || self.total == Some(self.done) {
             self.report(emit);
@@ -309,7 +356,27 @@ impl Stats {
         if let Some(total) = self.total
             && self.last_reported != Some(self.done)
         {
-            emit(format!("PROGRESS {}/{total}", self.done));
+            if self.warm {
+                let elapsed = self.start.elapsed().as_secs_f64().max(0.001);
+                let rate = self.pipelines as f64 / elapsed;
+                let eta = if self.done > 0 {
+                    elapsed * total.saturating_sub(self.done) as f64 / self.done as f64
+                } else {
+                    0.0
+                };
+                let (hits, _) = d3d12x::shader_cache_stats();
+                let cached = hits.min(self.done as u64);
+                emit(format!(
+                    "WARM_PROGRESS {}/{total} cached={cached} compiled={} failed={} rate={rate:.1} eta_ms={} elapsed_ms={}",
+                    self.done,
+                    self.pipelines,
+                    self.failed_pipelines + self.skipped,
+                    (eta * 1000.0) as u64,
+                    self.start.elapsed().as_millis(),
+                ));
+            } else {
+                emit(format!("PROGRESS {}/{total}", self.done));
+            }
             self.last_reported = Some(self.done);
         }
     }
@@ -318,6 +385,31 @@ impl Stats {
 fn print_status(line: String) {
     println!("{line}");
     let _ = std::io::stdout().flush();
+}
+
+fn report_summary(stats: &Stats, total: usize, hits: u64, misses: u64) -> Vec<String> {
+    let mut lines = vec![format!(
+        "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} auxiliary skipped, {} failed)",
+        stats.prepared(),
+        stats.pipelines,
+        stats.auxiliary,
+        stats.skipped,
+    )];
+    if stats.auxiliary != 0 {
+        let mut reasons: Vec<_> = stats.auxiliary_reasons.iter().collect();
+        reasons.sort_by_key(|(kind, count)| (std::cmp::Reverse(**count), **kind));
+        let detail = reasons
+            .into_iter()
+            .map(|(kind, count)| format!("{kind} {count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "auxiliary    Auxiliary / Non-stage containers skipped: {} ({detail})",
+            stats.auxiliary
+        ));
+    }
+    lines.extend(stats.skipped_reasons.lines());
+    lines
 }
 
 struct ScanReporter<F> {
@@ -409,7 +501,7 @@ fn scan_with_interval(
 
 /// Resolve the same profile as run.rs without mounting the title, creating
 /// storage or touching saves. Standalone archive scans use the configured title.
-fn settings_path(cfg: &larp_core::Config, paths: &[PathBuf]) -> PathBuf {
+pub(super) fn settings_path(cfg: &larp_core::Config, paths: &[PathBuf]) -> PathBuf {
     let dir = match paths {
         [path] if path.is_dir() => Some(path),
         _ => cfg.game_dir.as_ref(),
@@ -437,6 +529,20 @@ fn preparation_device<H>(
 }
 
 pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usize>) -> Result<()> {
+    run_prepare(paths, mode, jobs, None)
+}
+
+/// Quick warm tier: prepare the known-shader subset with cooperative control.
+pub fn warm_known(paths: Vec<PathBuf>, jobs: Option<usize>, control: Arc<WarmControl>) -> Result<()> {
+    run_prepare(paths, PrepareMode::Full, jobs, Some(control))
+}
+
+fn run_prepare(
+    paths: Vec<PathBuf>,
+    mode: PrepareMode,
+    jobs: Option<usize>,
+    control: Option<Arc<WarmControl>>,
+) -> Result<()> {
     let failures_before = larp_gpu::shader_cache::store_failures();
     let pipelines = mode != PrepareMode::Fast;
     let paths = crate::default_paths(paths)?;
@@ -482,7 +588,19 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     let threads = worker_threads(jobs, logical, pipelines, amd, |n| n).min(logical.max(24));
     let slots = || larp_gpu::pipeline::compile_budget(threads);
     let queue = Queue::default();
-    let stats = Mutex::new(Stats::default());
+    let stats = Mutex::new(Stats { warm: control.is_some(), start: Instant::now(), ..Stats::default() });
+    if control.is_some() {
+        // Quick warm publishes its exact container total before workers start,
+        // so percentage, rate and ETA are valid from the first line. The scan
+        // only enumerates and hashes containers; it does not translate them.
+        let (expected, _) = scan(&paths, Some(&cache_dir), |_, _, _| Ok(()), |_, _| {})?;
+        let mut s = lock(&stats);
+        s.total = Some(expected);
+        s.report(print_status);
+        drop(s);
+        println!("WARM_READY   {expected}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }
     // A failed stub pair does not identify a failing gameplay pipeline.
     // Keep a small sample of actual check errors, even on software devices
     // that bypass the native compiler guard.
@@ -504,10 +622,31 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
         super::spawn_workers(scope, threads, || {
             let _worker = Close(&queue);
             let mut stubs = VertexStubs::default();
-            while let Some((bytes, hash)) = queue.take(&slots) {
+            loop {
+                if let Some(control) = &control {
+                    if control.checkpoint().is_err() {
+                        queue.abort();
+                        break;
+                    }
+                }
+                let Some((bytes, hash)) = queue.take(&slots) else { break };
                 let size = bytes.capacity();
                 let before = Instant::now();
-                let mut shader = d3d12x::warm_container(&bytes);
+                let mut shader = match larp_shader::classify_container(&bytes) {
+                    Ok(ContainerClass::Auxiliary(kind)) => {
+                        let shader_time = before.elapsed();
+                        drop(bytes);
+                        queue.finish(size);
+                        let mut s = lock(&stats);
+                        s.record_auxiliary(kind);
+                        s.shader_time += shader_time;
+                        s.report_completion(print_status);
+                        drop(s);
+                        continue;
+                    }
+                    Ok(ContainerClass::Shader) => d3d12x::warm_container(&bytes),
+                    Err(error) => Err(error.to_string()),
+                };
                 let shader_time = before.elapsed();
                 let mut pipeline_time = Duration::ZERO;
                 let mut check = PipelineCheck::NotRequested;
@@ -606,13 +745,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
         s.pipeline_time.as_millis(),
         history.as_millis(),
     );
-    println!(
-        "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} skipped)",
-        s.done - s.skipped,
-        s.pipelines,
-        s.skipped,
-    );
-    for line in s.skipped_reasons.lines() {
+    for line in report_summary(&s, total, hits, misses) {
         println!("{line}");
     }
     // A usable shader in this process is not a warm entry for the next
@@ -1569,5 +1702,50 @@ mod tests {
         assert_eq!(submitted.load(Ordering::Acquire), 2);
         assert_eq!(lock(&reports).len(), before_abort);
         Ok(())
+    }
+
+    #[test]
+    fn auxiliary_containers_are_skipped_separately_from_failures() {
+        let mut s = Stats::default();
+        s.total = Some(3);
+        s.record(None, PipelineCheck::Attempted(true));
+        s.record_auxiliary(AuxiliaryKind::RootSignatureOrMetadata);
+        s.record_auxiliary(AuxiliaryKind::RayTracingLibrary);
+        assert_eq!((s.done, s.prepared(), s.auxiliary, s.skipped), (3, 1, 2, 0));
+        assert_eq!(s.auxiliary_reasons.get("root signature or metadata"), Some(&1));
+        let lines = report_summary(&s, 3, 1, 0);
+        assert_eq!(
+            lines[0],
+            "prepared     1/3 shaders (1 cached, 0 newly translated, 1 pipelines, 2 auxiliary skipped, 0 failed)"
+        );
+        assert_eq!(
+            lines[1],
+            "auxiliary    Auxiliary / Non-stage containers skipped: 2 (ray-tracing library 1, root signature or metadata 1)"
+        );
+        assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn auxiliary_summary_matches_expected_shape_and_keeps_failures() {
+        let mut s = Stats::default();
+        s.done = 25985;
+        s.auxiliary = 227;
+        s.pipelines = 25758;
+        s.auxiliary_reasons.insert("root signature or metadata", 100);
+        s.auxiliary_reasons.insert("hull, domain or geometry shader", 127);
+        let lines = report_summary(&s, 25985, 25758, 0);
+        assert_eq!(
+            lines[0],
+            "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 0 failed)"
+        );
+        assert!(lines[1].starts_with(
+            "auxiliary    Auxiliary / Non-stage containers skipped: 227 (hull, domain or geometry shader 127, root signature or metadata 100)"
+        ));
+        s.skipped = 1;
+        s.skipped_reasons.add("bad shader", blake3::hash(b"bad"));
+        s.done += 1;
+        let lines = report_summary(&s, 25986, 25758, 0);
+        assert!(lines[0].contains("25758/25986 shaders") && lines[0].ends_with("1 failed)"));
+        assert!(lines.last().unwrap().starts_with("skipped      1 x bad shader ("));
     }
 }

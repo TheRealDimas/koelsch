@@ -87,7 +87,7 @@ class Local(Offline):
         self.base.mkdir()
         self.old = self.root / "installed"
         self.zip = distribution(self.root / "dist")
-        shutil.copytree(self.zip.parent / "vodka-win64", self.old)
+        shutil.copytree(self.zip.parent / "koelsch-win64", self.old)
         (self.old / "bindings.ini").write_text("custom")
         game = self.root / "game"
         game.mkdir()

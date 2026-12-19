@@ -11,7 +11,7 @@ const names = ['drawUpdateUi', 'showCheckResult', 'releaseSummary', 'showUpdate'
   'setUpdateEditingLocked', 'pickPath', 'changePath', 'savePath', 'flushPendingWrites', 'saveConfig', 'reportSaveFailure']
 const handlers = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
 assert.equal(handlers.length, names.length)
-const script = new Script(launcherScript("const laterKey = 'vodka.updateLater'\n" + handlers.map(node => node.getText()).join('\n')), { filename: 'launcher:updater' })
+const script = new Script(launcherScript("const laterKey = 'koelsch.updateLater'\n" + handlers.map(node => node.getText()).join('\n')), { filename: 'launcher:updater' })
 const releases = [{ latestVersion: '0.6.2', assetSize: 123 }, { latestVersion: '0.5.5' }]
 const core = 'F:\\fixture\\koelsch.exe'
 
@@ -279,6 +279,16 @@ test('forward review guards double clicks, held keys, concurrent work and repeat
   assert.equal(s.requests[0].command, 'install_update')
   assert.equal(s.requests[0].args.version, null)
   s.requests[0].resolve({})
+})
+
+test('header version pill shows the beta version and Updates label', () => {
+  const s = fixture(true)
+  const rail = { classList: { toggle() {} }, setAttribute(key, value) { this[key] = value } }
+  s.boot = { appVersion: '0.0.1-beta' }
+  s.el = id => id === 'rail-update-btn' ? rail : null
+  s.drawUpdateUi()
+  assert.equal(rail.innerHTML, '<bdi dir="ltr" class="rail-update-ver">v0.0.1-beta</bdi><span class="rail-update-label">Updates</span>\n      ')
+  assert.match(rail.title, /KOELSCH v0\.0\.1-beta · Updates/)
 })
 
 test('manual checking keeps the trigger focusable, ignores duplicates and shows both versions', async () => {

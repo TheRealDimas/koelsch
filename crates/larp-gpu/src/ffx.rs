@@ -364,19 +364,43 @@ pub fn prepare() -> Result<String, String> {
 fn load() -> Result<String, String> {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     crate::host::host().ok_or("no host D3D12 device")?;
-    let folder = std::env::var("LARP_FSR_PATH")
-        .ok()
-        .filter(|p| !p.trim().is_empty())
-        .ok_or("LARP_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)")?;
-    let path = format!(r"{}\amd_fidelityfx_loader_dx12.dll", folder.trim_end_matches(['\\', '/']));
-    let w = wide(&path);
-    // SAFETY: a terminated path. The altered search finds the effect
-    // libraries the loader loads from its own folder.
-    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
-    if module.is_null() {
-        return Err(format!("no FidelityFX loader at {path}"));
+    let mut folders = Vec::new();
+    for var in ["LARP_FSR_PATH", "LARP_AMD_FIDELITYFX_PATH"] {
+        if let Ok(folder) = std::env::var(var) {
+            let folder = folder.trim();
+            if !folder.is_empty() && !folders.iter().any(|f: &String| f == folder) {
+                folders.push(folder.to_owned());
+            }
+        }
     }
-    let module = module as usize;
+    if folders.is_empty() {
+        return Err("LARP_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)".into());
+    }
+    let mut found = None;
+    let mut attempted = Vec::new();
+    'search: for folder in &folders {
+        for dll in crate::amd::FIDELITYFX_DLLS {
+            let path = format!("{}\\{dll}", folder.trim_end_matches(['\\', '/']));
+            attempted.push(path.clone());
+            if !std::path::Path::new(&path).is_file() {
+                continue;
+            }
+            let w = wide(&path);
+            // SAFETY: a terminated path. The altered search finds the effect
+            // libraries the runtime loads from its own folder.
+            let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+            if !module.is_null() {
+                found = Some((path, module as usize));
+                break 'search;
+            }
+        }
+    }
+    let Some((path, module)) = found else {
+        return Err(format!(
+            "no FidelityFX runtime at {}",
+            attempted.join(" or ")
+        ));
+    };
     let (create, destroy, configure, query, dispatch) = (
         export(module, c"ffxCreateContext")?,
         export(module, c"ffxDestroyContext")?,

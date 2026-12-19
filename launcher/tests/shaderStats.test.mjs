@@ -78,3 +78,31 @@ test('a final prepared report supersedes compatibility progress and can be relab
   assert.equal(stats.label, 'Processed')
   assert.ok(stats.summary(false).includes('Processed 5 / 5'))
 })
+
+test('expected auxiliary skips complete with zero unexpected translation failures', () => {
+  for (const [cached, translated] of [[25758, 0], [0, 25758]]) {
+    const stats = new ShaderStats()
+    const line = 'prepared     25758/25985 shaders (' + cached + ' cached, ' + translated +
+      ' newly translated, 25758 pipelines, 227 auxiliary skipped, 0 failed)'
+    assert.ok(stats.ingest(line))
+    assert.equal(stats.prepared, 25758)
+    assert.equal(stats.done, 25985)
+    assert.equal(stats.total, 25985)
+    assert.equal(stats.pipelines, 25758)
+    assert.equal(stats.auxiliary, 227)
+    assert.equal(stats.expectedSkipped, 227)
+    assert.equal(stats.failed, 0)
+    assert.equal(stats.skipped, 227)
+    assert.equal(stats.preparedComplete, true)
+    const summary = stats.summary(false)
+    assert.ok(summary.startsWith('Shader preparation finished'))
+    assert.ok(summary.includes('Auxiliary / Non-stage containers skipped: 227'))
+    assert.ok(!summary.includes('incomplete'))
+  }
+  const failed = new ShaderStats()
+  assert.ok(failed.ingest('prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 226 auxiliary skipped, 1 failed)'))
+  assert.equal(failed.done, 25985)
+  assert.equal(failed.failed, 1)
+  assert.equal(failed.preparedComplete, false)
+  assert.ok(failed.summary(false).startsWith('Shader preparation incomplete'))
+})

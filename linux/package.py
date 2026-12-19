@@ -18,13 +18,13 @@ import tempfile
 REQUIRED = (
     "koelsch.exe", "LICENSE", "README.md", "CHANGELOG.md",
     "licenses/D3D12MA-LICENSE.txt", "licenses/D3D12MA-NOTICES.txt",
-    "licenses/VI-Ultrawide-CREDITS.txt",
+    "licenses/VI-Ultrawide-CREDITS.txt", "licenses/unifrakturcook-OFL.txt",
     "linux/common.sh", "linux/run.sh", "linux/setup.sh",
     "linux/README.md",
 )
 SHADER = re.compile(r"[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs)")
 SHADOW = "191ecaed66eea3b1.compute.dxil"
-LAUNCHER = "vodka-launcher"
+LAUNCHER = "koelsch-launcher"
 
 
 def checked(path: Path, *, directory: bool = False) -> Path:
@@ -85,13 +85,13 @@ def payload(root: Path) -> dict[str, Path]:
 def write_archive(archive: tarfile.TarFile, files: dict[str, Path]) -> None:
     # TarInfo defaults to uid/gid and mtime zero. Synthesize modes even on
     # Windows, where extracting the portable ZIP loses Unix execute bits.
-    for folder in sorted({f"vodka/{name}".rsplit("/", 1)[0] for name in files}):
+    for folder in sorted({f"koelsch/{name}".rsplit("/", 1)[0] for name in files}):
         item = tarfile.TarInfo(folder)
         item.type = tarfile.DIRTYPE
         item.mode = 0o755
         archive.addfile(item)
     for name, path in files.items():
-        item = tarfile.TarInfo(f"vodka/{name}")
+        item = tarfile.TarInfo(f"koelsch/{name}")
         if name.endswith(".sh"):
             script = path.read_bytes().replace(b"\r\n", b"\n")
             item.size = len(script)
@@ -127,7 +127,7 @@ def package(root: Path, output: Path, native: Path, sha256: str,
         # Verify the bytes that will ship, including a change during staging.
         with tarfile.open(temp, mode="r:gz") as archive:
             for name in ("koelsch.exe", LAUNCHER):
-                item = archive.getmember(f"vodka/{name}")
+                item = archive.getmember(f"koelsch/{name}")
                 if not item.isfile() or item.mode != (0o755 if name == LAUNCHER else 0o644):
                     raise ValueError(f"Invalid archived mode for {name}")
                 blob = archive.extractfile(item).read()
@@ -142,7 +142,7 @@ def package(root: Path, output: Path, native: Path, sha256: str,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("portable", type=Path, help="extracted vodka-win64.zip directory")
+    parser.add_argument("portable", type=Path, help="extracted koelsch-win64.zip directory")
     parser.add_argument("output", type=Path, help="destination .tar.gz file")
     parser.add_argument("--native", type=Path, required=True, help="Tauri launcher from the matching Linux build")
     parser.add_argument("--sha256", required=True)

@@ -33,6 +33,7 @@ fn entry(line: &str) -> Option<(&str, &str)> {
 pub(super) fn section(page: Page) -> &'static str {
     match page {
         Page::Picture => "picture",
+        Page::Nvidia => "nvidia",
         Page::Untested => "untested",
     }
 }
@@ -145,6 +146,7 @@ pub(super) fn when(when: When) -> String {
         When::Now => "Takes effect at once.".into(),
         When::Reset => "Takes effect at once: the title makes its renderer's resources again.".into(),
         When::Start(why) => format!("Takes effect at the next start ({why})."),
+        When::Unavailable => "Not implemented in this core yet; the choice is saved only.".into(),
     }
 }
 
@@ -162,10 +164,13 @@ pub(super) fn default_text() -> String {
 ; reported in the log and ignored.
 ",
     );
-    for page in [Page::Picture, Page::Untested] {
+    for page in [Page::Picture, Page::Nvidia, Page::Untested] {
         out.push('\n');
         match page {
             Page::Picture => out.push_str("; Settings whose effect was read in the title's code.\n"),
+            Page::Nvidia => out.push_str(
+                "; NVIDIA RTX: switches the layer applies at the next start (F10: NVIDIA RTX).\n",
+            ),
             Page::Untested => out.push_str(
                 "; Untested: settings the title reads whose effect on this host is not known. Quality levels:\n\
                  ; low, medium, high, ultra.\n",

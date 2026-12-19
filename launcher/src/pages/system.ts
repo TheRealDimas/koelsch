@@ -3,7 +3,9 @@ import { backendText } from '../backend-text'
 import { icons } from '../controls'
 import { setNotice } from '../feedback'
 import { t } from '../i18n'
-import { flushSettingWrites, saveConfig, saveTitleSetting } from '../persistence'
+import { applyPresetSettings, consoleProfileEdit } from '../graphics-presets'
+import { saveConfig } from '../persistence'
+import { clearTrimUndo } from '../vram-fit'
 import {
   compactGpuName,
   el,
@@ -359,14 +361,33 @@ async function applySetupFix(id: string): Promise<boolean> {
     if (id === 'preset') {
       const preset = recommendedPreset()
       if (preset) {
-        if (state.config.launch.console !== preset.console) {
-          state.config.launch.console = preset.console
-          await saveConfig(t('Console: Series S'))
+        const { launch, settings } = consoleProfileEdit(preset.console)
+        const previousConsole = state.config.launch.console
+        const changedConsole = previousConsole !== preset.console
+        if (changedConsole) {
+          Object.assign(state.config.launch, launch)
+          const previousFailure = state.lastSaveFailure
+          await saveConfig()
+          const failure = state.lastSaveFailure
+          if (failure && failure !== previousFailure) {
+            state.config.launch.console = previousConsole
+            throw failure.error
+          }
         }
         if (preset.texture !== 'default' && settingValue('texture_detail') !== preset.texture) {
-          saveTitleSetting('texture_detail', preset.texture, t('Texture Detail'))
-          await flushSettingWrites(t('Recommended settings'))
+          settings.texture_detail = preset.texture
         }
+        const previousFailure = state.lastSaveFailure
+        await applyPresetSettings(settings, t('Recommended settings'))
+        const failure = state.lastSaveFailure
+        if (failure && failure !== previousFailure) {
+          if (changedConsole && state.config.launch.console === preset.console) {
+            state.config.launch.console = previousConsole
+            await saveConfig()
+          }
+          throw failure.error
+        }
+        clearTrimUndo(true)
       }
       state.setupResults[id] = t('Recommended settings applied.')
     } else if (id === 'gpu') {

@@ -1,27 +1,53 @@
 # Changelog
 
-## Unreleased - CPU submission path
+## 0.0.1-beta - First KOELSCH beta release
 
-- Rename the core executable from `vodka.exe` to `koelsch.exe` across Cargo, release packaging, installer, launcher, updater, Linux helpers, scripts and docs. Launcher, installer and archive file names stay unchanged. Existing configs, shortcuts and old `vodka.exe`/`larp.exe` release archives keep working: saved core paths migrate to the sibling `koelsch.exe`, and updates install a legacy `vodka.exe` archive entry as `koelsch.exe`. A launcher from before this change cannot auto-update to the new archive, because its updater accepts only `vodka.exe`; the README gives the manual update step.
-- Change the Ember accent from orange to red (`#ef4444`) in the launcher theme and in the overlay palette, including the performance overlay's Streamed pool colour and the Ember tagline in all 13 locales. Semantic amber warning colours stay unchanged.
-- Add audio boundary, loop and reset tests: extract the XMA loop-end decision into `loop_end_action` with tests for frame crossing, exact loop-end frame boundaries, zero loops, last frames and loop count 255; test XMA flush silence length and reset of channel overlap buffers; test Opus state reset to a bit-identical stream and output bounds for short buffers. Existing wrapped PCM, padded tail, scheduling and corrupt-packet tests remain. No behavior change. Crackle under load still needs a hardware run with audio counters.
-- Time keyboard/mouse mapping in the input report: `stats::mnk_sample` records `mnk::sample` duration per poll in the 5 s input debug line (`keyboard/mouse mapping ... ms`) and has a unit test. No behavior change to mapping or polling; latency tuning waits for hardware runs.
-- Inspect shader output paths and add a mesh graph dominance test: the existing optimiser determinism test, sampled FP16 emulation test, ignored exhaustive `f16_every_f32` and mesh tests are documented in the audit; new `dominates_all_checks_every_block_and_ignores_paths_through_it` tests the mesh count plan helper on branches, loops and the dominating block. No shader code changed; replay, DXIL validation and visual runs were not executed.
-- Add a repeatable runtime log report (`scripts/benchmark_report.py`) for CPU preparing/GPU times, frame intervals, world-entry time and VRAM summaries from `LARP_LOG_FILE` lines, with text and JSON output and 3 unit tests. Add `docs/development/hardware-checks.md` with run commands for all 53 ignored `larp-gpu` tests grouped by hardware, fixture and benchmark needs. No real game or hardware run was done; world entry can use the capture line or a frame-line 500-draw proxy.
-- Checks for these changes: `larp-hle` lib 509 passed, 5 ignored; `larp-formats` lib 103 passed, 2 ignored; `larp-opus` lib 5 passed, 1 ignored; `larp-shader` lib 291 passed, 7 ignored; `test_benchmark_report.py` 3 passed; `test_replay_stats.py` 11 passed. `test_visual_compare.py` was not run because numpy is not installed here. Item 8 is measurement only; item 9 has no real replay, DXIL validation or visual comparison run yet.
-- Profile host descriptor heaps always on without changing the layout: cumulative counts for view and sampler heaps (make calls, lock-free fast paths, rebuilds, remake calls and rebuilds, deferred, failed uploads, cleared, held, unchanged) and timed made-slot locks per side and the dynamic-slot allocator lock (acquisitions, contended, wait and hold ticks) from try-lock-first timing with thread-local cells flushed every 256 events and at thread exit. Add an info line `heaps: host descriptor heap profile since the start` in the 5 s report block. New tests in `descriptor/heap_profile.rs`: 6. `cargo test --locked -p larp-gpu --lib`: 1,512 passed, 0 failed, 53 ignored. No behavior change.
-- Launcher and update reliability: show clear text when no KOELSCH release exists (no release on `/latest`, missing tag, release list unavailable, or rate limit), with status message tests. Migrate old VODKA desktop shortcuts: adopt a standard old `VODKA.lnk` launcher shortcut under the KOELSCH name with its bytes intact, create the new shortcuts, and remove old quick-play links only when they match this launcher and the old standard content. Harden profile import (absolute `.json` file, reject launcher config files, folders and links) and validate saved paths before the config is written. Launcher checks: 220 frontend tests pass, frontend build passes, 347 Rust launcher tests pass (7 ignored).
-- Add 8 GB VRAM stability pressure counters and forced allocation-failure tests. The pager now reports refused budget and space allocations, host commit and decommit failures, and peaks for committed, handed-out and warm-pool bytes (`pager::pressure_counters`, fields on the streamed memory frame line), with a test-only commit failure hook and tests that a refused commit or a second-chunk commit failure rolls back cleanly, a decommit failure is counted, and a small pool budget refusal is counted. Card memory now reports budget and space refusals, over-target and at-budget samples, and pressure raises and lowerings since the start (`cardmem::pressure_totals`, fields on the card memory summary line), with a test that an 8 GB card refuses heap growth at its target. Placed buffer heaps now count grow attempts, grow failures and refused pieces (`heaps::pressure_counters`, on the host objects line), with tests for failed growth counts and refused pieces through `take_counted`. Add a test that a refused alias-pool placement is counted.
-- Measure pipeline compile stalls before changing policy: record queue wait (all pipelines and draw/dispatch-requested ones) from queue entry to worker or title-thread claim, title-thread blocking time in the budgeted, extended and lasting waits, time title threads spend making pipelines themselves, and the blob hit rate (share of pipeline creations that used a cached blob). Report them in debug log lines (`pipelines: compile stall measurements since the start`) and in `blob_hit_rate_percent` on the cache reuse and blob count lines. Add unit tests for the counters and hit rate. No behavior change.
-- Remove per-submission allocations in flight tracking: `Host::flights` uses the new `collect_flights` helper to keep up to 16 live flights on the stack instead of building a `Vec` under the `LINE` lock (more flights spill to a `Vec`); `execute_late_group` and `Flight::touch_ref` keep up to 16 list references on the stack through the new `with_ordered` helper; `TouchRanges::join` no longer calls `shrink_to_fit`; `FlightTouch` stores `Touch` inline in its ready and pending states instead of boxing a new `Touch` per submission. No behavior change. Add tests for the flight collection stack/spill paths, ordered lookup, range vector capacity and inline touch storage.
-- Skip cross-queue flight checks in `Host::graphics_send` when no compute flight is in the air, and skip the `waited` lock in `Host::flights` when the fence has already completed.
-- Merge new ranges into longer sorted flight range lists in order instead of sorting the whole list again (`join_ranges`, `join_copy_ranges`). Isolated microbenchmark: 1.7x faster at 32 existing ranges, 2.5x at 64, 3.9x at 512. No game frame-rate claim; hardware A/B runs are still needed.
-- Add generated correctness tests for both range join functions. Full `larp-gpu` lib tests: 1,486 passed, 53 ignored.
-- Add `docs/development/koelsch-audit.md` with the source audit, baseline and top ten improvements.
+KOELSCH is a standalone Windows x64 fork of VODKA on `larp` for the supported Xbox Series title. It runs from a copy of the game that you supply. The launcher is shared between Windows and experimental Linux builds. This beta is based on VODKA v0.7.7 and includes:
+
+### Game profiles and tuning
+- Console profiles for Series S, Series X, PS5 Pro and Handheld.
+- Handheld Optimization Mode with a small-screen launcher layout, controller navigation, live battery and APU status, and Balanced, Battery Saver and Plugged-In Performance presets.
+- Graphics presets for Max FPS, Performance, Balanced and Quality, with Undo and a VRAM fit guide.
+- Upscaling with DLSS, FSR, XeSS and TAAU; Native/DLAA through Ultra Performance modes; RCAS and CAS sharpening; texture mip bias; render scale; temporal anti-aliasing; and VRAM, streaming, texture-cache and DirectStorage limits.
+- Frame generation with DLSS 2x to 4x (native on RTX 40/50 and through the built-in Universal MFG-Unlocker on RTX 20/30/40), FSR 2x, and XeSS frame generation. NVIDIA Reflex, experimental Reflex 2 Frame Warp, and AMD Anti-Lag 2 reduce latency.
+- NVIDIA RTX tab with NTC, RTX IO, ReBAR heap tuning, Work Graphs and NVAPI multi-draw, RTX Mega Geometry, OMM/DMM, SER, Direct Queue and PSO cache overrides, DRS auto-tuning, fast-clear and depth bounds, async queue priority, virtual memory aliasing, VRS Tier 2, and Nsight Aftermath diagnostics.
+- DLSS Ray Reconstruction, model presets, INT8 acceleration on RTX 20/30, and experimental DLSS 5 Neural Rendering with 100%, 75%, 50% and 25% model resolution.
+- AMD Radeon tab with FSR upscaling and frame generation, Anti-Lag 2, FidelityFX VRS Tier 2, AGS Wave64 verification, AGS depth bounds and Smart Access Memory, and Radeon GPU Detective diagnostics.
+
+### Display, input and media
+- Display controls for resolution, borderless or windowed mode, VSync, tearing, frame-rate caps, gamma and HDR10 peak, black, brightness and HUD sliders.
+- First-person view and 70 to 120 degree FOV, post-processing and screen-effect toggles, experimental weather and rain fixes, and full-size SDR PNG photo-mode export.
+- Built-in VI-Ultrawide support for 21:9, 32:9, 16:10 and other resolutions with fitted HUD and menus.
+- F9 performance overlay with frame time, memory, actual render and output sizes, and a live `Limiter:` readout; F11 performance alerts for memory pressure and shader compilation backlog.
+- Native PC keyboard and mouse controls, partial trigger pressure, aircraft controls, prompt styles, remappable keys, and the live F10 settings editor.
+- Controller options including PlayStation input modes, DualSense adaptive triggers, lightbar colours, USB haptics, stick sensitivity and curves, sprint modes, controller layouts and vehicle camera auto-center.
+
+### Launcher and library
+- Play, Settings, Saves, Mods, System and Logs pages with 12 settings tabs, search, changed-only filtering and section reset.
+- Game-copy library with manifest artwork, sorting, rename, remove, per-copy console profile and last-played time.
+- Named, shareable settings profiles and a guided first-run setup.
+- Play-page prewarm for Essential or Complete shader and pipeline sets with Gentle, Quiet and Fast worker modes, queue, cancel, resume and automatic startup.
+- Saves page with current-save overview, manual and automatic backups, restore, slot import from other installations, LarpCity import and recovery from failed restores.
+- Native `.dll` and `.asi` mod management plus separate VISE loader, plugin and Luau script controls.
+- PC Setup checks with one-click fixes for pagefile, shader cache profile, GPU preference, GPU scheduling, drivers, overlays, remappers, memory, disk and VRAM settings.
+- Runtime manager for D3D12 Agility, SDL3, DLSS, DLSS Ray Reconstruction, Reflex 2 Frame Warp, DLSS 5 Neural Rendering, DLSS INT8, FidelityFX, Anti-Lag 2, AGS, RGD, XeSS, Streamline, MFG-Unlocker, NTC, RTX IO, Aftermath and NVAPI, with verification, repair, offline file import and SHA-256 checks.
+- Quick-play desktop shortcut, portable mode, rollback to older paired releases, launcher updates with save backups, 14 launcher languages and a custom KOELSCH theme.
+- Experimental Linux launcher with Proton through umu or an existing Wine prefix, runner setup, shader compiler installation and Linux helper scripts.
+
+### Runtime, stability and diagnostics
+- Shader preparation in Full, Balanced and Fast modes, lazy pipeline compilation, and warm shader and pipeline cache reuse.
+- Long-frame hitch logging, GPU crash details with hardware DRED, Nsight Aftermath crash dumps and Radeon GPU Detective markers.
+- Audio crackle fixes, memory and VRAM pressure controls, streaming and upload deduplication fixes, save recovery, and Direct3D 12 enhanced-barrier and Agility support.
+- Command-line setup and launch tools: `koelsch.exe run`, `config`, `prepare-shaders` and `scripts/get-runtimes.ps1`.
+
+### Requirements and notes
+- Windows 10 or 11 x64 with an x86-64-v3 CPU, AVX2, a Direct3D 12 GPU with Shader Model 6.6 and 32-lane waves, and 8 GB or more VRAM. NVIDIA RTX is the tested configuration. AMD Radeon RX 6000+ (RDNA 2+) and Linux support are experimental.
+- This repository and its release packages contain no game files, game code, game assets, saves, caches or proprietary SDK binaries. Supply your own copy of the supported title.
+- The project is licensed under GPL-3.0. See [LICENSE](LICENSE) and the credits in [README.md](README.md).
 
 ## KOELSCH branding - launcher, installer and icon
 
-**Rebrand from VODKA to KOELSCH.** The launcher, window titles, shortcuts, installer, diagnostics, docs and all 13 launcher locales now show the KOELSCH name with a new ember-orange K icon. The updater, release links and issue reports point to `TheRealDimas/koelsch`; the upstream mirror fallback is removed. Technical file and environment names (`vodka.exe`, `vodka-launcher.exe`, `VODKA-Setup.exe`, `VODKA_*` variables and settings paths) stay the same for compatibility. Upstream VODKA credits and benchmark results remain in the README.
+**Rebrand from VODKA to KOELSCH.** The launcher, window titles, shortcuts, installer, diagnostics, docs and all 13 launcher locales now show the KOELSCH name with a new ember-orange K icon. The updater, release links and issue reports point to `TheRealDimas/koelsch`; the upstream mirror fallback is removed. Technical file and environment names (`vodka.exe`, `vodka-launcher.exe`, `VODKA-Setup.exe`, `VODKA_*` variables and settings paths) stay the same for compatibility. Upstream VODKA credits remain in the README.
 
 ## 0.7.7 - Shareable profiles, Photo Mode PNGs and GPU-specific shader caching
 
@@ -992,4 +1018,4 @@ D3D12 submissions fell from **152.5 to 78 command lists per frame**. Level 1–5
   - `3000–4500` draws: `27.60` → **`35.90 fps`** (+30.1%)
   - `4500–7000` draws: `31.50` → **`35.90 fps`** (+14.0%)
 
-The project is GPL-3.0-or-later and credits VIctory, XCL, Darner, larp (CNF build), and community contributors in the [README](README.md). The source and release archives contain no game files, game code, game assets, or proprietary SDK binaries. See [LICENSE](LICENSE) for the distribution terms.
+The project is GPL-3.0 and credits VIctory, XCL, Darner, larp (CNF build), and community contributors in the [README](README.md). The source and release archives contain no game files, game code, game assets, or proprietary SDK binaries. See [LICENSE](LICENSE) for the distribution terms.

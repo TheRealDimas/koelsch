@@ -2,7 +2,7 @@ import { renderChoices } from './ui'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
-const UI_SCALE_KEY = 'vodka.uiScale'
+const UI_SCALE_KEY = 'koelsch.uiScale'
 
 const UI_SCALE_CHOICES: [string, string][] = [
   ['auto', 'Auto'],
@@ -13,6 +13,9 @@ const UI_SCALE_CHOICES: [string, string][] = [
 ]
 
 let appliedZoom = 0
+let scaleRequest = 0
+// A maximized window keeps the UI scale slightly calmer.
+const MAXIMIZED_AUTO_FACTOR = 0.9
 
 function readUiScale(): string {
   try {
@@ -31,20 +34,41 @@ function writeUiScale(value: string): void {
   }
 }
 
-async function autoUiZoom(): Promise<number> {
+function fitAutoZoom(width: number, height: number, scaleFactor: number, maximized: boolean): number {
+  const fit = Math.min(width / scaleFactor / 1040, height / scaleFactor / 700)
+  const scaled = maximized ? fit * MAXIMIZED_AUTO_FACTOR : fit
+  return Math.min(1.5, Math.max(0.85, Math.round(scaled * 20) / 20))
+}
+
+function windowZoom(zoom: number, maximized: boolean): number {
+  return Math.round((maximized ? zoom * MAXIMIZED_AUTO_FACTOR : zoom) * 100) / 100
+}
+
+async function autoUiZoom(maximized: boolean): Promise<number> {
   try {
     const win = getCurrentWindow()
     const [size, factor] = await Promise.all([win.innerSize(), win.scaleFactor()])
-    const fit = Math.min(size.width / factor / 1040, size.height / factor / 700)
-    return Math.min(1.5, Math.max(0.85, Math.round(fit * 20) / 20))
+    return fitAutoZoom(size.width, size.height, factor, maximized)
   } catch {
     return 1
   }
 }
 
-async function applyUiScale(): Promise<void> {
+async function applyUiScale(maximized?: boolean): Promise<void> {
+  const request = ++scaleRequest
   const pref = readUiScale()
-  const zoom = pref === 'auto' ? await autoUiZoom() : Number(pref)
+  let isMaximized = maximized
+  if (isMaximized === undefined) {
+    try {
+      isMaximized = await getCurrentWindow().isMaximized()
+    } catch {
+      isMaximized = false
+    }
+  }
+  if (request !== scaleRequest) return
+  const base = pref === 'auto' ? await autoUiZoom(isMaximized) : Number(pref)
+  const zoom = pref === 'auto' ? base : windowZoom(base, isMaximized)
+  if (request !== scaleRequest) return
   if (!Number.isFinite(zoom) || Math.abs(zoom - appliedZoom) < 0.001) return
   appliedZoom = zoom
   try {
@@ -60,4 +84,4 @@ function renderUiScaleControl(): string {
   return renderChoices('ui-scale', 'size', 'Interface size', current, UI_SCALE_CHOICES.map(([value, label]) => ({ value, label })))
 }
 
-export { applyUiScale, readUiScale, renderUiScaleControl, writeUiScale }
+export { applyUiScale, fitAutoZoom, readUiScale, renderUiScaleControl, windowZoom, writeUiScale }

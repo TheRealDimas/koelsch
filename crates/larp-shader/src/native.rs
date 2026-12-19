@@ -416,9 +416,7 @@ pub struct UsedResource {
     pub slot: u8,
 }
 
-/// The native programs in a `DXIL` part's data; empty for the PC layout.
-pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
-    let _zone = larp_tracy::zone!("shader: decode");
+fn native_blobs(part: &[u8]) -> Result<Vec<&[u8]>, ShaderError> {
     if part.get(XDAT_OFFSET..XDAT_OFFSET + 4) != Some(b"XDAT") {
         return Ok(Vec::new());
     }
@@ -435,7 +433,36 @@ pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
         let offset = u32_at(part, at + 4)?.into();
         let size = u32_at(part, at + 8)?.into();
         let blob = bytes(part, offset, size).ok_or(Malformed("XDAT entry out of bounds"))?;
+        out.push(blob);
+    }
+    Ok(out)
+}
+
+/// The native programs in a `DXIL` part's data; empty for the PC layout.
+pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
+    let _zone = larp_tracy::zone!("shader: decode");
+    let mut out = Vec::new();
+    for blob in native_blobs(part)? {
         out.extend(programs(&unpack(blob)?)?);
+    }
+    Ok(out)
+}
+
+/// The stages of the native programs in a `DXIL` part's data; empty for the PC layout.
+/// This checks only the FSSM slot table, without decoding native code or stage I/O.
+pub fn native_stages(part: &[u8]) -> Result<Vec<HwStage>, ShaderError> {
+    let mut out = Vec::new();
+    for blob in native_blobs(part)? {
+        let fssm = unpack(blob)?;
+        let payload = fssm_payload(&fssm)?;
+        for (stage, at) in SLOTS {
+            let start = u64_at(payload, at)?;
+            if start == ABSENT {
+                continue;
+            }
+            bytes(payload, start, RECORD_SIZE).ok_or(Malformed("FSSM record out of bounds"))?;
+            out.push(stage);
+        }
     }
     Ok(out)
 }
@@ -511,7 +538,7 @@ fn inflate_zlib_exact(source: &[u8], expected: usize) -> Option<Vec<u8>> {
     }
 }
 
-fn programs(fssm: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
+fn fssm_payload(fssm: &[u8]) -> Result<&[u8], ShaderError> {
     if fssm.get(0..4) != Some(b"FSSM") {
         return Err(Malformed("native blob lacks FSSM magic"));
     }
@@ -525,6 +552,11 @@ fn programs(fssm: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
     if u64_at(payload, 0)? != GRAPHICS_SLOT_COUNT {
         return Err(Malformed("unexpected FSSM slot count"));
     }
+    Ok(payload)
+}
+
+fn programs(fssm: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
+    let payload = fssm_payload(fssm)?;
     let mut out = Vec::new();
     for (stage, at) in SLOTS {
         let start = u64_at(payload, at)?;

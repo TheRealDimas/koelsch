@@ -3,6 +3,7 @@ import test from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
 import { Script } from 'node:vm'
 import ts from 'typescript'
+import { ShaderStats } from '../src/shaderStats.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
 
 // Run the actual bindings handlers against a simulated read-only game folder.
@@ -105,6 +106,28 @@ test('editing the fallback for a missing configured path pins the file actually 
     'save_bindings', 'moved/custom.ini', 'game', 'data', { path: 'game/bindings.ini', digest: null },
   ])
   assert.deepEqual(saved, ['data/bindings.ini'])
+})
+
+test('25,758 prepared plus 227 auxiliary skips clears the incomplete shader alert', () => {
+  const { state } = fixture()
+  state.tab = 'Play'
+  state.process = { kind: 'shaders', active: true, failed: false, cancelled: false, message: 'Preparing' }
+  state.telemetry = { startedAt: 1 }
+  state.shaderStats = new ShaderStats()
+  assert.ok(state.shaderStats.ingest('prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 0 failed)'))
+  assert.equal(state.shaderStats.auxiliary, 227)
+  assert.equal(state.shaderStats.preparedComplete, true)
+  const notices = []
+  state.notice = { text: 'Shader preparation incomplete', error: true }
+  state.setNotice = (text, error, actions) => {
+    notices.push({ text, error, actions })
+    state.notice = text ? { text, error, actions } : undefined
+  }
+  state.finishPreparation = () => false
+  state.showProcessResult = () => { throw Error('complete shaders should show the summary') }
+  state.handleProcessStatus({ ...state.process, active: false })
+  assert.deepEqual(notices, [{ text: undefined, error: undefined, actions: undefined }])
+  assert.equal(state.notice, undefined)
 })
 
 test('only a loaded revision can be reset, including a file that failed to parse', async () => {

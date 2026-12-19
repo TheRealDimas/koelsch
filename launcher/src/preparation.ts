@@ -21,6 +21,23 @@ function shadersReady(): boolean {
   return !!preparedInputs && preparedInputs === preparationInputs()
 }
 
+function activeReadyPipelines(): number | null {
+  const normalize = (value: string) => {
+    const path = (value ?? '').replaceAll('\\', '/').replace(/\/+$/, '')
+    return state.config.linux ? path : path.toLowerCase()
+  }
+  const game = normalize(state.config.paths.gameDir)
+  const copy = (state.config.library ?? []).find(item => normalize(item.path ?? '') === game)
+  return copy?.shaders === 'ready' ? copy.pipelines ?? 0 : null
+}
+
+/** Pipelines from the current preparation or the active stored copy, if ready. */
+function preparedPipelines(): number | null {
+  if (shadersReady()) return state.shaderStats.pipelines ?? activeReadyPipelines() ?? 0
+  if (preparedInputs === undefined) return activeReadyPipelines()
+  return null
+}
+
 function playWhenDone(): boolean {
   return launchAfter
 }
@@ -44,11 +61,11 @@ function finishPreparation(): boolean {
   if (!inputs || !status || status.active || status.kind !== 'shaders' || status.cancelled ||
       status.failed || state.stopping || state.shaderStats.compatibility ||
       status.message === 'Shader translation finished in compatibility mode') return false
-  const { done, total } = state.shaderStats
-  if (total != null && (!total || done == null || done < total)) return false
+  const { done, total, failed } = state.shaderStats
+  if (total != null && (!total || done == null || done !== total || (failed ?? 0) > 0)) return false
   if (inputs.paths !== preparationPaths()) return false
   if (state.shaderStats.newlyTranslated != null) preparedInputs = inputs.settings
   return requested && state.ready && !state.cacheWrite && (!state.cacheEdit || state.cacheEdit.value === state.config.paths.cacheDir)
 }
 
-export { beginPreparation, finishPreparation, playWhenDone, setPlayWhenDone, shadersReady }
+export { beginPreparation, finishPreparation, playWhenDone, preparedPipelines, setPlayWhenDone, shadersReady }

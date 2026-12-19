@@ -55,6 +55,46 @@ fn preparation_can_process_every_container_without_preparing_any_shader() {
 }
 
 #[test]
+fn expected_auxiliary_skips_complete_without_unexpected_failures() {
+    let line = "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 0 failed)";
+    let summary = Preparation::summary(line).unwrap();
+    assert_eq!(
+        (summary.prepared, summary.total, summary.pipelines, summary.auxiliary, summary.failed),
+        (25758, 25985, 25758, 227, 0)
+    );
+    let mut p = Preparation::default();
+    p.observe(&Line { source: "stdout", text: line.into() });
+    assert!(!p.incomplete());
+    let (failed, message) = p.outcome("full");
+    assert!(!failed, "{message}");
+    assert!(message.contains("25758 shaders prepared"));
+    assert!(message.contains("227 skipped"));
+
+    let failed_line = "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 226 auxiliary skipped, 1 failed)";
+    let summary = Preparation::summary(failed_line).unwrap();
+    assert_eq!((summary.auxiliary, summary.failed), (226, 1));
+    let mut p = Preparation::default();
+    p.observe(&Line { source: "stdout", text: failed_line.into() });
+    assert!(p.incomplete());
+    let (failed, message) = p.outcome("full");
+    assert!(failed, "{message}");
+    assert!(message.contains("1 skipped"));
+
+    let legacy = "prepared     1/3 shaders (1 cached, 0 newly translated, 1 pipelines, 2 skipped)";
+    let summary = Preparation::summary(legacy).unwrap();
+    assert_eq!((summary.prepared, summary.total, summary.auxiliary, summary.failed), (1, 3, 2, 0));
+    for invalid in [
+        "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 226 auxiliary skipped, 0 failed)",
+        "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 1 failed)",
+        "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 0 failed, 1 skipped)",
+        "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 227 auxiliary skipped, 0 failed)",
+        "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 0 unknown)",
+    ] {
+        assert_eq!(Preparation::summary(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
 fn zero_pipelines_needs_failed_or_unsupported_checks_in_the_same_shader_child() {
     const FAILURE: &str = "Shader preparation: 2 pipeline checks failed. These pipelines may need to compile during play.";
     const UNSUPPORTED: &str =

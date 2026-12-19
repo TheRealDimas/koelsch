@@ -129,9 +129,27 @@ pub(crate) fn base_dir(
     } else if use_legacy_directory(legacy, cfg!(debug_assertions)) {
         legacy.to_owned()
     } else {
-        fallback()?
+        let default = fallback()?;
+        match default.parent().map(|dir| dir.join("app.skuza.vodka")) {
+            Some(old) => prefer_legacy_config(default, &old),
+            None => default,
+        }
     };
     Ok(base)
+}
+
+/// Keep settings from the previous Tauri identifier directory. Copy the old
+/// file into the new directory when possible, otherwise keep using the old one.
+pub(crate) fn prefer_legacy_config(default: PathBuf, legacy: &Path) -> PathBuf {
+    let name = "launcher-config.json";
+    let old = legacy.join(name);
+    if default.join(name).is_file() || !old.is_file() {
+        return default;
+    }
+    if std::fs::create_dir_all(&default).is_ok() && std::fs::copy(&old, default.join(name)).is_ok() {
+        return default;
+    }
+    legacy.to_owned()
 }
 
 pub(crate) fn shader_dir(root: &Path) -> Option<PathBuf> {
@@ -144,3 +162,27 @@ pub(crate) fn shader_dir(root: &Path) -> Option<PathBuf> {
 pub(crate) use crate::config::validate_path as check_path;
 
 pub(crate) use crate::config::migrate_core_exe as migrate_core;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn moves_legacy_identifier_settings_to_the_new_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let old = root.join("app.skuza.vodka");
+        let new = root.join("app.koelsch.launcher");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("launcher-config.json"), b"old").unwrap();
+        assert_eq!(prefer_legacy_config(new.clone(), &old), new);
+        assert_eq!(std::fs::read(new.join("launcher-config.json")).unwrap(), b"old");
+        std::fs::write(new.join("launcher-config.json"), b"new").unwrap();
+        assert_eq!(prefer_legacy_config(new.clone(), &old), new);
+        assert_eq!(std::fs::read(new.join("launcher-config.json")).unwrap(), b"new");
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let fresh = root.join("fresh");
+        assert_eq!(prefer_legacy_config(fresh.clone(), &empty), fresh);
+        assert!(!fresh.exists());
+    }
+}

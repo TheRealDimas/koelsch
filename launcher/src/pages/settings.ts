@@ -6,7 +6,7 @@ import { setNotice, updateSyncPill } from '../feedback'
 import { t } from '../i18n'
 import { flushSettingWrites, saveConfig } from '../persistence'
 import {
-  el, focusPath, formatChoiceLabel, formatSliderReadout, launchChoiceLabel, replaceContent, settingValue, tx,
+  el, focusPath, formatChoiceLabel, formatSliderReadout, launchChoiceLabel, matchesVendorTab, replaceContent, settingValue, tx,
 } from '../render'
 import { state } from '../state'
 import type { LaunchOptions, SettingsTab } from '../types'
@@ -122,11 +122,14 @@ function renderSettings(): string {
     </div>
     <div class="settings-layout">
       <div class="settings-sections" role="tablist" aria-orientation="vertical" aria-label="${tx('Settings categories')}">
-        ${settingsTabs.map(({ id, label }) => `<button type="button" role="tab" id="category-${id}"
-          aria-controls="settings-content" data-settings-tab="${id}">
+        ${settingsTabs.map(({ id, label }) => {
+          const matched = matchesVendorTab(id)
+          return `<button type="button" role="tab" id="category-${id}" class="${matched ? 'vendor-match' : ''}"
+          aria-controls="settings-content" data-settings-tab="${id}" data-vendor-match="${matched}"${matched ? ` title="${tx('Recommended for your GPU')}"` : ''}>
           <span>${tx(label)}${id === 'experimental' ? ' <small id="experimental-count"></small>' : ''}</span>
           <b id="changed-${id}"></b>
-        </button>`).join('')}
+        </button>`
+        }).join('')}
       </div>
       <div class="settings-content" id="settings-content"></div>
     </div>
@@ -166,7 +169,7 @@ export function syncSettingsCounts(): void {
 function decorateRow(row: HTMLElement, key: string): void {
   const label = row.querySelector<HTMLElement>('.setting-label')!
   const cell = row.querySelector<HTMLElement>('.setting-control-cell')
-  if (!cell || ['palette', 'version', 'desktopShortcut', 'importSaves', 'driverProfile'].includes(key)) return
+  if (!cell || ['palette', 'version', 'desktopShortcut', 'importSaves', 'driverProfile', 'preset'].includes(key)) return
   const existing = cell.querySelector<HTMLButtonElement>('.revert-btn')
   if (existing) {
     // A disabled dependency can still have an explicit preference to clear.
@@ -176,6 +179,13 @@ function decorateRow(row: HTMLElement, key: string): void {
   const title = tx('Reset {0}', label.textContent ?? key)
   cell.insertAdjacentHTML('afterbegin', `<button type="button" class="btn sm icon-only ghost revert-btn"
     data-action="reset-setting" data-revert-key="${esc(key)}" title="${title}" aria-label="${title}">${icons.revert}</button>`)
+}
+
+let vramOpen = false
+
+export function toggleVramDetails(): void {
+  vramOpen = !vramOpen
+  drawSettingsTabContent()
 }
 
 function drawSettingsTabContent(): void {
@@ -194,7 +204,7 @@ function drawSettingsTabContent(): void {
     if (changed && !section.keys.some(key => changed.has(key))) continue
     const block = document.createElement('section')
     block.className = 'settings-group'
-    const meter = !filtering && section.id === 'graphics' ? renderFitBar(fit) : ''
+    const meter = !filtering && section.id === 'graphics' ? renderFitBar(fit, vramOpen) : ''
     block.innerHTML = meter + renderSection(section, filtering)
     for (const row of block.querySelectorAll<HTMLElement>('.setting-row')) {
       const key = row.dataset.rowKey ?? row.dataset.pathRow!

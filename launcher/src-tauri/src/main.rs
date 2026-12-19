@@ -8,6 +8,7 @@ mod diagnostics;
 mod first_run;
 mod hardware;
 mod instance;
+mod library;
 mod mods;
 mod pcsetup;
 mod platform;
@@ -286,16 +287,165 @@ fn updater_runtime_install_keeps_operations_exclusive_and_settings_available() {
 fn save_config(
     state: State<'_, Launcher>,
     memory: State<'_, window_state::Memory>,
-    config: Config,
-) -> Reply<()> {
+    mut config: Config,
+) -> Reply<Config> {
     let _lock = settings_write(&state.settings_io)?;
+    config.sync_library();
     reply(
         platform::ready(&state.base)
             .and_then(|_| config.validate_paths())
             .and_then(|_| config.save(&state.base)),
     )?;
     memory.set_enabled(config.remember_window_state);
+    Ok(config)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryAdded {
+    config: Config,
+    added: bool,
+}
+
+// Library edits save immediately and are serialized with Play, updates and
+// installs. Game files are never touched: removing a copy only forgets it.
+fn library_change(
+    state: &Launcher,
+    mut config: Config,
+    change: impl FnOnce(&mut Config) -> Result<()>,
+) -> Reply<Config> {
+    let (_operation, _settings) = begin_operation(state, "Another launcher operation is in progress")?;
+    if state.runner.busy() {
+        return Err("Stop the game before changing game copies.".into());
+    }
+    reply(platform::ready(&state.base))?;
+    reply(change(&mut config))?;
+    config.sync_library();
+    reply(config.save(&state.base))?;
+    Ok(config)
+}
+
+#[tauri::command]
+fn library_add(state: State<'_, Launcher>, config: Config, path: PathBuf) -> Reply<LibraryAdded> {
+    let mut added = false;
+    let config = library_change(&state, config, |config| {
+        added = library::add(config, &path)?;
+        Ok(())
+    })?;
+    Ok(LibraryAdded { config, added })
+}
+
+#[tauri::command]
+fn library_select(state: State<'_, Launcher>, config: Config, path: PathBuf) -> Reply<Config> {
+    library_change(&state, config, |config| library::select(config, &path))
+}
+
+#[tauri::command]
+fn library_rename(state: State<'_, Launcher>, config: Config, path: PathBuf, title: String) -> Reply<Config> {
+    library_change(&state, config, |config| library::rename(config, &path, &title))
+}
+
+#[tauri::command]
+fn library_remove(state: State<'_, Launcher>, config: Config, path: PathBuf) -> Reply<Config> {
+    library_change(&state, config, |config| library::remove(config, &path))
+}
+
+#[tauri::command]
+fn library_art(path: PathBuf) -> Reply<library::LibraryArt> {
+    Ok(library::art(&path))
+}
+
+#[tauri::command]
+fn library_art_image(path: PathBuf, kind: String) -> Reply<tauri::ipc::Response> {
+    let (bytes, _) = reply(library::art_image(&path, &kind))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Prewarm one library copy without changing the active copy. The runner
+/// emits the usual shader preparation progress and result events.
+#[tauri::command]
+fn prewarm_start(
+    app: AppHandle,
+    state: State<'_, Launcher>,
+    config: Config,
+    path: PathBuf,
+    changes: Values,
+) -> Reply<()> {
+    guarded_start(&state, Some(config), |mut config| {
+        let Some(copy) = config
+            .library
+            .iter()
+            .find(|copy| library::same_path(&copy.path, &path))
+            .cloned()
+        else {
+            return Err("That copy is not in the library.".into());
+        };
+        config.paths.game_dir = copy.path.clone();
+        config.launch.console = copy.console.clone();
+        #[cfg(target_os = "linux")]
+        {
+            config.linux.game_file = copy.game_file.clone();
+        }
+        config.launch.prepare_mode = if config.prewarm_level == "essential" {
+            "balanced".into()
+        } else {
+            "full".into()
+        };
+        config.prewarm_active = true;
+        let _ = std::fs::create_dir_all(&config.paths.cache_dir);
+        let _ = std::fs::write(config.paths.cache_dir.join("warm-control"), b"run\n");
+        reply(state.runner.start(
+            app,
+            &state.base,
+            config,
+            process::Kind::Shaders,
+            changes,
+        ))
+    })
+}
+
+/// Cooperatively pause, resume or cancel the active warm run. Pause and
+/// resume keep finished shader and PSO cache entries; cancel stops the worker
+/// pool at the next item boundary and keeps finished blobs.
+#[tauri::command]
+fn prewarm_control(config: Config, action: String) -> Reply<()> {
+    let action = match action.as_str() {
+        "pause" => "pause",
+        "resume" => "resume",
+        "cancel" => "cancel",
+        _ => return Err("Unknown prewarm action".into()),
+    };
+    std::fs::create_dir_all(&config.paths.cache_dir).map_err(|e| e.to_string())?;
+    std::fs::write(config.paths.cache_dir.join("warm-control"), format!("{action}\n"))
+        .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Save the result of a prewarm run. This does not take the runner lock: the
+/// frontend records the result as the final process event arrives.
+#[tauri::command]
+fn library_prewarm_record(
+    state: State<'_, Launcher>,
+    mut config: Config,
+    path: PathBuf,
+    shaders: String,
+    pipelines: u64,
+    prepared: u64,
+    prepare_mode: String,
+) -> Reply<Config> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(platform::ready(&state.base))?;
+    reply(library::record_prewarm(
+        &mut config,
+        &path,
+        &shaders,
+        pipelines,
+        prepared,
+        &prepare_mode,
+    ))?;
+    config.sync_library();
+    reply(config.save(&state.base))?;
+    Ok(config)
 }
 
 #[tauri::command]
@@ -322,6 +472,12 @@ fn export_profile(state: State<'_, Launcher>, config: Config, path: PathBuf) -> 
 fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values> {
     let _lock = state.settings_io.lock().unwrap();
     reply(config::data_dir(&data_dir).and_then(|dir| settings::load(&dir)))
+}
+
+#[tauri::command]
+fn load_vram_observed(data_dir: PathBuf) -> Option<settings::VramObserved> {
+    if !data_dir.is_absolute() { return None; }
+    settings::load_vram_observed(&data_dir)
 }
 
 #[tauri::command]
@@ -380,7 +536,7 @@ async fn start_process(
     config: Config,
     kind: process::Kind,
     changes: Values,
-) -> Reply<()> {
+) -> Reply<Option<Config>> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || launch_process(app, &state, Some(config), kind, changes))
         .await.map_err(|e| e.to_string())?
@@ -392,10 +548,25 @@ fn launch_process(
     config: Option<Config>,
     kind: process::Kind,
     changes: Values,
-) -> Reply<()> {
+) -> Reply<Option<Config>> {
+    let mut updated = None;
     guarded_start(state, config, |config| {
-        reply(state.runner.start(app, &state.base, config, kind, changes))
-    })
+        let game_dir = config.paths.game_dir.clone();
+        reply(state.runner.start(app, &state.base, config, kind, changes))?;
+        // Record the launch in the library after the process has started and
+        // return the saved copy so the launcher does not overwrite it later.
+        if kind == process::Kind::Play
+            && let Ok(mut saved) = Config::load(&state.base)
+        {
+            library::touch_played(&mut saved, &game_dir);
+            saved.sync_library();
+            if saved.save(&state.base).is_ok() {
+                updated = Some(saved);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(updated)
 }
 
 fn guarded_start(
@@ -734,11 +905,21 @@ fn main() {
             check_path,
             first_run::inspect_game_dir,
             save_config,
+            library_add,
+            library_select,
+            library_rename,
+            library_remove,
+            library_art,
+            library_art_image,
+            prewarm_start,
+            prewarm_control,
+            library_prewarm_record,
             shortcut::create_desktop_shortcut,
             shortcut::remove_desktop_shortcut,
             edit_profile,
             export_profile,
             load_settings,
+            load_vram_observed,
             save_settings,
             load_bindings,
             save_bindings,
@@ -776,7 +957,7 @@ fn main() {
             save_import::commands::open_saves_folder,
         ])
         .run(tauri::generate_context!())
-        .expect("LARP Launcher failed to start");
+        .expect("KOELSCH launcher failed to start");
 }
 
 // Preserve existing installations without selecting a developer-specific drive
@@ -799,7 +980,9 @@ fn release_only_reuses_an_existing_legacy_configuration() {
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+    dir.join("launcher-config.json").is_file()
+        || dir.join("koelsch-portable.txt").is_file()
+        || dir.join("vodka-portable.txt").is_file()
 }
 
 #[test]
@@ -807,13 +990,17 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     assert!(!portable_directory(dir));
-    let marker = dir.join("vodka-portable.txt");
+    let marker = dir.join("koelsch-portable.txt");
     fs::write(&marker, b"").unwrap();
     assert!(portable_directory(dir));
     assert!(!dir.join("launcher-config.json").exists());
     fs::remove_file(&marker).unwrap();
     fs::create_dir(&marker).unwrap();
     assert!(!portable_directory(dir));
+    fs::remove_dir(&marker).unwrap();
+    fs::write(dir.join("vodka-portable.txt"), b"").unwrap();
+    assert!(portable_directory(dir));
+    fs::remove_file(dir.join("vodka-portable.txt")).unwrap();
     fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
     assert!(portable_directory(dir));
 }

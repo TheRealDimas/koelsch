@@ -3,21 +3,23 @@
 //!
 //! NVIDIA's Windows driver keeps settings per application in profiles (its
 //! driver settings database, by the program's file name) and applies a
-//! process's profile to it. Setting [`SETTING`] is not in NVAPI's header;
-//! with bit [`BIT`] the driver's heap for shaders is larger, and without it
-//! the title under the layer is reported to crash on that driver. Until now
-//! each user set it by hand with NVIDIA Profile Inspector (a profile, the
-//! setting, the program added to it). Those steps are made here through
-//! NVAPI's driver settings calls, before the host device is made:
+//! process's profile to it. Setting [`SETTING`] is not in NVAPI's header:
+//! its value is the size in bytes of the driver's heap for shaders, and with
+//! the driver's default the title under the layer is reported to crash on
+//! that driver. Until now each user set it by hand with NVIDIA Profile
+//! Inspector (a profile, the setting, the program added to it). Those steps
+//! are made here through NVAPI's driver settings calls, before the host
+//! device is made:
 //!
 //! - The profile is the one the driver has for this program's path
 //!   (`NvAPI_DRS_FindApplicationByName`): one a user made by hand is kept
 //!   and used. With none, the program's file name is put into a profile of
 //!   our own ([`PROFILE`]), made if it is not there, so a renamed program
 //!   gets its own entry in the same profile.
-//! - The bit is added to the value the profile has, and the database is
-//!   saved only when the profile or the value changed: every start after
-//!   the first reads and writes nothing more.
+//! - The heap is made no smaller than [`NEEDED`] (1024 MiB); a larger size
+//!   already in the profile (for example 2048 MiB, `0x8000_0000`) is kept.
+//!   The database is saved only when the profile or the value changed:
+//!   every start after the first reads and writes nothing more.
 //! - The change is the user's driver configuration: it stays when the
 //!   program is gone, and is undone by deleting the profile (Profile
 //!   Inspector, or the driver's own settings program).
@@ -53,9 +55,25 @@ const FIND_APPLICATION_BY_NAME: u32 = 0xEEE5_66B2;
 const SET_SETTING: u32 = 0x577D_D202;
 const GET_SETTING: u32 = 0x73BF_8338;
 
-/// The setting and the bit of its value that is set.
+/// The setting, and the size in bytes of the driver's shader heap that the
+/// layer needs (1024 MiB). The value is a size, not flags: 2048 MiB is
+/// `0x8000_0000`, so setting 1024 MiB as a bit would ask for 3 GiB.
 const SETTING: u32 = 0x001A_BC0F;
-const BIT: u32 = 0x4000_0000;
+const NEEDED: u32 = 0x4000_0000;
+
+/// DRS settings written when `LARP_DRS_AUTO_TUNING=1`: an unlimited shader
+/// cache and Low Latency Mode "On" (one pre-rendered frame, ULL enabled off).
+const CACHE_SIZE: u32 = 0x00AC_8497;
+const UNLIMITED: u32 = 0xFFFF_FFFF;
+const PRERENDER_LIMIT: u32 = 0x007B_A09E;
+const ULL_MODE: u32 = 0x0005_F543;
+const ULL_ENABLE: u32 = 0x1083_5000;
+const TUNING: [(u32, u32); 4] = [
+    (CACHE_SIZE, UNLIMITED),
+    (PRERENDER_LIMIT, 1),
+    (ULL_MODE, 1),
+    (ULL_ENABLE, 0),
+];
 
 /// The profile a program with none is put into.
 const PROFILE: &str = "larp";
@@ -147,13 +165,23 @@ impl Drop for Session<'_> {
     }
 }
 
+/// One DRS auto-tuning setting that was unset or held another value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tuned {
+    pub id: u32,
+    pub before: Option<u32>,
+    pub now: u32,
+}
+
 /// What [`write`] found or did.
 pub struct Done {
     /// The program was in no profile and was put into [`PROFILE`].
     pub added: bool,
-    /// The setting's value in the profile before, and now.
+    /// The shader heap setting's value in the profile before, and now.
     pub before: u32,
     pub now: u32,
+    /// Auto-tuning settings written with this call.
+    pub tuned: Vec<Tuned>,
 }
 
 /// Why [`write`] did not finish: the step, and NVAPI's status where a call
@@ -252,9 +280,59 @@ fn ok(status: i32, call: &str) -> Result<(), Refused> {
     if status == 0 { Ok(()) } else { Err(Refused { why: format!("{call}: status {status}"), status }) }
 }
 
-/// Has the bit in the setting of this program's profile (the module's
-/// comment), through `api`.
-fn write(api: &Api) -> Result<Done, Refused> {
+fn auto_tune_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        let value = value.trim();
+        value == "1"
+            || value.eq_ignore_ascii_case("on")
+            || value.eq_ignore_ascii_case("true")
+            || value.eq_ignore_ascii_case("yes")
+    })
+}
+
+fn auto_tune_from_env() -> bool {
+    auto_tune_enabled(std::env::var("LARP_DRS_AUTO_TUNING").ok().as_deref())
+}
+
+/// The environment's setting wins when recognized; else the F10/file choice.
+fn auto_tune_requested() -> bool {
+    crate::nvidia::env_value("LARP_DRS_AUTO_TUNING", false)
+        .or_else(|| crate::nvidia::configured(crate::nvidia::Switch::DrsAutoTuning))
+        .unwrap_or(false)
+}
+
+fn get_dword(api: &Api, session: &Session<'_>, profile: Handle, id: u32) -> Result<Option<u32>, Refused> {
+    let mut setting = zeroed::<Setting>();
+    setting.version = crate::reflex::version::<Setting>();
+    // SAFETY: the session, the profile and an out structure.
+    let status = unsafe { (api.get_setting)(session.handle, profile, id, &mut *setting) };
+    match status {
+        0 if setting.kind == 0 => Ok(Some(setting.current.dword)),
+        0 => Err(format!("the setting is of type {}, not a DWORD", setting.kind).into()),
+        SETTING_NOT_FOUND => Ok(None),
+        _ => Err(Refused { why: format!("NvAPI_DRS_GetSetting: status {status}"), status }),
+    }
+}
+
+fn set_dword(api: &Api, session: &Session<'_>, profile: Handle, id: u32, value: u32) -> Result<(), Refused> {
+    let mut setting = zeroed::<Setting>();
+    setting.version = crate::reflex::version::<Setting>();
+    setting.id = id;
+    setting.current.dword = value;
+    // SAFETY: the session, the profile and the setting.
+    ok(unsafe { (api.set_setting)(session.handle, profile, &mut *setting) }, "NvAPI_DRS_SetSetting")
+}
+
+/// The shader heap for a profile whose setting is `before`: at least
+/// [`NEEDED`], keeping a larger size the profile already has.
+fn raised_heap(before: u32) -> u32 {
+    before.max(NEEDED)
+}
+
+/// Gives the setting of this program's profile (the module's comment) a
+/// heap of at least [`NEEDED`], through `api`; with `auto_tune` also writes
+/// [`TUNING`].
+fn write(api: &Api, auto_tune: bool) -> Result<Done, Refused> {
     let path = std::env::current_exe().map_err(|e| format!("the program's path: {e}"))?;
     let file = path.file_name().and_then(|n| n.to_str()).ok_or("the program's file name is not text")?;
     let mut full = path.to_str().and_then(text).ok_or("the program's path does not fit an NVAPI string")?;
@@ -302,48 +380,49 @@ fn write(api: &Api) -> Result<Done, Refused> {
         ok(found, "NvAPI_DRS_FindApplicationByName")?;
     }
 
-    let mut setting = zeroed::<Setting>();
-    setting.version = crate::reflex::version::<Setting>();
-    // SAFETY: the session, the profile and an out structure.
-    let status = unsafe { (api.get_setting)(session.handle, profile, SETTING, &mut *setting) };
-    let before = match status {
-        0 if setting.kind == 0 => setting.current.dword,
-        0 => return Err(format!("the setting is of type {}, not a DWORD", setting.kind).into()),
-        SETTING_NOT_FOUND => 0,
-        _ => return Err(Refused { why: format!("NvAPI_DRS_GetSetting: status {status}"), status }),
-    };
-    let now = before | BIT;
+    let before = get_dword(api, &session, profile, SETTING)?.unwrap_or(0);
+    let now = raised_heap(before);
     if now != before {
-        let mut setting = zeroed::<Setting>();
-        setting.version = crate::reflex::version::<Setting>();
-        setting.id = SETTING;
-        setting.current.dword = now;
-        // SAFETY: the session, the profile and the setting.
-        ok(unsafe { (api.set_setting)(session.handle, profile, &mut *setting) }, "NvAPI_DRS_SetSetting")?;
+        set_dword(api, &session, profile, SETTING, now)?;
     }
-    if added || now != before {
+    let mut tuned = Vec::new();
+    if auto_tune {
+        for &(id, value) in &TUNING {
+            let before = get_dword(api, &session, profile, id)?;
+            if before != Some(value) {
+                set_dword(api, &session, profile, id, value)?;
+                tuned.push(Tuned { id, before, now: value });
+            }
+        }
+    }
+    if added || now != before || !tuned.is_empty() {
         // SAFETY: the session.
         ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings")?;
     }
-    Ok(Done { added, before, now })
+    Ok(Done { added, before, now, tuned })
 }
 
 /// What [`ensure`] found or did.
 pub enum Outcome {
     /// No NVAPI driver settings here (Wine, another card's driver): why.
     NotHere(String),
-    /// The bit was in the profile already: the setting's value.
+    /// The heap was at least [`NEEDED`] in the profile already: the setting's value.
     Set(u32),
-    /// The bit was written.
+    /// The heap was written or the program was added to its profile.
     Written(Done),
     /// A step failed: why, and whether it was refused for want of
     /// administrator rights.
     Refused { why: String, needs_administrator: bool },
 }
 
-/// Has the bit in this program's profile (the module's comment), saying
-/// what was found or done.
+/// Gives this program's profile a shader heap of at least [`NEEDED`] (the
+/// module's comment), saying what was found or done. `LARP_DRS_AUTO_TUNING=1`
+/// also writes [`TUNING`].
 pub fn ensure() -> Outcome {
+    ensure_with(auto_tune_requested())
+}
+
+fn ensure_with(auto_tune: bool) -> Outcome {
     // GPU unit tests can create a real host. Keep the test executable out
     // of the driver's settings database (hodenbaer #1496, 15fe5a33).
     if cfg!(test) {
@@ -356,10 +435,39 @@ pub fn ensure() -> Outcome {
         Ok(api) => api,
         Err(why) => return Outcome::NotHere(why),
     };
-    match write(&api) {
-        Ok(Done { added: false, before, now }) if before == now => Outcome::Set(now),
+    match write(&api, auto_tune) {
+        Ok(done) if !done.added && done.before == done.now && done.tuned.is_empty() => Outcome::Set(done.now),
         Ok(done) => Outcome::Written(done),
         Err(Refused { why, status }) => Outcome::Refused { why, needs_administrator: status == INVALID_USER_PRIVILEGE },
+    }
+}
+
+#[test]
+fn shader_heap_is_a_size_and_a_larger_heap_is_kept() {
+    assert_eq!(raised_heap(0), NEEDED);
+    assert_eq!(raised_heap(0x1000_0000), NEEDED);
+    assert_eq!(raised_heap(0x2000_0000), NEEDED);
+    assert_eq!(raised_heap(NEEDED), NEEDED);
+    assert_eq!(raised_heap(0x8000_0000), 0x8000_0000);
+    assert_eq!(raised_heap(0xC000_0000), 0xC000_0000);
+}
+
+#[test]
+fn auto_tuning_uses_unlimited_cache_and_low_latency_on() {
+    assert_eq!(
+        TUNING,
+        [
+            (0x00AC_8497, u32::MAX),
+            (0x007B_A09E, 1),
+            (0x0005_F543, 1),
+            (0x1083_5000, 0),
+        ]
+    );
+    for on in ["1", " on ", "TRUE", "yes"] {
+        assert!(auto_tune_enabled(Some(on)), "{on}");
+    }
+    for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no")] {
+        assert!(!auto_tune_enabled(off), "{off:?}");
     }
 }
 
@@ -378,17 +486,27 @@ pub(crate) fn apply() {
         Outcome::Set(now) => {
             tracing::info!(%setting, value = format_args!("{now:#010x}"), "NVIDIA driver profile: the shader heap setting is set");
         }
-        Outcome::Written(Done { added, before, now }) => tracing::info!(
-            %setting,
-            before = format_args!("{before:#010x}"),
-            now = format_args!("{now:#010x}"),
-            program_added_to_profile = added.then_some(PROFILE),
-            "NVIDIA driver profile: the shader heap setting was written for this program; the driver may have read \
-             the profile before this, the next start has it for certain"
-        ),
+        Outcome::Written(Done { added, before, now, tuned }) => {
+            tracing::info!(
+                %setting,
+                before = format_args!("{before:#010x}"),
+                now = format_args!("{now:#010x}"),
+                program_added_to_profile = added.then_some(PROFILE),
+                "NVIDIA driver profile: the shader heap setting was written for this program; the driver may have read \
+                 the profile before this, the next start has it for certain"
+            );
+            if !tuned.is_empty() {
+                let list = tuned
+                    .iter()
+                    .map(|t| format!("{:#010x} -> {:#010x}", t.id, t.now))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tracing::info!(settings = %list, "NVIDIA driver profile: DRS auto-tuning settings written");
+            }
+        }
         Outcome::Refused { why, needs_administrator: true } => tracing::warn!(
             %setting,
-            bit = format_args!("{BIT:#010x}"),
+            needed_mb = NEEDED >> 20,
             why,
             "NVIDIA driver profile: the shader heap setting is not set, and writing it needs administrator rights: \
              run `larp nvprofile` as administrator once (the package's configure.cmd does, with one prompt), or set \
@@ -396,7 +514,7 @@ pub(crate) fn apply() {
         ),
         Outcome::Refused { why, needs_administrator: false } => tracing::warn!(
             %setting,
-            bit = format_args!("{BIT:#010x}"),
+            needed_mb = NEEDED >> 20,
             why,
             "NVIDIA driver profile: the shader heap setting could not be written; set it by hand in this program's \
              profile (NVIDIA Profile Inspector)"
@@ -409,22 +527,44 @@ pub(crate) fn apply() {
 /// write needs administrator rights, 3 nothing to do here (no NVIDIA
 /// driver settings).
 pub fn command() -> i32 {
+    command_with(false)
+}
+
+/// `larp nvprofile --drs-auto-tune`: like [`command`], and also writes the
+/// DRS auto-tuning settings when `drs_auto_tune` or the environment asks.
+pub fn command_with(drs_auto_tune: bool) -> i32 {
+    let auto_tune = drs_auto_tune || auto_tune_from_env();
     let path = std::env::current_exe().map_or_else(|_| "this program".to_owned(), |p| p.display().to_string());
-    match ensure() {
+    match ensure_with(auto_tune) {
         Outcome::NotHere(why) => {
             println!("NVIDIA driver profile: nothing to set here ({why})");
             3
         }
         Outcome::Set(now) => {
-            println!("NVIDIA driver profile: the shader heap setting is set for {path} ({SETTING:#010x} = {now:#010x})");
+            if auto_tune {
+                println!(
+                    "NVIDIA driver profile: the shader heap and DRS auto-tuning settings are set for {path} ({SETTING:#010x} = {now:#010x})"
+                );
+            } else {
+                println!(
+                    "NVIDIA driver profile: the shader heap setting is set for {path} ({SETTING:#010x} = {now:#010x})"
+                );
+            }
             0
         }
-        Outcome::Written(Done { added, before, now }) => {
+        Outcome::Written(Done { added, before, now, tuned }) => {
             let profile = if added { format!(" in profile \"{PROFILE}\", the program added to it") } else { String::new() };
             println!(
                 "NVIDIA driver profile: the shader heap setting written for {path}{profile} ({SETTING:#010x}: \
                  {before:#010x} -> {now:#010x})"
             );
+            for t in tuned {
+                let before = t.before.map_or_else(|| "unset".to_owned(), |v| format!("{v:#010x}"));
+                println!(
+                    "NVIDIA driver profile: DRS auto-tuning {:#010x}: {before} -> {:#010x}",
+                    t.id, t.now
+                );
+            }
             0
         }
         Outcome::Refused { why, needs_administrator } => {

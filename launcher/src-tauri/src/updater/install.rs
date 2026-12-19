@@ -29,6 +29,11 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
         if rel == Path::new(LEGACY_CORE_EXE) {
             rel = PathBuf::from(CORE_EXE);
         }
+        // Older releases shipped the launcher as vodka-launcher.exe. Install
+        // those bytes as koelsch-launcher.exe under the new structure.
+        if rel == Path::new(LEGACY_LAUNCHER_EXE) {
+            rel = PathBuf::from(LAUNCHER_EXE);
+        }
         ensure!(
             paths.insert(rel.to_string_lossy().to_ascii_lowercase()),
             "Duplicate release entry {}",
@@ -53,7 +58,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
         remaining -= bytes.len() as u64;
         if rel == Path::new(CORE_EXE)
             || rel == Path::new("larp.exe")
-            || rel == Path::new("vodka-launcher.exe")
+            || rel == Path::new(LAUNCHER_EXE)
         {
             ensure!(
                 !bytes.is_empty(),
@@ -61,7 +66,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
                 rel.display()
             );
         }
-        if rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new(LAUNCHER_EXE) {
             launcher_bytes = Some(bytes);
         } else {
             if rel == Path::new(CORE_EXE) {
@@ -80,7 +85,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
     );
     ensure!(
         !installed_core || launcher_bytes.is_some(),
-        "Downloaded KOELSCH release is missing vodka-launcher.exe"
+        "Downloaded KOELSCH release is missing koelsch-launcher.exe"
     );
 
     // Replace koelsch.exe first so if an external game process holds a lock we abort cleanly
@@ -166,7 +171,7 @@ impl Change<'_> {
         // overwritten or removed. Only discard bytes this update installed.
         let parent = self.dest.parent().context("Missing update directory")?;
         let holding = tempfile::Builder::new()
-            .prefix(".vodka-undo-")
+            .prefix(".koelsch-undo-")
             .tempdir_in(parent)?;
         let path = holding.path().join("installed");
         move_to_vacant(&self.dest, &path)?;
@@ -251,7 +256,7 @@ fn retain_launcher(original: &Path, backups: &Path) -> Result<PathBuf> {
     } else {
         Some(
             tempfile::Builder::new()
-                .prefix(".vodka-restore-")
+                .prefix(".koelsch-restore-")
                 .tempdir_in(parent)?,
         )
     };
@@ -470,7 +475,7 @@ pub(super) fn apply(
 ) -> Result<(Option<Vec<u8>>, bool)> {
     let mut journal = Journal {
         backups: tempfile::Builder::new()
-            .prefix(".vodka-restore-")
+            .prefix(".koelsch-restore-")
             .tempdir_in(root)?,
         changed: Vec::new(),
         created: Vec::new(),
@@ -484,7 +489,7 @@ pub(super) fn apply(
             let dest = root.join(rel);
             staged.push((stage(&dest, bytes)?, dest, bytes));
         }
-        let canonical = root.join("vodka-launcher.exe");
+        let canonical = root.join(LAUNCHER_EXE);
         let mut launchers = Vec::new();
         let mut target = current;
         if let (Some(current), Some(bytes)) = (current, &package.launcher) {
@@ -538,7 +543,7 @@ mod tests {
     fn rollback_targets_the_configured_core_without_migrating_settings() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
-        let current = base.join("vodka-launcher.exe");
+        let current = base.join("koelsch-launcher.exe");
         let sibling = base.join("koelsch.exe");
         let chosen = base.join("separate/koelsch.exe");
         let other = base.join("game.exe");
@@ -606,7 +611,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let current = root.join("portable.exe");
-        let canonical = root.join("vodka-launcher.exe");
+        let canonical = root.join("koelsch-launcher.exe");
         let core = root.join("koelsch.exe");
         let shaders = root.join("shader-replace");
         fs::write(&current, b"portable").unwrap();
@@ -628,7 +633,7 @@ mod tests {
         let locked = deny_rename(&canonical);
         for _ in 0..2 {
             let err = attempt().unwrap_err();
-            assert!(err.to_string().contains("vodka-launcher.exe"));
+            assert!(err.to_string().contains("koelsch-launcher.exe"));
             assert_eq!(fs::read(&core).unwrap(), b"original");
             assert_eq!(fs::read(&canonical).unwrap(), b"installed");
             assert_eq!(fs::read(&current).unwrap(), b"portable");
@@ -686,7 +691,7 @@ mod tests {
     fn failed_launch_preserves_files_replaced_by_another_process() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("koelsch-launcher.exe");
         let script = root.join("scripts/get-runtimes.ps1");
         let shader = root.join("shader-replace/0123456789abcdef.pixel.dxil");
         fs::write(&current, b"original launcher").unwrap();
@@ -709,7 +714,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with(".vodka-restore-")
+                    .starts_with(".koelsch-restore-")
             })
             .unwrap();
         assert!(
@@ -729,7 +734,7 @@ mod tests {
     fn rollback_accepts_an_already_removed_new_file() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("koelsch-launcher.exe");
         fs::write(&current, b"old").unwrap();
         let err = apply(package(), root, Some(&current), |_| {
             fs::remove_file(root.join("koelsch.exe"))?;
@@ -757,7 +762,7 @@ mod tests {
         let core = root.join("koelsch.exe");
         let portable = tempfile::tempdir().unwrap();
         let launcher_dir = if separate { portable.path() } else { root };
-        let current = launcher_dir.join("vodka-launcher.exe");
+        let current = launcher_dir.join("koelsch-launcher.exe");
         let previous = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;launcher-config.json";
         fs::write(&current, previous).unwrap();
         fs::write(&core, b"original").unwrap();
@@ -805,7 +810,7 @@ mod tests {
             let original = [
                 "koelsch.exe",
                 "renamed.exe",
-                "vodka-launcher.exe",
+                "koelsch-launcher.exe",
                 "shader-replace/adc5c689b0552cc2.mesh.dxil",
                 "mods/sample.dll",
                 "cache/file",
@@ -849,7 +854,7 @@ mod tests {
     fn successful_install_preserves_unrelated_shader_and_user_state() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("koelsch-launcher.exe");
         fs::write(&current, b"old launcher").unwrap();
         let custom = [
             "shader-replace/1111222233334444.pixel.dxil",
@@ -898,7 +903,7 @@ mod tests {
         // Keep the fixture hermetic: validate the launch target, never run it.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("koelsch-launcher.exe");
         let core = root.join("koelsch.exe");
         fs::write(&current, b"previous launcher").unwrap();
         fs::write(&core, b"previous runtime").unwrap();

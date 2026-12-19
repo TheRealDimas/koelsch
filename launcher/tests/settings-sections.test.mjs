@@ -6,7 +6,8 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { launcherScript, statements } from './launcher-source.mjs'
 import {
-  dualsenseFields, friendlyDescriptions, launchFields, pathFields, percentageKeys, percentageSlider, segmentedTitleControls,
+  amdFields, dualsenseFields, friendlyDescriptions, launchFields, nvidiaFields, pathFields, percentageKeys, percentageSlider,
+  segmentedTitleControls, titleRowOverrides, titleSwitchOff,
 } from '../src/controls.ts'
 import { LAUNCHER_LANGUAGES, setLanguage, t } from '../src/i18n.ts'
 import {
@@ -34,7 +35,7 @@ const definitions = [
 
 test('each editable launcher, title, path and binding setting has exactly one section', () => {
   const sections = settingsSections(definitions)
-  assert.equal(sections.length, 10)
+  assert.equal(sections.length, 12)
   assert.equal(raw.length, 81)
   assert.deepEqual(sections.find(s => s.id === 'experimental').keys, raw.map(m => m[1]))
   const actions = [...bindings.match(/const ACTION_KEYS:[^=]+= &(\[[^;]+\]);/)[1].matchAll(/"(\w+)"/g)].map(m => m[1])
@@ -62,6 +63,127 @@ test('Game pairs the experimental rain toggle with its live F10 override', () =>
   assert.ok(game.keys.includes('rainFix'))
   assert.ok(game.keys.includes('rain_fix'))
   assert.equal(regular.find(m => m[1] === 'rain_fix')[3], 'Now')
+})
+
+test('NVIDIA RTX lists all 15 feature switches with their explanations', () => {
+  const nvidia = settingsSections(definitions).find(s => s.id === 'nvidia')
+  assert.equal(nvidia.label, 'NVIDIA RTX')
+  assert.deepEqual(nvidia.keys, nvidiaFields)
+  const expected = [
+    ['nvidiaNtc', 'RTX Neural Texture Compression (NTC)', 'Compresses textures with AI to cut VRAM usage and prevent pop-in.'],
+    ['neural_rendering', 'Pre-Upscale DLSS 5 Neural Rendering', 'Runs neural rendering at internal resolution before upscaling for higher FPS.'],
+    ['nvidiaRtxIo', 'NVIDIA RTX IO (GPU Decompression)', 'Decompresses game assets directly on the GPU to eliminate traversal stutters.'],
+    ['nvidiaRebarHeapTuning', 'ReBAR Heap Tuning', 'Maps unified memory straight into dedicated VRAM via Resizable BAR.'],
+    ['nvidiaWorkGraphs', 'GPU Work Graphs & NVAPI Multi-Draw Indirect', 'Lets the GPU schedule draw calls itself, replacing slow software indirect guards.'],
+    ['nvidiaMegaGeometry', 'RTX Mega Geometry', 'Updates complex ray-tracing meshes incrementally instead of rebuilding them every frame.'],
+    ['nvidiaOmmDmm', 'Opacity Micromaps (OMM) & Displaced Micro-Meshes (DMM)', 'Speeds up ray-traced foliage, fences, and fine geometry.'],
+    ['nvidiaSer', 'Shader Execution Reordering (SER)', 'Regroups divergent ray-tracing and RDNA2-translated shader threads for smoother frame times.'],
+    ['nvidiaDirectQueuePso', 'NVAPI Direct Queue & PSO Cache Overrides', 'Forces padded copy/direct transfers and bypasses driver shader stutters.'],
+    ['nvidiaDrsAutoTuning', 'NVAPI Driver Settings (DRS) Auto-Tuning', 'Automatically configures optimal shader cache and low-latency driver profiles on launch.'],
+    ['nvidiaFastClearDepthBounds', 'NVAPI Fast-Clear & Depth Bounds Extensions', 'Skips shading pixels outside light volumes for faster night and neon scenes.'],
+    ['nvidiaAsyncPriority', 'NVAPI Async Compute & Copy Queue Priority', 'Prevents background compute tasks from stalling frame presentation or causing cloth flicker.'],
+    ['nvidiaVirtualMemoryAliasing', 'NVAPI Virtual Memory & Tiled Resource Aliasing', 'Shares VRAM pages across textures and buffers to prevent crashes on 8 GB GPUs.'],
+    ['nvidiaVrsTier2', 'NVAPI Variable Rate Shading (VRS) Tier 2', 'Lowers shading detail in motion blur and screen edges to boost FPS.'],
+    ['nvidiaAftermathDiagnostics', 'Nsight Aftermath Crash Diagnostics', 'Saves lightweight .nv-gpudmp files when a GPU hang occurs to pinpoint faulty shaders.'],
+  ]
+  assert.deepEqual(nvidia.keys, [
+    'nvidiaNtc', 'neural_rendering', 'neural_rendering_scale',
+    ...expected.filter(([key]) => key !== 'nvidiaNtc' && key !== 'neural_rendering').map(([key]) => key),
+  ])
+  for (const [key, label, description] of expected) {
+    if (key === 'neural_rendering') {
+      assert.equal(titleRowOverrides.neural_rendering.label, label)
+      assert.equal(titleRowOverrides.neural_rendering.description, description)
+      assert.equal(titleSwitchOff.neural_rendering, 'off')
+      assert.ok(definitions.some(def => def.key === key))
+      continue
+    }
+    const field = launchFields.find(f => f.key === key)
+    assert.equal(field.control, 'toggle', key)
+    assert.equal(field.tab, 'nvidia', key)
+    assert.equal(field.label, label, key)
+    assert.equal(field.description, description, key)
+  }
+})
+
+test('AMD Radeon lists all six feature switches with their plain-English explanations', () => {
+  const amd = settingsSections(definitions).find(s => s.id === 'amd')
+  assert.equal(amd.label, 'AMD Radeon')
+  assert.deepEqual(amd.keys, amdFields)
+  const expected = [
+    ['amdFsrFrameGen', 'AMD FSR Upscaling & Frame Generation', 'Boosts FPS using FidelityFX temporal/ML upscaling and generated intermediate frames.'],
+    ['amdAntiLag2', 'AMD Anti-Lag 2', 'Reduces controller and mouse input delay, especially when Frame Generation is active.'],
+    ['amdRayDenoiserVrs', 'AMD FidelityFX VRS Tier 2', 'Enables Tier 2 variable-rate shading on Radeon GPUs when supported.'],
+    ['amdAgsWave64', 'AGS Native RDNA Wave64 Pass-Through', 'Verifies the AGS runtime and native 64-lane wave support on Radeon GPUs.'],
+    ['amdAgsDepthBoundsSam', 'AGS Depth Bounds & Smart Access Memory (SAM)', 'Skips out-of-bounds light pixels and maps unified console memory straight to Radeon VRAM.'],
+    ['amdRgdCrashDiagnostics', 'Radeon GPU Detective (RGD) Crash Diagnostics', 'Captures detailed RDNA execution markers when a GPU hang occurs to pinpoint faulty shaders.'],
+  ]
+  assert.deepEqual(amd.keys, expected.map(([key]) => key))
+  for (const [key, label, description] of expected) {
+    const field = launchFields.find(f => f.key === key)
+    assert.equal(field.control, 'toggle', key)
+    assert.equal(field.tab, 'amd', key)
+    assert.equal(field.label, label, key)
+    assert.equal(field.description, description, key)
+  }
+})
+
+test('AMD launch toggles save their boolean state and flash label', () => {
+  const names = ['handleLaunchInput', 'setLaunchOptionValue']
+  const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  const config = { launch: {} }
+  const saved = []
+  class FakeInput {}
+  const state = {
+    config, launchFields, HTMLInputElement: FakeInput,
+    t: text => text, refreshSettingsViewPreservingFocus() {},
+    saveConfig: async label => { saved.push(label) },
+  }
+  runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), state)
+  const toggle = key => Object.assign(new FakeInput(), { type: 'checkbox', reportValidity: () => true, key })
+  for (const field of launchFields.filter(f => f.control === 'toggle' && f.tab === 'amd')) {
+    config.launch[field.key] = false
+    const on = toggle(field.key)
+    on.checked = true
+    state.handleLaunchInput(on, field.key)
+    assert.equal(config.launch[field.key], true, field.key)
+    assert.equal(saved.at(-1), field.label + ': On', field.key)
+    const off = toggle(field.key)
+    off.checked = false
+    state.handleLaunchInput(off, field.key)
+    assert.equal(config.launch[field.key], false, field.key)
+    assert.equal(saved.at(-1), field.label + ': Off', field.key)
+  }
+  assert.equal(saved.length, 12)
+})
+
+test('NVIDIA launch toggles save their boolean state and flash label', () => {
+  const names = ['handleLaunchInput', 'setLaunchOptionValue']
+  const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  const config = { launch: {} }
+  const saved = []
+  class FakeInput {}
+  const state = {
+    config, launchFields, HTMLInputElement: FakeInput,
+    t: text => text, refreshSettingsViewPreservingFocus() {},
+    saveConfig: async label => { saved.push(label) },
+  }
+  runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), state)
+  const toggle = key => Object.assign(new FakeInput(), { type: 'checkbox', reportValidity: () => true, key })
+  for (const field of launchFields.filter(f => f.control === 'toggle' && f.tab === 'nvidia')) {
+    config.launch[field.key] = false
+    const on = toggle(field.key)
+    on.checked = true
+    state.handleLaunchInput(on, field.key)
+    assert.equal(config.launch[field.key], true, field.key)
+    assert.equal(saved.at(-1), field.label + ': On', field.key)
+    const off = toggle(field.key)
+    off.checked = false
+    state.handleLaunchInput(off, field.key)
+    assert.equal(config.launch[field.key], false, field.key)
+    assert.equal(saved.at(-1), field.label + ': Off', field.key)
+  }
+  assert.equal(saved.length, 28)
 })
 
 const stickKeys = ['left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve']
@@ -246,6 +368,8 @@ function resetFixture() {
     bindingChanged, bindingsState: { ...bindingDefaults, invertY: true, keys: defaultKeys },
     hasCustomTokenOverrides: () => false, detectActivePreset: () => 'ember', readUiScale: () => 'auto',
     confirmSection: async () => false, saveConfig: () => calls.push('config'),
+    activeConsoleProfile: () => 'series-s', consoleProfileEdit: () => ({ launch: { console: 'series-s' }, settings: {} }),
+    clearTrimUndo: () => {},
     flushSettingWrites: () => calls.push({ ...state.pendingSettingWrites }), drawSettingsTabContent() {},
   }
   runInNewContext(launcherScript(handlers.map(node => node.getText().replace(/^export /, '')).join('\n')), state)

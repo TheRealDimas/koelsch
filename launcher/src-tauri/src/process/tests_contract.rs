@@ -455,15 +455,161 @@ fn explicit_profile_and_play_probe_have_different_guards_and_environments() {
     assert!(nvprofile_probe(Some("NVIDIA"), &root.join("missing.exe"), root).is_none());
 }
 
+#[test]
+fn nvidia_switches_change_play_env_and_clear_on_other_vendors() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut config = fixture(root);
+    let launch = &mut config.launch;
+    launch.nvidia_ntc = true;
+    launch.nvidia_rtx_io = true;
+    launch.nvidia_rebar_heap_tuning = true;
+    launch.nvidia_work_graphs = true;
+    launch.nvidia_mega_geometry = true;
+    launch.nvidia_omm_dmm = true;
+    launch.nvidia_ser = true;
+    launch.nvidia_direct_queue_pso = true;
+    launch.nvidia_drs_auto_tuning = true;
+    launch.nvidia_fast_clear_depth_bounds = true;
+    launch.nvidia_async_priority = true;
+    launch.nvidia_virtual_memory_aliasing = true;
+    launch.nvidia_vrs_tier2 = true;
+    launch.nvidia_aftermath_diagnostics = true;
+    let play_args = [
+        "run",
+        "@/game $ 雪/game_scarlett_master.exe",
+        "--execute",
+        "--console",
+        "series-s",
+        "--",
+        "-skipToIIS",
+    ];
+
+    let mut nvidia = config.clone();
+    assert!(configure_for_vendor(&mut nvidia, Kind::Play, Some(0x10de)).unwrap());
+    let mut expected = play();
+    expected.extend([
+        ("LARP_NTC", "1"),
+        ("LARP_RTX_IO", "1"),
+        ("LARP_WORK_GRAPHS", "1"),
+        ("LARP_MEGA_GEOMETRY", "1"),
+        ("LARP_OMM_DMM", "1"),
+        ("LARP_FAST_CLEAR_DEPTH_BOUNDS", "1"),
+        ("LARP_VRS_TIER2", "1"),
+        ("LARP_HEAP_DIRECT", "1"),
+        ("LARP_OBJECT_DIRECT", "1"),
+        ("LARP_DRS_AUTO_TUNING", "1"),
+        ("LARP_DIRECT_QUEUE_PSO", "1"),
+        ("LARP_SER", "1"),
+        ("LARP_ASYNC_PRIORITY", "1"),
+        ("LARP_ALIAS_SHARE", "1"),
+        ("LARP_ALIAS_TILED", "1"),
+        ("LARP_AFTERMATH", "@/crashes"),
+    ]);
+    assert_command(&action(&nvidia, root, Kind::Play, false), root, &play_args, expected);
+    let mut shader_env = basic();
+    shader_env.extend([
+        ("LARP_NTC", "1"),
+        ("LARP_RTX_IO", "1"),
+        ("LARP_WORK_GRAPHS", "1"),
+        ("LARP_MEGA_GEOMETRY", "1"),
+        ("LARP_OMM_DMM", "1"),
+        ("LARP_FAST_CLEAR_DEPTH_BOUNDS", "1"),
+        ("LARP_VRS_TIER2", "1"),
+        ("LARP_DIRECT_QUEUE_PSO", "1"),
+        ("LARP_DRS_AUTO_TUNING", "1"),
+        ("LARP_SER", "1"),
+    ]);
+    assert_command(
+        &action(&nvidia, root, Kind::Shaders, false),
+        root,
+        &["prepare-shaders", "@/game $ 雪", "--pipelines"],
+        shader_env,
+    );
+
+    let mut amd = config.clone();
+    assert!(!configure_for_vendor(&mut amd, Kind::Play, Some(0x1002)).unwrap());
+    for (name, value) in [
+        ("nvidia_ntc", amd.launch.nvidia_ntc),
+        ("nvidia_rtx_io", amd.launch.nvidia_rtx_io),
+        ("nvidia_rebar_heap_tuning", amd.launch.nvidia_rebar_heap_tuning),
+        ("nvidia_work_graphs", amd.launch.nvidia_work_graphs),
+        ("nvidia_mega_geometry", amd.launch.nvidia_mega_geometry),
+        ("nvidia_omm_dmm", amd.launch.nvidia_omm_dmm),
+        ("nvidia_ser", amd.launch.nvidia_ser),
+        ("nvidia_direct_queue_pso", amd.launch.nvidia_direct_queue_pso),
+        ("nvidia_drs_auto_tuning", amd.launch.nvidia_drs_auto_tuning),
+        ("nvidia_fast_clear_depth_bounds", amd.launch.nvidia_fast_clear_depth_bounds),
+        ("nvidia_async_priority", amd.launch.nvidia_async_priority),
+        ("nvidia_virtual_memory_aliasing", amd.launch.nvidia_virtual_memory_aliasing),
+        ("nvidia_vrs_tier2", amd.launch.nvidia_vrs_tier2),
+        ("nvidia_aftermath_diagnostics", amd.launch.nvidia_aftermath_diagnostics),
+    ] {
+        assert!(!value, "{name} must be cleared for a non-NVIDIA launch");
+    }
+    assert_command(&action(&amd, root, Kind::Play, false), root, &play_args, play());
+    assert!(config.launch.nvidia_ntc, "the saved profile is not changed");
+
+    let mut amd_vendor = config.clone();
+    amd_vendor.launch.amd_fsr_frame_gen = true;
+    amd_vendor.launch.amd_antilag2 = true;
+    amd_vendor.launch.amd_ray_denoiser_vrs = true;
+    amd_vendor.launch.amd_ags_wave64 = true;
+    amd_vendor.launch.amd_ags_depth_bounds_sam = true;
+    amd_vendor.launch.amd_rgd_crash_diagnostics = true;
+    assert!(!configure_for_vendor(&mut amd_vendor, Kind::Play, Some(0x1002)).unwrap());
+    let mut expected = play();
+    expected.extend([
+        ("LARP_AMD_FSR_FG", "1"),
+        ("LARP_AMD_ANTILAG2", "1"),
+        ("LARP_AMD_RAY_DENOISER_VRS", "1"),
+        ("LARP_AMD_AGS_WAVE64", "1"),
+        ("LARP_AMD_AGS_DEPTH_BOUNDS_SAM", "1"),
+        ("LARP_AMD_RGD_DIAGNOSTICS", "1"),
+        ("LARP_AMD_FIDELITYFX_PATH", "@/amd-fidelityfx"),
+        ("LARP_AMD_ANTILAG2_PATH", "@/amd-antilag2"),
+        ("LARP_AMD_AGS_PATH", "@/amd-ags-rgd"),
+    ]);
+    assert_command(&action(&amd_vendor, root, Kind::Play, false), root, &play_args, expected);
+    let mut non_amd = amd_vendor.clone();
+    configure_for_vendor(&mut non_amd, Kind::Play, Some(0x10de)).unwrap();
+    for (name, value) in [
+        ("amd_fsr_frame_gen", non_amd.launch.amd_fsr_frame_gen),
+        ("amd_antilag2", non_amd.launch.amd_antilag2),
+        ("amd_ray_denoiser_vrs", non_amd.launch.amd_ray_denoiser_vrs),
+        ("amd_ags_wave64", non_amd.launch.amd_ags_wave64),
+        ("amd_ags_depth_bounds_sam", non_amd.launch.amd_ags_depth_bounds_sam),
+        ("amd_rgd_crash_diagnostics", non_amd.launch.amd_rgd_crash_diagnostics),
+    ] {
+        assert!(!value, "{name} must be cleared for a non-AMD launch");
+    }
+
+    let mut profile = fixture(root);
+    profile.launch.nvidia_drs_auto_tuning = true;
+    profile.paths.game_dir.clear();
+    assert_command(
+        &action(&profile, root, Kind::Profile, false),
+        root,
+        &["nvprofile", "--drs-auto-tune"],
+        Env::from([("LARP_LOG", "info"), ("NO_COLOR", "1")]),
+    );
+    let probe = nvprofile_probe_with(Some("NVIDIA"), &profile.paths.larp_exe, root, true).unwrap();
+    assert_command(&probe, root, &["nvprofile", "--drs-auto-tune"], Env::new());
+}
+
 // Independent snapshot, including launch settings supplied by the shared title schema.
 const MANAGED: &str = "
-    LOG GAME_DIR CACHE_DIR SHADER_REPLACE DATA_DIR DLSS_PATH FSR_PATH XESS_PATH
-    STREAMLINE_DIR MNK_BINDINGS OVERLAY_THEME XESS_FG MFG_UNLOCKER DLSS_PRESET
+    LOG GAME_DIR CACHE_DIR SHADER_REPLACE DATA_DIR DLSS_PATH FSR_PATH AMD_FIDELITYFX_PATH AMD_ANTILAG2_PATH AMD_AGS_PATH
+    AMD_FSR_FG AMD_ANTILAG2 AMD_RAY_DENOISER_VRS AMD_AGS_WAVE64 AMD_AGS_DEPTH_BOUNDS_SAM AMD_RGD_DIAGNOSTICS
+    XESS_PATH STREAMLINE_DIR MNK_BINDINGS OVERLAY_THEME XESS_FG MFG_UNLOCKER DLSS_PRESET
     DLSS_INT8 DLSS_INT8_DIR OWNED RT SUBRENDER_WORKERS LAZY_PIPELINES PERF_OVERLAY
     HIDE_PIPELINE_BANNER GAME_LANGUAGE ULTRAWIDE MODS_DIR NO_TEARING VSYNC ASYNC_COMPUTE
+    ASYNC_PRIORITY DRS_AUTO_TUNING DIRECT_QUEUE_PSO SER
+    NTC RTX_IO WORK_GRAPHS MEGA_GEOMETRY OMM_DMM FAST_CLEAR_DEPTH_BOUNDS VRS_TIER2
     WEATHER_FIX RAIN_FIX DS_TRIGGERS DS_HAPTICS DS_TRIGGER_STRENGTH DS_LIGHTBAR MIP_BIAS
     KEPT_MIPS_MB DSTORAGE_CACHE_GB RESOLUTION DISPLAY_MODE HDR HDR_PAPER_WHITE FRAME_RATE UPSCALER
     UPSCALER_SCALE SHARPENING SHARPENER RR FRAME_GENERATION FRAME_GENERATOR REFLEX
+    HANDHELD HANDHELD_PROFILE
     FRAME_WARP_MAX_DEG TEXTURE_DETAIL DEPTH_OF_FIELD FIRST_PERSON VIGNETTE AIM_VIGNETTE DARK_EDGES
     HEAT_HAZE DRAW_SCALE CROWD_DENSITY TRAFFIC_DENSITY PANEL_SCALE";
 
@@ -475,7 +621,7 @@ fn every_action_removes_stale_managed_values_and_inherits_user_overrides() {
             for key in MANAGED_LARP_ENV_KEYS
                 .iter()
                 .copied()
-                .chain(SETTINGS.iter().filter_map(|def| def.env))
+                .chain(SETTINGS.iter().filter(|def| !def.f10_only()).filter_map(|def| def.env))
             {
                 child.env(key, "stale");
             }
@@ -515,6 +661,9 @@ fn every_action_removes_stale_managed_values_and_inherits_user_overrides() {
                     .split_whitespace()
                     .map(|key| (format!("LARP_{key}"), None))
                     .collect();
+                if kind != Kind::Profile {
+                    expected.insert("KOELSCH_WARM_CONTROL".into(), None);
+                }
                 expected.extend(
                     set.into_iter()
                         .map(|(key, value)| (key.to_owned(), Some(expand(root, value)))),
@@ -605,4 +754,52 @@ fn process_status_and_batched_log_payloads() {
             {"source": "stderr", "text": "warning"}
         ])
     );
+}
+
+#[test]
+fn handheld_play_and_prewarm_cap_workers_and_export_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut config = fixture(root);
+    config.launch.handheld_mode = true;
+    config.launch.handheld_profile = "battery-saver".into();
+    let child = action(&config, root, Kind::Play, false);
+    let mut env = play();
+    env.extend([
+        ("LARP_HANDHELD", "1"),
+        ("LARP_HANDHELD_PROFILE", "battery-saver"),
+        ("LARP_PIPELINE_WORKERS", "2"),
+    ]);
+    assert_command(
+        &child,
+        root,
+        &[
+            "run",
+            "@/game $ 雪/game_scarlett_master.exe",
+            "--execute",
+            "--console",
+            "series-s",
+            "--",
+            "-skipToIIS",
+        ],
+        env,
+    );
+
+    let mut prewarm = config.clone();
+    prewarm.prewarm_active = true;
+    prewarm.prewarm_mode = "fast".into();
+    let shader = action(&prewarm, root, Kind::Shaders, false);
+    let args: Vec<_> = shader
+        .get_args()
+        .filter_map(|arg| arg.to_str())
+        .collect();
+    let jobs = args.iter().position(|arg| *arg == "--jobs").expect("--jobs");
+    assert_eq!(args[jobs + 1], "2");
+    let env: BTreeMap<_, _> = shader
+        .get_envs()
+        .filter_map(|(key, value)| Some((key.to_str()?, value?.to_str()?)))
+        .collect();
+    assert_eq!(env.get("LARP_HANDHELD"), Some(&"1"));
+    assert_eq!(env.get("LARP_HANDHELD_PROFILE"), Some(&"battery-saver"));
+    assert_eq!(env.get("LARP_PIPELINE_WORKERS"), Some(&"2"));
 }

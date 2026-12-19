@@ -12,7 +12,8 @@ use larp_shader::emit::host::{self, Host};
 use larp_shader::emit::{self, validator::Validator};
 use larp_shader::structure::{self, Atom, LaneExit};
 use larp_shader::{
-    Container, FourCC, HwStage, NativeProgram, RootType, ShaderError, ir, native_programs,
+    Container, ContainerClass, FourCC, HwStage, NativeProgram, RootType, ShaderError, ir,
+    native_programs,
 };
 use larp_shader::{io, resource};
 
@@ -85,6 +86,9 @@ struct Tally {
     lds_meetings: [usize; 2],
     /// Reason → programs stopped by it, and the first one.
     failed: BTreeMap<String, (usize, String)>,
+    /// Valid non-graphics containers skipped, with their kinds.
+    auxiliary: usize,
+    auxiliary_reasons: BTreeMap<&'static str, usize>,
     /// With `--list`: one line per program and outcome.
     list: bool,
     lines: Vec<String>,
@@ -156,6 +160,10 @@ impl Tally {
             *self.exports.entry(k).or_default() += n;
         }
         self.lines.extend(other.lines);
+        self.auxiliary += other.auxiliary;
+        for (kind, n) in other.auxiliary_reasons {
+            *self.auxiliary_reasons.entry(kind).or_default() += n;
+        }
         for (reason, (n, example)) in other.failed {
             self.failed.entry(reason).or_insert((0, example)).0 += n;
         }
@@ -292,6 +300,19 @@ pub fn run(
         "containers   {} ({} duplicates skipped)",
         t.containers, t.duplicates
     );
+    if t.auxiliary != 0 {
+        let mut reasons: Vec<_> = t.auxiliary_reasons.iter().collect();
+        reasons.sort_by_key(|(kind, count)| (std::cmp::Reverse(**count), **kind));
+        let detail = reasons
+            .into_iter()
+            .map(|(kind, count)| format!("{kind} {count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "auxiliary    Auxiliary / Non-stage containers skipped: {} ({detail})",
+            t.auxiliary
+        );
+    }
     println!(
         "programs     {} translated of {} ({} IR instructions)",
         t.translated, t.programs, t.instructions
@@ -385,6 +406,18 @@ fn translate(
     let Ok(container) = Container::parse(&bytes) else {
         return t.fail("no DXIL part (SM5 or older)".into(), example);
     };
+    match larp_shader::classify(&container) {
+        Ok(ContainerClass::Auxiliary(kind)) => {
+            t.auxiliary += 1;
+            *t.auxiliary_reasons.entry(kind.label()).or_default() += 1;
+            if t.list {
+                t.lines.push(format!("{}  auxiliary: {}", example(), kind.label()));
+            }
+            return;
+        }
+        Ok(ContainerClass::Shader) => {}
+        Err(error) => return t.fail(error.to_string(), example),
+    }
     let Some(dxil) = container.part(FourCC::DXIL).map(|p| p.data) else {
         return t.fail("no DXIL part (SM5 or older)".into(), example);
     };
@@ -929,12 +962,15 @@ fn worker_threads(
     slots(wanted).clamp(1, wanted)
 }
 
+mod control;
 mod discovery;
 mod journal;
 pub(crate) mod digests;
 mod prepare;
+mod warm;
 pub(crate) use journal::{activate_startup_journal, install_startup_journal};
 pub use prepare::{PrepareMode, prepare_shaders};
+pub use warm::warm;
 
 // Adapted from readmet3xt-lab/Beer-by-Foxhound 3a862ed (GPL-3.0-or-later).
 #[derive(Default)]

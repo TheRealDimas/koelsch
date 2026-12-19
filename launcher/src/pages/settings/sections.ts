@@ -1,6 +1,6 @@
 import {
-  advancedEngineFields, advancedOverrideFields, dualsenseFields, gameTabLaunchFields,
-  gameTabPathKeys, graphicsTabFields, keybindGroups, postfxFields, settingsTabs, stickFields, upscalingTabFields, worldFields,
+  advancedEngineFields, advancedOverrideFields, amdFields, dualsenseFields, gameTabLaunchFields,
+  gameTabPathKeys, graphicsTabFields, keybindGroups, nvidiaFields, postfxFields, settingsTabs, stickFields, upscalingTabFields, worldFields,
 } from '../../controls'
 import type { Definition, SettingsTab } from '../../types'
 import { bindingDefaults } from './bindings'
@@ -11,6 +11,8 @@ export function settingsSections(definitions: Iterable<Definition>, overrides: r
   const sections: Record<SettingsTab, string[]> = {
     graphics: graphicsTabFields,
     upscaling: upscalingTabFields,
+    nvidia: nvidiaFields,
+    amd: amdFields,
     quality: worldFields,
     effects: postfxFields,
     keybinds: [...Object.keys(bindingDefaults), ...keybindGroups.flatMap(group => group.actions.map(action => action.key))],

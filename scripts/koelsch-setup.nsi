@@ -1,9 +1,9 @@
 ; KOELSCH per-user Windows installer (NSIS 3.x / MUI2)
 ; Built by scripts\build-release.ps1 with:
-;   /DVERSION=x.y.z /DPAYLOAD=<staged-vodka-win64-dir> /DICON=<icon.ico> /DOUTFILE=<VODKA-Setup.exe>
+;   /DVERSION=x.y.z /DPAYLOAD=<staged-koelsch-win64-dir> /DICON=<icon.ico> /DOUTFILE=<KOELSCH-Setup.exe>
 ;
 ; Installs into %LOCALAPPDATA%\KOELSCH (no admin / UAC required) so KOELSCH's
-; built-in self-updater can update vodka-launcher.exe and koelsch.exe in place.
+; built-in self-updater can update koelsch-launcher.exe and koelsch.exe in place.
 
 Unicode True
 
@@ -42,7 +42,7 @@ ShowUnInstDetails show
 !define MUI_UNICON "${ICON}"
 !define MUI_WELCOMEPAGE_TITLE "Install ${APP_NAME} ${VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "This wizard installs ${APP_NAME} and its launcher into your user folder (no administrator rights needed).$\r$\n$\r$\nAfter installation, launch ${APP_NAME} from your Desktop or Start Menu shortcut to set up your files and start playing."
-!define MUI_FINISHPAGE_RUN "$INSTDIR\vodka-launcher.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\koelsch-launcher.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
 !define MUI_FINISHPAGE_NOAUTOCLOSE
 
@@ -64,6 +64,9 @@ Section "Install" SecInstall
   ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.
   File /r "${PAYLOAD}\*.*"
 
+  ; Remove the old launcher name after an upgrade; shortcuts use the new name.
+  Delete "$INSTDIR\vodka-launcher.exe"
+
   ; Save install dir for future upgrades
   WriteRegStr HKCU "${APP_KEY}" "InstallDir" "$INSTDIR"
 
@@ -78,7 +81,7 @@ Section "Install" SecInstall
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\vodka-launcher.exe,0"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\koelsch-launcher.exe,0"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
@@ -88,9 +91,9 @@ Section "Install" SecInstall
 
   ; Start Menu and Desktop shortcuts (WorkingDirectory = $INSTDIR)
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\vodka-launcher.exe" "" "$INSTDIR\vodka-launcher.exe" 0
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\koelsch-launcher.exe" "" "$INSTDIR\koelsch-launcher.exe" 0
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe"
-  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\vodka-launcher.exe" "" "$INSTDIR\vodka-launcher.exe" 0
+  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\koelsch-launcher.exe" "" "$INSTDIR\koelsch-launcher.exe" 0
 SectionEnd
 
 Section "Uninstall"
@@ -102,6 +105,7 @@ Section "Uninstall"
 
   ; Remove only files/folders installed by KOELSCH (preserve user files if any)
   !include "${UNINSTALL_FILES}"
+  Delete "$INSTDIR\vodka-launcher.exe"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR\shader-replace"
   RMDir "$INSTDIR\scripts"

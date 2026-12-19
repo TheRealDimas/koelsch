@@ -320,13 +320,20 @@ impl Sparse {
             Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             ..Default::default()
         };
-        let mut made: Option<ID3D12Resource> = None;
-        // SAFETY: plain creation of a buffer.
-        let r = unsafe { host.device.CreateReservedResource(&desc, state, None, &mut made) };
-        let Some(resource) = r.as_ref().ok().and(made) else {
+        let mut resource = crate::nvapi::create_reserved_resource(&host.device, &desc, state);
+        let mut fallback_error = None;
+        if resource.is_none() {
+            let mut made: Option<ID3D12Resource> = None;
+            // SAFETY: plain creation of a buffer.
+            match unsafe { host.device.CreateReservedResource(&desc, state, None, &mut made) } {
+                Ok(()) => resource = made,
+                Err(error) => fallback_error = Some(error),
+            }
+        }
+        let Some(resource) = resource else {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
-                tracing::warn!(error = ?r.err(), size, "a reserved buffer could not be made: made whole instead (said once)");
+                tracing::warn!(error = ?fallback_error, size, "a reserved buffer could not be made: made whole instead (said once)");
             });
             return None;
         };

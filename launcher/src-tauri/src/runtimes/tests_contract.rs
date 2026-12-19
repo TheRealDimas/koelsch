@@ -32,6 +32,24 @@ fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
             "amd_fidelityfx_loader_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_framegeneration_dx12.dll",
         ),
         (
+            "amd-fidelityfx",
+            "amd-fidelityfx",
+            "files",
+            "amd_fidelityfx_dx12.dll ffx_fsr3_x64.dll",
+        ),
+        (
+            "amd-antilag2",
+            "amd-antilag2",
+            "files",
+            "amd_ags_x64.dll ffx_antilag2_x64.dll",
+        ),
+        (
+            "amd-ags-rgd",
+            "amd-ags-rgd",
+            "files",
+            "amd_ags_x64.dll",
+        ),
+        (
             "xess",
             "xess",
             "pinned",
@@ -44,13 +62,44 @@ fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
             "sl.interposer.dll sl.common.dll sl.dlss_g.dll sl.reflex.dll sl.pcl.dll nvngx_dlssg.dll",
         ),
         ("mfg", "mfg", "pinned", "MFGUnlocker.dll"),
+        (
+            "ntc",
+            "",
+            "pinned",
+            "rtx_ntc.dll ntc-license.txt ntc-third-party-licenses.txt",
+        ),
+        (
+            "rtxio",
+            "",
+            "pinned",
+            "dstorage.dll dstoragecore.dll rtxio-license.txt rtxio-notices.txt",
+        ),
+        (
+            "aftermath",
+            "",
+            "pinned",
+            "GFSDK_Aftermath_Lib.x64.dll aftermath-license.txt",
+        ),
+        (
+            "nvapi",
+            "",
+            "pinned",
+            "nvapi64.dll D3D12/D3D12Core.dll D3D12/LICENSE.txt",
+        ),
     ];
     let temp = tempfile::tempdir().unwrap();
     let missing = list(None);
-    assert_eq!(
-        to_value(&missing).unwrap(),
-        to_value(list(Some(temp.path()))).unwrap()
-    );
+    let installed = list(Some(temp.path()));
+    assert_eq!(missing.len(), installed.len());
+    for (a, b) in missing.iter().zip(&installed) {
+        assert_eq!((a.id, a.folder), (b.id, b.folder));
+        if a.id == "nvapi" {
+            // nvapi64.dll comes from the driver; status(root) checks System32.
+            assert!(b.missing.iter().all(|name| a.missing.contains(name)));
+        } else {
+            assert_eq!(to_value(a).unwrap(), to_value(b).unwrap());
+        }
+    }
     assert_eq!(missing.len(), expected.len());
     assert_eq!(PACKAGES.len(), expected.len());
     let valid_hash = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
@@ -226,10 +275,49 @@ fn runtime_progress_payload() {
 
 #[cfg(target_os="linux")]
 #[test]
-fn linux_runtime_catalog_and_direct_lookup_exclude_agility(){
- assert!(lookup("agility").is_err());
- assert!(!list(None).iter().any(|p|p.id=="agility"));
+fn linux_runtime_catalog_and_direct_lookup_exclude_windows_only_packages(){
+ for id in ["agility", "ntc", "rtxio", "aftermath", "nvapi"] {
+  assert!(lookup(id).is_err(), "{id}");
+  assert!(!list(None).iter().any(|p| p.id == id), "{id}");
+ }
  assert!(lookup("sdl").is_ok());
+}
+
+#[test]
+fn powershell_downloader_matches_new_rtx_packages() {
+    let script = include_str!("../../../../scripts/get-runtimes.ps1").to_ascii_uppercase();
+    for id in ["ntc", "rtxio", "aftermath", "nvapi"] {
+        let package = lookup(id).unwrap();
+        let Source::Archive { url, pin: Some(pin) } = package.source else {
+            panic!("{id} must be a pinned archive");
+        };
+        assert!(script.contains(&url.to_ascii_uppercase()), "{id}: archive URL");
+        assert!(script.contains(&pin.to_ascii_uppercase()), "{id}: archive hash");
+        for member in package.members {
+            assert!(
+                script.contains(&member.sha256.to_ascii_uppercase()),
+                "{id}/{}: member hash",
+                member.name
+            );
+            if !member.in_archive.is_empty() {
+                assert!(
+                    script.contains(&member.in_archive.to_ascii_uppercase()),
+                    "{id}/{}: member path",
+                    member.name
+                );
+            }
+        }
+    }
+    assert!(script.contains("NVAPI64.DLL"));
+}
+
+#[test]
+fn nvapi_checks_the_driver_file_and_agility_runtime() {
+    let nvapi = lookup("nvapi").unwrap();
+    assert_eq!(system_members(nvapi), ["nvapi64.dll"]);
+    assert!(system_members(lookup("sdl").unwrap()).is_empty());
+    assert!(nvapi.members.iter().any(|m| m.name == "D3D12/D3D12Core.dll"));
+    assert!(nvapi.members.iter().any(|m| m.name == "D3D12/LICENSE.txt"));
 }
 
 #[test]

@@ -30,6 +30,7 @@ struct Member {
     name: &'static str,
     in_archive: &'static str,
     sha256: &'static str,
+    upstream: Option<&'static str>,
 }
 
 impl Member {
@@ -46,6 +47,18 @@ impl Member {
             name,
             in_archive,
             sha256,
+            upstream: None,
+        }
+    }
+
+    // A Files package can install the same signed upstream DLL under a legacy
+    // runtime name as well as its canonical name.
+    const fn aliased(name: &'static str, upstream: &'static str, sha256: &'static str) -> Self {
+        Self {
+            name,
+            in_archive: "",
+            sha256,
+            upstream: Some(upstream),
         }
     }
 }
@@ -283,6 +296,62 @@ const PACKAGES: &[Package] = &[
         ],
     },
     Package {
+        id: "amd-fidelityfx",
+        title: "AMD FidelityFX SDK Runtime (FSR 3.1/4, Frame Gen, Denoiser & Brixelizer)",
+        detail: "Enables AMD AI/temporal upscaling, frame generation, and ray-tracing denoisers.",
+        folder: "amd-fidelityfx",
+        source: Source::Files {
+            base: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/v1.1.4/PrebuiltSignedDLL",
+        },
+        members: &[
+            Member::new(
+                "amd_fidelityfx_dx12.dll",
+                "",
+                "12a5081257ec95b0b53ad51b4a87fb3c03f97fe0bbb59f9496968f8d50ef93a6",
+            ),
+            Member::aliased(
+                "ffx_fsr3_x64.dll",
+                "amd_fidelityfx_dx12.dll",
+                "12a5081257ec95b0b53ad51b4a87fb3c03f97fe0bbb59f9496968f8d50ef93a6",
+            ),
+        ],
+    },
+    Package {
+        id: "amd-antilag2",
+        title: "AMD Anti-Lag 2 SDK",
+        detail: "Synchronizes CPU simulation with GPU frame pacing to minimize input latency.",
+        folder: "amd-antilag2",
+        source: Source::Files {
+            base: "https://github.com/GPUOpen-LibrariesAndSDKs/AGS_SDK/raw/v6.3.1/ags_lib/lib",
+        },
+        members: &[
+            Member::new(
+                "amd_ags_x64.dll",
+                "",
+                "482b241ea855fdd59aaa7687c385ce4165b5340857e6a0e6d15ba27ecb65ee70",
+            ),
+            Member::aliased(
+                "ffx_antilag2_x64.dll",
+                "amd_ags_x64.dll",
+                "482b241ea855fdd59aaa7687c385ce4165b5340857e6a0e6d15ba27ecb65ee70",
+            ),
+        ],
+    },
+    Package {
+        id: "amd-ags-rgd",
+        title: "AMD GPU Services (AGS) & Radeon GPU Detective (RGD)",
+        detail: "Enables native RDNA wave intrinsics, depth bounds, Smart Access Memory, and GPU crash dumps.",
+        folder: "amd-ags-rgd",
+        source: Source::Files {
+            base: "https://github.com/GPUOpen-LibrariesAndSDKs/AGS_SDK/raw/v6.3.1/ags_lib/lib",
+        },
+        members: &[Member::new(
+            "amd_ags_x64.dll",
+            "",
+            "482b241ea855fdd59aaa7687c385ce4165b5340857e6a0e6d15ba27ecb65ee70",
+        )],
+    },
+    Package {
         id: "xess",
         title: "Intel XeSS 3.0.2",
         detail: "XeSS upscaling and frame generation.",
@@ -372,6 +441,115 @@ const PACKAGES: &[Package] = &[
             "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c",
         )],
     },
+    Package {
+        id: "ntc",
+        title: "NVIDIA RTX Neural Texture Compression (NTC)",
+        detail: "Compresses textures with AI to cut VRAM usage and prevent pop-in.",
+        folder: "",
+        source: Source::Archive {
+            url: "https://github.com/NVIDIA-RTX/RTXNTC/releases/download/v0.10.1-beta/RTXNTC_windows_x64_v0.10.1b.zip",
+            pin: Some("ce87104df62184fd035b4b56fe6ffea870faf82da86295ec5ee6b1909aed9eed"),
+        },
+        members: &[
+            // The official RTXNTC SDK ships libntc.dll. Install it under a
+            // name the dynamic loader accepts, and keep the SDK notices.
+            Member::new(
+                "rtx_ntc.dll",
+                "bin/windows-x64/libntc.dll",
+                "52ffc8a52966f2ddac32aae8facc6d70aa06852524c588b93275c84acc81189e",
+            ),
+            Member::new(
+                "ntc-license.txt",
+                "LICENSE.txt",
+                "6e0ec32206e3036644a5832442755149c44446934b2f58271104af1a962ae61f",
+            ),
+            Member::new(
+                "ntc-third-party-licenses.txt",
+                "ThirdPartyLicenses.txt",
+                "c78d6ea2f3154705ebc84246c9eb0c419bcb362b256f4381cbd37e5b5ed1dcde",
+            ),
+        ],
+    },
+    Package {
+        id: "rtxio",
+        title: "NVIDIA RTX IO (GPU Decompression / GDeflate)",
+        detail: "Decompresses game assets directly on the GPU to eliminate traversal stutters.",
+        folder: "",
+        source: Source::Archive {
+            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.directstorage/1.4.0/microsoft.direct3d.directstorage.1.4.0.nupkg",
+            pin: Some("0838e7f71b14acfbd1ac7ecc5e943f6c95e4f4e679e8a67f8ff6e7c102414321"),
+        },
+        members: &[
+            // RTX IO uses Microsoft's DirectStorage runtime and the NVIDIA
+            // driver's GDeflate path. nvngx_rtxio.dll is not a public
+            // redistributable; the dynamic loader checks for it first when a
+            // driver provides it.
+            Member::new(
+                "dstorage.dll",
+                "native/bin/x64/dstorage.dll",
+                "7f8d110fff4aaba15ba50135daf0584faa098942dc24f5853abfc66bd617e19d",
+            ),
+            Member::new(
+                "dstoragecore.dll",
+                "native/bin/x64/dstoragecore.dll",
+                "7a5d3c9b5dee9ac9ac10af6761f5bb46b498f57c45b87bfa50aaf95210490cd8",
+            ),
+            Member::new(
+                "rtxio-license.txt",
+                "LICENSE.txt",
+                "bb689acff3c600d66216dab91dfcec34016cb0b7dffd7a19bd8b761df7932803",
+            ),
+            Member::new(
+                "rtxio-notices.txt",
+                "NOTICES.txt",
+                "f4fa68f4ac01bc7ec29c589fb819225f0c360f710ee53d6066c356f2b18cdd90",
+            ),
+        ],
+    },
+    Package {
+        id: "aftermath",
+        title: "NVIDIA Nsight Aftermath SDK 2026.3",
+        detail: "Captures lightweight GPU crash dumps to pinpoint faulty shaders on TDR hangs.",
+        folder: "",
+        source: Source::Archive {
+            url: "https://developer.nvidia.com/downloads/assets/tools/secure/nsight-aftermath-sdk/2026_3_0/windows_x64/NVIDIA_Nsight_Aftermath_SDK_2026.3.0.26197-windows_x64.zip",
+            pin: Some("e38136a60110199559b7365d3ea4ec0cb5588dc2b0f593877d864e0299659a3f"),
+        },
+        members: &[
+            Member::new(
+                "GFSDK_Aftermath_Lib.x64.dll",
+                "lib/x64/GFSDK_Aftermath_Lib.x64.dll",
+                "e119d214ecbc8abbbe9f3dc4990a77b999e4fd268071e0a1145c25e487cc0dd7",
+            ),
+            Member::new(
+                "aftermath-license.txt",
+                "LICENSE",
+                "606b69fb994b63e2122711694cde23a656bf861a8a27c2bab42acf5897230d4b",
+            ),
+        ],
+    },
+    Package {
+        id: "nvapi",
+        title: "NVAPI & D3D12 Ultimate Runtime Extensions",
+        detail: "Enables low-level RTX driver, queue, ray-tracing, and shader-reordering hooks (Work Graphs, SER, Mega Geometry, OMM/DMM, VRS).",
+        folder: "",
+        source: Source::Archive {
+            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+            pin: Some("70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc"),
+        },
+        members: &[
+            Member::new(
+                "D3D12/D3D12Core.dll",
+                "build/native/bin/x64/D3D12Core.dll",
+                "70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0",
+            ),
+            Member::new(
+                "D3D12/LICENSE.txt",
+                "LICENSE.txt",
+                "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af",
+            ),
+        ],
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -455,9 +633,40 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
     Ok(())
 }
 
+/// Files that come from the operating system or the graphics driver rather
+/// than from a downloaded archive. They are checked in System32 and never
+/// copied into the runtime folder.
+fn system_members(package: &Package) -> &'static [&'static str] {
+    match package.id {
+        "nvapi" => &["nvapi64.dll"],
+        _ => &[],
+    }
+}
+
+#[cfg(windows)]
+fn system_file(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(name)
+}
+
+#[cfg(not(windows))]
+fn system_file(name: &str) -> PathBuf {
+    PathBuf::from(name)
+}
+
+fn system_missing(package: &Package) -> Vec<&'static str> {
+    system_members(package)
+        .iter()
+        .copied()
+        .filter(|name| !system_file(name).is_file())
+        .collect()
+}
+
 fn status(root: &Path, package: &Package) -> Status {
     let dir = root.join(package.folder);
-    let mut missing = Vec::new();
+    let mut missing = system_missing(package);
     let mut mismatched = Vec::new();
     for member in package.members {
         let file = dir.join(member.name);
@@ -503,7 +712,11 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
                     detail: package.detail,
                     folder: package.folder,
                     status: State::Missing,
-                    missing: package.members.iter().map(|file| file.name).collect(),
+                    missing: system_members(package)
+                        .iter()
+                        .copied()
+                        .chain(package.members.iter().map(|file| file.name))
+                        .collect(),
                     mismatched: Vec::new(),
                 }
             }
@@ -720,6 +933,12 @@ fn install_one(
     package: &Package,
     current: &Status,
 ) -> Result<()> {
+    let absent = system_missing(package);
+    ensure!(
+        absent.is_empty(),
+        "{} is provided by the NVIDIA driver. Install or update the NVIDIA driver first.",
+        absent.join(", ")
+    );
     let (dir, _guard) = prepare_dir(root, package)?;
     let staged = match package.source {
         Source::Archive { url, .. } => {
@@ -748,7 +967,7 @@ fn install_one(
                     client,
                     package,
                     &dir,
-                    &format!("{base}/{}", member.name),
+                    &format!("{base}/{}", member.upstream.unwrap_or(member.name)),
                     member.name,
                 )?;
                 staged.push((member, stage(file, &dir, member)?));

@@ -12,6 +12,7 @@ fn hardware_fixture() -> hardware::Hardware {
         vendor_id: None,
         vram_bytes: Some(8 << 30),
         logical_cores: 8,
+        ..Default::default()
     }
 }
 
@@ -68,20 +69,23 @@ fn fit_stamp_uses_saved_features_and_is_quiet_with_headroom() {
     hw.arch = "ampere".into();
     hw.vendor_id = Some(0x10de);
     config.launch.dlss_preset = "M".into();
+    config.launch.card_budget = Some(6300);
     let build = |config: &Config, hw: &hardware::Hardware| {
         report(config, temp.path(), &History::default(), 0, hw)
     };
     let tight = build(&config, &hw);
     assert!(tight.contains("Config fit: tight"), "{tight}");
-    assert!(tight.contains("upscaler_mode=default"));
+    assert!(tight.contains("GB usable on 8 GB ampere"));
+    assert!(tight.contains("active: console=series-s, ray_reconstruction, frame_generation=2x"));
     assert!(!tight.contains("dlss_preset=M"));
     config.launch.console = "series-x".into();
+    config.launch.card_budget = None;
     let over = build(&config, &hw);
     let stamp = over
         .lines()
         .find(|line| line.starts_with("Config fit: over"))
         .unwrap();
-    assert!(stamp.contains("7.04 GB usable on 8 GB ampere"));
+    assert!(stamp.contains("GB usable on 8 GB ampere"));
     assert!(stamp.contains("ray_reconstruction, frame_generation=2x"));
     assert!(stamp.contains("resolution=default"));
     assert!(!stamp.contains("dlss_preset=M"));

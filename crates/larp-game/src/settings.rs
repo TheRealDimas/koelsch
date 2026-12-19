@@ -101,6 +101,28 @@ pub enum Target {
     StickSensitivity(Stick),
     /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
     StickCurve(Stick),
+    /// One of the NVIDIA RTX switches in the F10 NVIDIA RTX page:
+    /// 0 off (default), 1 on.
+    NvidiaSwitch(NvidiaSwitch),
+}
+
+/// One of the NVIDIA RTX switches ([`Target::NvidiaSwitch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NvidiaSwitch {
+    Ntc,
+    RtxIo,
+    RebarHeapTuning,
+    WorkGraphs,
+    MegaGeometry,
+    OmmDmm,
+    Ser,
+    DirectQueuePso,
+    DrsAutoTuning,
+    FastClearDepthBounds,
+    AsyncPriority,
+    VirtualMemoryAliasing,
+    VrsTier2,
+    AftermathDiagnostics,
 }
 
 /// One of the pad's sticks ([`Target::StickSensitivity`], [`Target::StickCurve`]).
@@ -117,7 +139,7 @@ impl Target {
     pub const fn layer_default(self) -> Option<&'static str> {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
-            Target::Upscaler => Some("DLSS where the card has it, else FSR"),
+            Target::Upscaler => Some("DLSS, else FSR"),
             Target::UpscalerScale => None,
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
@@ -128,7 +150,7 @@ impl Target {
             Target::FrameWarp => Some("off"),
             Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
-            Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
+            Target::FrameGenerator => Some("DLSS, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
@@ -138,6 +160,7 @@ impl Target {
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
             Target::PerfAlerts => Some("auto"),
+            Target::NvidiaSwitch(_) => Some("off"),
             Target::StickCurve(_) => Some("linear"),
             Target::DrawScale
             | Target::CrowdDensity
@@ -176,6 +199,7 @@ impl Target {
             | Target::PanelScale
             | Target::RainFix
             | Target::PerfAlerts
+            | Target::NvidiaSwitch(_)
             | Target::StickSensitivity(_)
             | Target::StickCurve(_) => false,
         }
@@ -286,6 +310,8 @@ pub enum When {
     /// At the next start, for the reason given. Only [`Setting::at_launch`]
     /// options are excluded from the file and menu.
     Start(&'static str),
+    /// Not implemented in this core build: the choice is saved only.
+    Unavailable,
 }
 
 /// The page of the menu and the section of the file.
@@ -294,6 +320,8 @@ pub enum Page {
     /// Fields whose effect was read in the title's code or measured, and
     /// the layer's own options.
     Picture,
+    /// NVIDIA RTX switches the layer applies to its own work.
+    Nvidia,
     /// Fields the title reads whose effect on this host is not known.
     Untested,
 }
@@ -336,6 +364,13 @@ impl Setting {
     /// None is now: Reflex 2 Frame Warp is listed in F10 with its reach.
     pub const fn ini_only(&self) -> bool {
         false
+    }
+
+    /// NVIDIA RTX switches are edited in F10. The launcher keeps its own
+    /// NVIDIA launch switches and does not manage these settings or their
+    /// raw `LARP_*` overrides.
+    pub const fn f10_only(&self) -> bool {
+        matches!(self.target, Target::NvidiaSwitch(_))
     }
 
 
@@ -440,6 +475,26 @@ const HDR_PAPER_WHITES: &[Choice] = numbers![80, 100, 120, 150, 180, 203, 250, 3
 
 const fn field(at: usize, kind: Kind) -> Target {
     Target::Field { at, kind }
+}
+
+const fn nvidia_rtx(
+    key: &'static str,
+    switch: NvidiaSwitch,
+    label: &'static str,
+    about: &'static str,
+    when: When,
+    env: Option<&'static str>,
+) -> Setting {
+    Setting {
+        key,
+        page: Page::Nvidia,
+        label,
+        about,
+        target: Target::NvidiaSwitch(switch),
+        choices: SWITCH,
+        when,
+        env,
+    }
 }
 
 const fn untested(
@@ -581,7 +636,7 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("45", 45.0), c("60", 60.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -1088,6 +1143,118 @@ pub const SETTINGS: &[Setting] = &[
     untested("vrs_enabled", "Variable-rate shading", "Variable-rate shading.", 0x619, Kind::Bool, SWITCH, When::Now),
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
     untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
+    nvidia_rtx(
+        "nvidia_ntc",
+        NvidiaSwitch::Ntc,
+        "Neural Texture Compression",
+        "Probes NVIDIA's NTC runtime at texture upload and SRV creation; standard textures stay in use without NTC payloads.",
+        When::Start("the runtime is probed at the first texture upload or SRV"),
+        Some("LARP_NTC"),
+    ),
+    nvidia_rtx(
+        "nvidia_rtx_io",
+        NvidiaSwitch::RtxIo,
+        "NVIDIA RTX IO",
+        "Loads DirectStorage with GPU decompression at start. This core configures the runtime; game assets stay on the CPU path.",
+        When::Start("the runtime loads DirectStorage and enables GPU decompression at startup"),
+        Some("LARP_RTX_IO"),
+    ),
+    nvidia_rtx(
+        "nvidia_rebar_heap_tuning",
+        NvidiaSwitch::RebarHeapTuning,
+        "ReBAR Heap Tuning",
+        "Uses CPU-mapped VRAM heaps for the fed heap and object copies. Applies at the next start on NVIDIA cards.",
+        When::Start("the host sets up the heap and object copies at startup"),
+        Some("LARP_HEAP_DIRECT"),
+    ),
+    nvidia_rtx(
+        "nvidia_work_graphs",
+        NvidiaSwitch::WorkGraphs,
+        "GPU Work Graphs",
+        "Probes D3D12 Work Graphs support and the indirect-execution tier at startup. Standard ExecuteIndirect and the CPU guard stay in use.",
+        When::Start("the host checks Work Graphs and records indirect work"),
+        Some("LARP_WORK_GRAPHS"),
+    ),
+    nvidia_rtx(
+        "nvidia_mega_geometry",
+        NvidiaSwitch::MegaGeometry,
+        "RTX Mega Geometry",
+        "Uses acceleration-structure build/update hooks for ray tracing. No cluster geometry data exists, so standard BLAS/TLAS builds continue.",
+        When::Start("ray-tracing acceleration structures are built at the next start"),
+        Some("LARP_MEGA_GEOMETRY"),
+    ),
+    nvidia_rtx(
+        "nvidia_omm_dmm",
+        NvidiaSwitch::OmmDmm,
+        "Opacity & Displaced Meshes",
+        "Hooks ray-tracing geometry descriptors for opacity micromaps and displaced micro-meshes. Triangle-only data builds as before.",
+        When::Start("ray-tracing geometry descriptors are built at the next start"),
+        Some("LARP_OMM_DMM"),
+    ),
+    nvidia_rtx(
+        "nvidia_ser",
+        NvidiaSwitch::Ser,
+        "Shader Execution Reordering",
+        "Queries NVAPI SER opcode support and reserves the shader-extension UAV slot before ray-tracing pipelines are made.",
+        When::Start("ray-tracing pipelines are made at the next start"),
+        Some("LARP_SER"),
+    ),
+    nvidia_rtx(
+        "nvidia_direct_queue_pso",
+        NvidiaSwitch::DirectQueuePso,
+        "Direct Queue & PSO Cache",
+        "Bypasses cached PSO blobs and creates pipelines directly on NVIDIA cards at the next start.",
+        When::Start("pipeline state objects are made at the next start"),
+        Some("LARP_DIRECT_QUEUE_PSO"),
+    ),
+    nvidia_rtx(
+        "nvidia_drs_auto_tuning",
+        NvidiaSwitch::DrsAutoTuning,
+        "Driver Settings Auto-Tune",
+        "Asks the NVIDIA driver profile for an unlimited shader cache and low latency at the next start. May need administrator rights.",
+        When::Start("the driver profile is written before the device is made"),
+        Some("LARP_DRS_AUTO_TUNING"),
+    ),
+    nvidia_rtx(
+        "nvidia_fast_clear_depth_bounds",
+        NvidiaSwitch::FastClearDepthBounds,
+        "Fast Clear & Depth Bounds",
+        "Sets depth-bounds values through NVAPI alongside D3D12 fast clears at the next start on NVIDIA cards.",
+        When::Start("the host sets depth bounds during draws at the next start"),
+        Some("LARP_FAST_CLEAR_DEPTH_BOUNDS"),
+    ),
+    nvidia_rtx(
+        "nvidia_async_priority",
+        NvidiaSwitch::AsyncPriority,
+        "Async Queue Priority",
+        "Raises the graphics queue to high priority at the next start. Non-NVIDIA cards ignore it.",
+        When::Start("the host creates its graphics queue at startup"),
+        Some("LARP_ASYNC_PRIORITY"),
+    ),
+    nvidia_rtx(
+        "nvidia_virtual_memory_aliasing",
+        NvidiaSwitch::VirtualMemoryAliasing,
+        "Virtual Memory Aliasing",
+        "Shares alias-pool host copies and allows tiled layout at the next start on NVIDIA cards.",
+        When::Start("the host lays out the alias pool at startup"),
+        Some("LARP_ALIAS_SHARE"),
+    ),
+    nvidia_rtx(
+        "nvidia_vrs_tier2",
+        NvidiaSwitch::VrsTier2,
+        "Variable Rate Shading Tier 2",
+        "Binds a 1x1 Tier 2 shading-rate image on NVIDIA cards where the device supports variable-rate shading.",
+        When::Start("the host binds VRS Tier 2 images at the next start"),
+        Some("LARP_VRS_TIER2"),
+    ),
+    nvidia_rtx(
+        "nvidia_aftermath_diagnostics",
+        NvidiaSwitch::AftermathDiagnostics,
+        "Aftermath Diagnostics",
+        "Saves GPU crash dumps to crashes/ beside the program at the next start. Needs the aftermath build feature.",
+        When::Start("Aftermath enables dumps before the device is made"),
+        Some("LARP_AFTERMATH"),
+    ),
 ];
 
 #[cfg(test)]
@@ -1333,5 +1500,49 @@ mod tests {
             assert!(s.about.starts_with("Experimental"), "{key}");
             assert!(lines(s.about, 74) <= 2, "{key}: {}", s.about);
         }
+    }
+
+    #[test]
+    fn nvidia_rtx_switches_are_f10_only_and_use_their_env_keys() {
+        let keys = [
+            "nvidia_ntc", "nvidia_rtx_io", "nvidia_rebar_heap_tuning", "nvidia_work_graphs",
+            "nvidia_mega_geometry", "nvidia_omm_dmm", "nvidia_ser", "nvidia_direct_queue_pso",
+            "nvidia_drs_auto_tuning", "nvidia_fast_clear_depth_bounds", "nvidia_async_priority",
+            "nvidia_virtual_memory_aliasing", "nvidia_vrs_tier2", "nvidia_aftermath_diagnostics",
+        ];
+        let nvidia: Vec<_> = SETTINGS.iter().filter(|s| s.page == Page::Nvidia).collect();
+        assert_eq!(nvidia.iter().map(|s| s.key).collect::<Vec<_>>(), keys);
+        let supported = [
+            ("nvidia_rebar_heap_tuning", "LARP_HEAP_DIRECT"),
+            ("nvidia_drs_auto_tuning", "LARP_DRS_AUTO_TUNING"),
+            ("nvidia_async_priority", "LARP_ASYNC_PRIORITY"),
+            ("nvidia_virtual_memory_aliasing", "LARP_ALIAS_SHARE"),
+            ("nvidia_aftermath_diagnostics", "LARP_AFTERMATH"),
+            ("nvidia_ntc", "LARP_NTC"),
+            ("nvidia_rtx_io", "LARP_RTX_IO"),
+            ("nvidia_work_graphs", "LARP_WORK_GRAPHS"),
+            ("nvidia_mega_geometry", "LARP_MEGA_GEOMETRY"),
+            ("nvidia_omm_dmm", "LARP_OMM_DMM"),
+            ("nvidia_ser", "LARP_SER"),
+            ("nvidia_direct_queue_pso", "LARP_DIRECT_QUEUE_PSO"),
+            ("nvidia_fast_clear_depth_bounds", "LARP_FAST_CLEAR_DEPTH_BOUNDS"),
+            ("nvidia_vrs_tier2", "LARP_VRS_TIER2"),
+        ];
+        for def in nvidia {
+            assert!(def.f10_only(), "{}", def.key);
+            assert_eq!(def.choices, SWITCH, "{}", def.key);
+            assert_eq!(def.target.layer_default(), Some("off"), "{}", def.key);
+            assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only(), "{}", def.key);
+            assert!(def.label.len() < 32, "{}", def.label);
+            assert!(lines(def.about, 74) <= 2, "{}: {}", def.key, def.about);
+            if let Some((_, env)) = supported.iter().find(|(key, _)| *key == def.key) {
+                assert!(matches!(def.when, When::Start(_)), "{}", def.key);
+                assert_eq!(def.env, Some(*env), "{}", def.key);
+            } else {
+                assert_eq!(def.when, When::Unavailable, "{}", def.key);
+                assert_eq!(def.env, None, "{}", def.key);
+            }
+        }
+        assert!(!SETTINGS.iter().find(|s| s.key == "frame_warp").unwrap().f10_only());
     }
 }

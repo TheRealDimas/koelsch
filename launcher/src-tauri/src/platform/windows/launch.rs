@@ -43,12 +43,14 @@ impl LaunchContext {
     }
 }
 pub(crate) fn prepare(cmd: &mut Command, c: &Config, translate: bool) {
-    cmd.arg(if translate {
+    let subcommand = if translate {
         "translate"
+    } else if c.prewarm_active {
+        "warm"
     } else {
         "prepare-shaders"
-    })
-    .arg(&c.paths.game_dir);
+    };
+    cmd.arg(subcommand).arg(&c.paths.game_dir);
 }
 pub(crate) fn validate_runtime(_: &Path) -> Result<()> {
     Ok(())

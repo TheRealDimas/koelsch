@@ -1283,6 +1283,26 @@ fn release(state: &mut Option<State>) {
     }
 }
 
+/// Hook at the upscaler dispatch before `slDLSS` and the other upscalers
+/// run. The openNR model reads the presented picture and guides published
+/// after the upscaler dispatch, so it stays in [`present`]; this records the
+/// pre-upscale point once when neural rendering is asked for.
+pub(crate) fn before_upscale(render: [u32; 2], upscale: [u32; 2]) {
+    if !asked() {
+        return;
+    }
+    static SAID: OnceLock<()> = OnceLock::new();
+    if SAID.set(()).is_ok() {
+        tracing::info!(
+            render_w = render[0],
+            render_h = render[1],
+            upscale_w = upscale[0],
+            upscale_h = upscale[1],
+            "DLSS neural rendering: pre-upscale hook; openNR evaluates at the presented size, the pass is not moved before upscaling"
+        );
+    }
+}
+
 /// Called under the presenter lock. All consumers submit their reads to
 /// the graphics queue before the next resolve can overwrite this surface.
 /// Each consumer retains the resource to its own fence, including when

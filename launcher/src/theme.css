@@ -1,5 +1,5 @@
 /* ============================================================================
- * LARP Launcher — Monochrome Design Token System
+ * KOELSCH Launcher - Design Token System
  * ----------------------------------------------------------------------------
  * Edit any block below (or use the in-app Palette Studio) to re-skin the
  * entire desktop launcher. Every surface, border, ink, control, and status
@@ -25,20 +25,20 @@
 :root,
 :root[data-theme="ember"] {
   color-scheme: dark;
-  --bg: #0c0b0a;
-  --bg-elevated: #141210;
-  --surface: #1c1917;
-  --surface-hover: #26221f;
-  --border: #2a2522;
-  --border-strong: #433b35;
-  --fg: #f5f2ee;
-  --fg-muted: #a89f96;
-  --fg-subtle: #736a62;
-  --accent: #ef4444;
-  --accent-fg: #1a0505;
-  --ok: #4ade80;
-  --warn: #fbbf24;
-  --danger: #f87171;
+  --bg: #070b12;
+  --bg-elevated: #0d141f;
+  --surface: #141f2e;
+  --surface-hover: #1c2a3d;
+  --border: #22334a;
+  --border-strong: #3a506e;
+  --fg: #f4efe3;
+  --fg-muted: #a9b7c9;
+  --fg-subtle: #74849a;
+  --accent: #e8b04a;
+  --accent-fg: #1a1204;
+  --ok: #6fd39a;
+  --warn: #f2c14e;
+  --danger: #f07b7b;
 }
 
 :root[data-theme="obsidian"] {

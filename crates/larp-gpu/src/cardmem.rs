@@ -49,6 +49,10 @@ use std::time::{Duration, Instant};
 use crate::hostmem::Pool;
 
 pub(crate) mod placeline;
+mod observed;
+pub use observed::observe_settings;
+#[allow(unused_imports)]
+pub(crate) use observed::{observe_adapter, observed_vendor, vram_settings};
 
 /// What may be done with a pool's memory when the use nears the target
 /// (module comment), in the order it is done.
@@ -413,6 +417,7 @@ static PRESSURE: Mutex<(Pressure, Refusals, BudgetWindow)> =
 /// Adapted from hodenbaer's VODKA #1201 (1d8e69f1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BudgetWindow {
+    world: observed::Window,
     samples: u64,
     over_target: u64,
     at_budget: u64,
@@ -421,7 +426,7 @@ struct BudgetWindow {
 }
 
 impl BudgetWindow {
-    const EMPTY: Self = Self { samples: 0, over_target: 0, at_budget: 0, min_headroom_mb: None, refused: 0 };
+    const EMPTY: Self = Self { world: observed::Window::EMPTY, samples: 0, over_target: 0, at_budget: 0, min_headroom_mb: None, refused: 0 };
 
     fn observe(&mut self, frame: u64, card: Option<Figures>, refused: u64) -> Option<(Figures, Self)> {
         // Count all pool refusals, including ones the elastic budget can absorb.
@@ -578,9 +583,13 @@ pub(crate) fn pressure_tick(frame: u64) {
              chooses); the nearest keep their detail longest"
         );
     }
+    if let Some(f) = card {
+        window.world.sample(f, p.level);
+    }
     if let Some((f, interval)) = window.observe(frame, card, refused) {
         let level = p.level;
         drop(g);
+        interval.world.publish();
         summary(level, used, budget, refused, f, interval);
     }
 }
@@ -876,16 +885,12 @@ fn placement_room() -> u64 {
 /// so a card with room keeps a host copy of its own for each resource.
 /// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
 pub(crate) fn share_pool() -> bool {
-    static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
-            Ok("1") => Some(true),
-            Ok("0") => Some(false),
-            _ => None,
-        });
+    let explicit = crate::nvidia::env_value("LARP_ALIAS_SHARE", false)
+        .or_else(|| crate::nvidia::active(crate::nvidia::Switch::VirtualMemoryAliasing));
     // By the first figures there are, and then for the run: the budget
     // moves while the title runs, and a pool laid out is not taken apart.
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
+    explicit.unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
         None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
     })

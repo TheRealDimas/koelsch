@@ -141,13 +141,23 @@ check_wine_dll() {
 }
 
 runner_paths() {
-    local base
+    local base cache_default
     [[ ${HOME:-} == /* ]] || die 'Set HOME to an absolute Linux path.'
     [[ ${XDG_DATA_HOME:-} == /* ]] || XDG_DATA_HOME=$HOME/.local/share
     [[ ${XDG_CACHE_HOME:-} == /* ]] || XDG_CACHE_HOME=$HOME/.cache
-    base=$XDG_DATA_HOME/vodka
+    if [[ ! -e $XDG_DATA_HOME/koelsch && -e $XDG_DATA_HOME/vodka ]]; then
+        base=$XDG_DATA_HOME/vodka
+    else
+        base=$XDG_DATA_HOME/koelsch
+    fi
+    local cache_root=${XDG_CACHE_HOME:-$HOME/.cache}
+    if [[ ! -e $cache_root/koelsch && -e $cache_root/vodka ]]; then
+        cache_default=$cache_root/vodka
+    else
+        cache_default=$cache_root/koelsch
+    fi
     data=$(state_path "${LARP_LINUX_DATA:-${LARP_DATA_DIR:-$base/data}}")
-    cache=$(state_path "${LARP_LINUX_CACHE:-${LARP_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/vodka}}")
+    cache=$(state_path "${LARP_LINUX_CACHE:-${LARP_CACHE_DIR:-$cache_default}}")
     runner=${VODKA_RUNNER:-proton}
     WINEPREFIX=$(state_path "${WINEPREFIX:-$base/$runner}")
     export WINEPREFIX

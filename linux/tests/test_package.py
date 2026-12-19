@@ -22,7 +22,7 @@ SHADERS = (
 FILES = (
     "LICENSE", "CHANGELOG.md", "README.md", "koelsch.exe",
     "licenses/D3D12MA-LICENSE.txt", "licenses/D3D12MA-NOTICES.txt",
-    "licenses/VI-Ultrawide-CREDITS.txt", "linux/README.md",
+    "licenses/VI-Ultrawide-CREDITS.txt", "licenses/unifrakturcook-OFL.txt", "linux/README.md",
     "linux/common.sh", "linux/run.sh", "linux/setup.sh", *SHADERS,
 )
 
@@ -33,7 +33,7 @@ class PackageTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.base = Path(scratch.name)
         self.portable = self.base / "Windows package"
-        self.output = self.base / "vodka-linux-x86_64.tar.gz"
+        self.output = self.base / "koelsch-linux-x86_64.tar.gz"
         self.command = self.base / "package.py"
         shutil.copyfile(Path(__file__).resolve().parents[1] / "package.py", self.command)
         for name in FILES:
@@ -72,11 +72,11 @@ class PackageTests(unittest.TestCase):
     def test_tauri_is_the_only_entry_and_is_byte_exact(self):
         self.package()
         with tarfile.open(self.output) as archive:
-            item = archive.getmember("vodka/vodka-launcher")
+            item = archive.getmember("koelsch/koelsch-launcher")
             self.assertEqual((item.mode, item.uid, item.gid, item.mtime), (0o755, 0, 0, 0))
             self.assertEqual(archive.extractfile(item).read(), self.launcher.read_bytes())
             self.assertEqual([n for n in archive.getnames() if "launcher" in n], [item.name])
-            self.assertNotIn("vodka/vodka-launcher.exe", archive.getnames())
+            self.assertNotIn("koelsch/koelsch-launcher.exe", archive.getnames())
 
     def test_missing_launcher_arguments_preserve_previous_archive(self):
         self.output.write_bytes(b"previous")
@@ -121,12 +121,12 @@ class PackageTests(unittest.TestCase):
         with tarfile.open(self.output) as archive:
             for ext in extensions:
                 name = stem + ext
-                self.assertEqual(archive.extractfile("vodka/" + name).read(),
+                self.assertEqual(archive.extractfile("koelsch/" + name).read(),
                                  (self.portable / name).read_bytes())
 
     def test_payload_and_modes(self):
         for name in (
-            "vodka-launcher.exe", "launcher-config.json", "d3dcompiler_47.dll",
+            "koelsch-launcher.exe", "vodka-launcher.exe", "launcher-config.json", "d3dcompiler_47.dll",
             "linux/unrelated.py", "linux/build.sh", "licenses/unrelated.txt",
             "shader-replace/nvidia-od/bbbbbbbbbbbbbbbb.compute.dxil",
             "shader-replace/old.pdb", "cache/compiled.dxil", "data/save",
@@ -139,7 +139,7 @@ class PackageTests(unittest.TestCase):
             regular = [member.name for member in archive if member.isfile()]
             self.assertCountEqual(
                 regular,
-                ["vodka/" + name for name in (*FILES, "vodka-launcher")],
+                ["koelsch/" + name for name in (*FILES, "koelsch-launcher")],
             )
             for item in archive:
                 self.assertEqual((item.uid, item.gid, item.mtime), (0, 0, 0))
@@ -147,13 +147,13 @@ class PackageTests(unittest.TestCase):
                     self.assertEqual(item.mode, 0o755)
                     continue
                 self.assertTrue(item.isfile())
-                name = item.name.removeprefix("vodka/")
-                executable = name.endswith(".sh") or name == "vodka-launcher"
+                name = item.name.removeprefix("koelsch/")
+                executable = name.endswith(".sh") or name == "koelsch-launcher"
                 self.assertEqual(item.mode, 0o755 if executable else 0o644)
                 content = archive.extractfile(item).read()
                 if name.endswith(".sh"):
                     self.assertNotIn(b"\r", content)
-                elif name == "vodka-launcher":
+                elif name == "koelsch-launcher":
                     self.assertEqual(content, self.launcher.read_bytes())
                 else:
                     self.assertEqual(content, (self.portable / name).read_bytes())

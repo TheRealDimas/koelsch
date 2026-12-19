@@ -133,7 +133,7 @@ fn remove_expected(
         .context("Missing desktop shortcut name")?;
     let desktop = File::open(parent)?;
     let dir = tempfile::Builder::new()
-        .prefix(".vodka-")
+        .prefix(".koelsch-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let private = File::open(dir.path())?;

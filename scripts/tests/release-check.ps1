@@ -12,7 +12,7 @@ ID = "aaaaaaaaaaaa-20261216112233"
 SHADOW = "191ecaed66eea3b1.compute.dxil"
 
 def pack(dist):
-    root = dist / "vodka-win64"
+    root = dist / "koelsch-win64"
     with zipfile.ZipFile(dist / ZIP, "w") as archive:
         for file in proof.tree(root):
             archive.write(file, file.relative_to(root).as_posix())
@@ -21,7 +21,7 @@ def pack(dist):
     return dist / ZIP
 
 def distribution(dist):
-    root = dist / "vodka-win64"
+    root = dist / "koelsch-win64"
     dist.mkdir()
     f.package(root)
     for name in STATIC:
@@ -77,14 +77,14 @@ class Release(Offline):
         for call in suite.call_args_list:
             name, _, _, env, _ = call.args
             if name == "v072_cache_compat":
-                self.assertEqual(env[key], str(self.root / "vodka-win64/shader-replace"))
+                self.assertEqual(env[key], str(self.root / "koelsch-win64/shader-replace"))
             else:
                 self.assertNotIn(key, env)
 
     def test_release_failures_name_check(self):
         dist = self.root / "dist"
         archive = distribution(dist)
-        tree = dist / "vodka-win64"
+        tree = dist / "koelsch-win64"
         for name in ("README.md", "CHANGELOG.md", "LICENSE"):
             shutil.copyfile(REPO / name, tree / name)
         pack(dist)
@@ -149,12 +149,12 @@ class Release(Offline):
         inc = dist / "delete.nsh"
         inc.write_text('Delete "$INSTDIR\\koelsch.exe"\n')
         icon = REPO / "launcher/src-tauri/icons/icon.ico"
-        native([nsis, "/V2", "/DVERSION=0.7.8", f"/DPAYLOAD={dist / 'vodka-win64'}",
+        native([nsis, "/V2", "/DVERSION=0.7.8", f"/DPAYLOAD={dist / 'koelsch-win64'}",
                 f"/DICON={icon}", f"/DOUTFILE={dist / SETUP}", f"/DUNINSTALL_FILES={inc}",
-                SCRIPTS / "vodka-setup.nsi"], cwd=dist)
+                SCRIPTS / "koelsch-setup.nsi"], cwd=dist)
         pack(dist)
         installer(dist, inspect_package(archive, f.REV, "0.7.8", True))
-        (dist / "vodka-win64/LICENSE").write_text("rebuilt")
+        (dist / "koelsch-win64/LICENSE").write_text("rebuilt")
         pack(dist)
         with self.assertRaises(ValueError):
             installer(dist, inspect_package(archive, f.REV, "0.7.8", True))
@@ -222,6 +222,17 @@ class Release(Offline):
                 with self.assertRaisesRegex(ValueError, re.escape(name)):
                     versions(self.root, version)
                 path.write_bytes(original)
+        beta = "0.0.1-beta"
+        for name, package in MANIFESTS.items():
+            path = self.root / name
+            if package:
+                prefix = ('[[package]]\nname="other"\nversion="0.7.0"\n[[package]]'
+                          if name.endswith("lock") else '[dependencies]\nother="0.7.0"\n[package]')
+                path.write_text(f'{prefix}\nname="{package}"\nversion="{beta}"')
+            else:
+                proof.atomic(path, dict(version=beta))
+        changelog.write_text("## 0.0.1-beta - current\n", "utf-8")
+        versions(self.root, beta)
         for bad in ["\u2014", "G" + "TA6", "g" + "ta_VI", "grand\u2011" + "theft", "g" + "ta vi"]:
             with self.assertRaises(ValueError):
                 hygiene(bad, "test")
@@ -232,7 +243,7 @@ class Release(Offline):
         def inspect():
             return inspect_package(path, f.REV, "0.7.8", True)
         original = inspect()
-        folder = dist / "vodka-win64"
+        folder = dist / "koelsch-win64"
         sumsfile = dist / "SHA256SUMS.txt"
         correct = sumsfile.read_bytes()
         for bad in [correct + correct, correct.splitlines()[0], correct + b"extra\n", b"0"*64 + correct[64:]]:

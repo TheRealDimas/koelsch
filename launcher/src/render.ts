@@ -15,6 +15,7 @@ import {
   pathFields,
   renderDimensions,
   segmentedTitleControls,
+  titleRowOverrides,
   titleSwitchOff,
   type LaunchFieldMeta,
   type SegmentedOption,
@@ -121,6 +122,15 @@ function neuralRenderingGpu(gpu: string): boolean {
 
 function isIntelGpu(): boolean {
   return vendor(state.hardware) === 'intel'
+}
+
+function isAmdGpu(): boolean {
+  return vendor(state.hardware) === 'amd'
+}
+
+/** Highlight the vendor tab that matches the detected GPU, without disabling the other tabs. */
+function matchesVendorTab(tab: string): boolean {
+  return (tab === 'nvidia' && isNvidiaGpu()) || (tab === 'amd' && isAmdGpu())
 }
 
 function selectedRuntimes() {
@@ -433,16 +443,22 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
 
 function renderTitleSettingRow(def: Definition): string {
   const decoration = def.key === 'decoration_resolution_shift' ? decorationResolution : undefined
-  const label = decoration?.label ?? def.label
+  const override = titleRowOverrides[def.key]
+  const label = decoration?.label ?? override?.label ?? def.label
   const isRes = def.launchOnly && def.key === 'resolution'
   const current = isRes ? state.config.launch.resolution : displayChoice(def.key)
   const modified = isRes ? isLaunchModified('resolution') : isTitleModified(def.key)
   const dim = getFieldDimState(def.key)
   const id = 'setting-' + def.key
-  const desc = dim.disabled && dim.offHint ? dim.offHint
-    : def.key === 'upscaler_mode' && isSeriesS() && !nativeAvailable()
+  let descHtml = ''
+  if (dim.disabled && dim.offHint) {
+    descHtml = (override?.description ? tx(override.description) + ' ' : '') + tx(dim.offHint)
+  } else {
+    const desc = override?.description ?? (def.key === 'upscaler_mode' && isSeriesS() && !nativeAvailable()
       ? 'Series S DLAA requires DLSS and a resolution up to 2560×1440.'
-      : friendlyDescriptions[def.key] ?? (def.advanced ? '' : def.description)
+      : friendlyDescriptions[def.key] ?? (def.advanced ? '' : def.description))
+    if (desc) descHtml = tx(desc)
+  }
 
   let controlHtml = ''
   let cellClass = 'setting-control-cell'
@@ -496,7 +512,7 @@ function renderTitleSettingRow(def: Definition): string {
             : `<label class="setting-label" for="${id}">${tx(label)}</label>`}
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
         </div>
-        ${desc ? '<p class="setting-desc">' + tx(desc) + '</p>' : ''}
+        ${descHtml ? '<p class="setting-desc">' + descHtml + '</p>' : ''}
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
@@ -712,6 +728,7 @@ export {
   formatTimestamp,
   frameGenerationOptions,
   getFieldDimState,
+  isAmdGpu,
   isBulkSetupFix,
   isBusyProcess,
   isFieldModified,
@@ -721,6 +738,7 @@ export {
   isTitleModified,
   larpRootDir,
   launchChoiceLabel,
+  matchesVendorTab,
   pathIndicator,
   renderFieldByKey,
   renderLaunchFieldRow,

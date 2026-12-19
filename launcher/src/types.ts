@@ -17,11 +17,37 @@ export type Language =
   | 'ko'
 export type Tab = 'Play' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
-export type SettingsTab = 'graphics' | 'upscaling' | 'quality' | 'effects' | 'keybinds' | 'controller' | 'game' | 'folders' | 'advanced' | 'experimental'
+export type SettingsTab = 'graphics' | 'upscaling' | 'nvidia' | 'amd' | 'quality' | 'effects' | 'keybinds' | 'controller' | 'game' | 'folders' | 'advanced' | 'experimental'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
 export type LogFilter = 'all' | 'game' | 'shaders' | 'launcher' | 'problems'
+export type LibrarySort = 'recent' | 'name'
+
+export type PrewarmLevel = 'essential' | 'complete'
+export type PrewarmState = 'never' | 'needed' | 'partial' | 'ready'
+
+export interface GameCopy {
+  path: string
+  title: string
+  console: 'series-s' | 'series-x'
+  added: number
+  lastPlayed: number
+  gameFile?: string
+  shaders?: PrewarmState
+  pipelines?: number
+  prepared?: number
+  preparedAt?: number
+  prepareMode?: string
+}
+
+export interface LibraryArt {
+  wide: string | null
+  square: string | null
+  store: string | null
+  backdrop: string | null
+}
+export type HandheldProfile = 'balanced' | 'battery-saver' | 'plugged-in'
 export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
 export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
 
@@ -71,6 +97,28 @@ export interface LaunchOptions {
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
+  nvidiaNtc: boolean
+  nvidiaRtxIo: boolean
+  nvidiaRebarHeapTuning: boolean
+  nvidiaWorkGraphs: boolean
+  nvidiaMegaGeometry: boolean
+  nvidiaOmmDmm: boolean
+  nvidiaSer: boolean
+  nvidiaDirectQueuePso: boolean
+  nvidiaDrsAutoTuning: boolean
+  nvidiaFastClearDepthBounds: boolean
+  nvidiaAsyncPriority: boolean
+  nvidiaVirtualMemoryAliasing: boolean
+  nvidiaVrsTier2: boolean
+  nvidiaAftermathDiagnostics: boolean
+  amdFsrFrameGen: boolean
+  amdAntiLag2: boolean
+  amdRayDenoiserVrs: boolean
+  amdAgsWave64: boolean
+  amdAgsDepthBoundsSam: boolean
+  amdRgdCrashDiagnostics: boolean
+  handheldMode: boolean
+  handheldProfile: 'balanced' | 'battery-saver' | 'plugged-in'
 }
 
 export interface Theme {
@@ -122,6 +170,11 @@ export interface Config {
   profiles: Record<string, { launch: LaunchOptions; settings: Values }>
   theme: Theme
   language: Language
+  library?: GameCopy[]
+  prewarmLevel?: PrewarmLevel
+  prewarmAuto?: boolean
+  prewarmMode?: 'gentle' | 'quiet' | 'fast'
+  handheldChosen?: boolean
 }
 
 export interface Definition {
@@ -177,6 +230,14 @@ export interface Hardware {
   additionalAdapters?: { gpu: string, vramBytes: number, driverVersion?: string }[]
   logicalCores: number
   os: string
+  handheld?: boolean
+  handheldName?: string
+  batteryPercent?: number
+  batteryCharging?: boolean
+  powerPlugged?: boolean
+  thermalC?: number
+  apuWatts?: number
+  memoryBytes?: number
 }
 
 export interface ProcessStatus {
@@ -226,7 +287,7 @@ export interface LiveTelemetry {
 }
 
 export interface Bindings {
-  /** bindings.ini `Enabled`; false when the user turned VODKA's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
+  /** bindings.ini `Enabled`; false when the user turned the mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
   enabled: boolean
   sensitivity: number
   nativeAim: boolean

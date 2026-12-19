@@ -7,13 +7,16 @@ import { LAUNCHER_LANGUAGES, t } from '../../i18n'
 import {
   PALETTE_PRESETS, detectActivePreset, getPreset, hasCustomTokenOverrides, resolveEffectiveTokens,
 } from '../../palette'
-import { isNvidiaGpu, renderFieldByKey, renderPathSettingRow, tx } from '../../render'
+import { isNvidiaGpu, matchesVendorTab, renderFieldByKey, renderPathSettingRow, tx } from '../../render'
 import { renderUiScaleControl } from '../../scale'
 import { state } from '../../state'
 import { esc } from '../../ui'
 import { renderKeybindsTab } from '../keybinds'
 import { renderLauncherRows } from '../settings-launcher-rows'
-import { renderDlssRuntimeCallouts, renderUpscalingPreset } from './presets'
+import {
+  renderConsoleProfileRow, renderDlssRuntimeCallouts, renderHandheldModeRow, renderHandheldProfileRow,
+  renderPresetRow, renderUpscalingPreset,
+} from './presets'
 import type { Section } from './sections'
 
 function renderAppearanceSection(): string {
@@ -141,8 +144,27 @@ function folderRows(): string {
     </div>`
 }
 
-function fields(keys: string[]): string {
-  return `<div class="flat-rows">${keys.map(renderFieldByKey).join('')}</div>`
+function prewarmSettingsRow(): string {
+  return `<div class="flat-rows"><div class="setting-row" data-row-key="prewarmAuto">
+    <div class="setting-info">
+      <span class="setting-label">${tx('Auto-prewarm missing pipelines before launch')}</span>
+      <p class="setting-desc">${tx('Prepare shaders and pipelines before play to reduce stutter.')}</p>
+    </div>
+    <div class="setting-control-cell">
+      <input type="checkbox" id="settings-prewarm-auto" data-prewarm-auto${state.config.prewarmAuto ? ' checked' : ''}
+        aria-label="${tx('Auto-prewarm missing pipelines before launch')}">
+    </div>
+  </div></div>`
+}
+
+function fields(keys: string[], vendorMatch = false): string {
+  return `<div class="flat-rows${vendorMatch ? ' vendor-match' : ''}"${vendorMatch ? ' data-vendor-match="true"' : ''}>${keys.map(key => {
+    if (key === 'preset') return renderPresetRow()
+    if (key === 'console') return renderConsoleProfileRow()
+    if (key === 'handheldMode') return renderHandheldModeRow()
+    if (key === 'handheldProfile') return renderHandheldProfileRow()
+    return renderFieldByKey(key)
+  }).join('')}</div>`
 }
 
 function group(label: string, contents: string): string {
@@ -159,9 +181,12 @@ export function renderSection(section: Section, filtering: boolean): string {
       return gameRows()
     case 'folders':
       return folderRows()
+    case 'graphics':
+      return (filtering ? '' : renderPresetRow()) + fields(section.keys)
     case 'advanced':
       return `${filtering ? '' : `<button type="button" class="btn sm ghost reload-ini" data-action="reload-settings"
           title="${tx('Reload settings.ini from disk')}">${icons.refresh}<span>${tx('Reload INI')}</span></button>`}
+        ${group('Shader & Pipeline Prewarm', prewarmSettingsRow())}
         ${group('DLSS and performance', fields(advancedEngineFields))}
         ${group('Overrides & Entitlements', fields(advancedOverrideFields) + renderPathSettingRow('shaderReplace'))}`
     case 'experimental':
@@ -173,6 +198,6 @@ export function renderSection(section: Section, filtering: boolean): string {
           return keys.length ? group(label, fields(keys)) : ''
         }).join('')
     default:
-      return fields(section.keys)
+      return fields(section.keys, matchesVendorTab(section.id))
   }
 }

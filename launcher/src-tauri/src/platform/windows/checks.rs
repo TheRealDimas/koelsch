@@ -644,7 +644,11 @@ pub(crate) fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
             if let Some(reason) = crate::cpu::incompatibility(exe) {
                 bail!(reason);
             }
-            if crate::process::run_nvprofile_elevated(exe, root) {
+            if crate::process::run_nvprofile_elevated_with(
+                exe,
+                root,
+                config.launch.nvidia_drs_auto_tuning,
+            ) {
                 Ok("NVIDIA shader cache profile applied.".into())
             } else {
                 bail!(

@@ -55,7 +55,16 @@ impl Environment {
             .unwrap_or_else(|| home.join(default)))
     }
     pub(super) fn data(&self) -> Result<PathBuf> {
-        Ok(self.xdg("XDG_DATA_HOME", ".local/share")?.join("vodka"))
+        let root = self.xdg("XDG_DATA_HOME", ".local/share")?;
+        let new = root.join("koelsch");
+        let old = root.join("vodka");
+        Ok(if !new.exists() && old.exists() { old } else { new })
+    }
+    pub(super) fn cache(&self) -> Result<PathBuf> {
+        let root = self.xdg("XDG_CACHE_HOME", ".cache")?;
+        let new = root.join("koelsch");
+        let old = root.join("vodka");
+        Ok(if !new.exists() && old.exists() { old } else { new })
     }
     pub(super) fn expand(&self, p: &Path) -> Result<PathBuf> {
         let p = if let Ok(rel) = p.strip_prefix("~") {
@@ -147,7 +156,7 @@ impl Environment {
             p.cache_dir = self
                 .path("LARP_LINUX_CACHE")
                 .or_else(|| self.path("LARP_CACHE_DIR"))
-                .unwrap_or(self.xdg("XDG_CACHE_HOME", ".cache")?.join("vodka"));
+                .unwrap_or(self.cache()?);
         }
         p.data_dir = self.resolved(&p.data_dir)?;
         p.cache_dir = self.resolved(&p.cache_dir)?;
@@ -158,7 +167,7 @@ impl Environment {
 pub(crate) fn base_dir(launcher: &Path, _: impl FnOnce() -> Result<PathBuf>) -> Result<PathBuf> {
     let default = Environment::capture()
         .xdg("XDG_CONFIG_HOME", ".config")?
-        .join("vodka");
+        .join("koelsch");
     Ok(launcher
         .parent()
         .filter(|dir| crate::portable_directory(dir))
@@ -170,7 +179,11 @@ pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
     [
         env.data().map(|d| d.join("data")),
         env.xdg("XDG_CONFIG_HOME", ".config")
+            .map(|d| d.join("app.koelsch.launcher/data")),
+        env.xdg("XDG_CONFIG_HOME", ".config")
             .map(|d| d.join("app.skuza.vodka/data")),
+        env.xdg("XDG_DATA_HOME", ".local/share")
+            .map(|d| d.join("vodka/data")),
         env.xdg("XDG_DATA_HOME", ".local/share")
             .map(|d| d.join("larp/data")),
     ]

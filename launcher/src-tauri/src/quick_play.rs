@@ -116,6 +116,7 @@ fn play_saved(app: &AppHandle) -> Reply<()> {
         Kind::Play,
         Values::new(),
     )
+    .map(|_| ())
 }
 
 fn focus(app: &AppHandle) {

@@ -1,3 +1,5 @@
+import { activeConsoleProfile, consoleProfileEdit } from '../../graphics-presets'
+import { clearTrimUndo } from '../../vram-fit'
 import { pinKeys, type Pin } from '../../runner-settings'
 import { flashSaved } from '../../feedback'
 import { t } from '../../i18n'
@@ -80,6 +82,18 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
   const overrides = section.keys.filter(key => changed.has(key) && key.startsWith('runner-'))
   if (overrides.length) await resetOverrides(overrides)
   let launchChanged = false
+  if (section.id === 'graphics') {
+    clearTrimUndo(true)
+    // Restore curated Pro overrides before clearing the Graphics section.
+    if (activeConsoleProfile() === 'ps5-pro') {
+      const { settings } = consoleProfileEdit(state.boot.defaultLaunch.console)
+      for (const [key, value] of Object.entries(settings)) {
+        if (value === 'default') delete state.values[key]
+        else state.values[key] = value
+        state.pendingSettingWrites[key] = value
+      }
+    }
+  }
   for (const key of keys) {
     if (Object.hasOwn(state.boot.defaultLaunch, key)) {
       Object.assign(state.config.launch, { [key]: state.boot.defaultLaunch[key as keyof typeof state.boot.defaultLaunch] })

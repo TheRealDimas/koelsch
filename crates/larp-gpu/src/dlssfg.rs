@@ -224,10 +224,23 @@ fn most_for(generator: Generator, offered: u32, said: u32) -> u32 {
 /// The generator [`ask_generator`] named; unless it named one, DLSS where it
 /// can generate, else FSR where it can.
 fn chosen() -> Generator {
-    match ASKED_GENERATOR.load(Relaxed) {
+    choose_generator(
+        ASKED_GENERATOR.load(Relaxed),
+        crate::amd::fsr_frame_generation_enabled(),
+        can(Generator::Dlss),
+        can(Generator::Fsr),
+    )
+}
+
+/// The generator for this frame: an explicit ask wins; with no ask, AMD's
+/// launcher switch prefers FSR where it can generate, else DLSS unless only
+/// FSR is offered.
+fn choose_generator(asked: u32, amd_fsr: bool, dlss_can: bool, fsr_can: bool) -> Generator {
+    match asked {
         1 => Generator::Dlss,
         2 => Generator::Fsr,
-        _ if !can(Generator::Dlss) && can(Generator::Fsr) => Generator::Fsr,
+        _ if amd_fsr && fsr_can => Generator::Fsr,
+        _ if !dlss_can && fsr_can => Generator::Fsr,
         _ => Generator::Dlss,
     }
 }
@@ -2822,6 +2835,22 @@ pub(crate) fn report(frames: f64) {
         FEATURES.load(Relaxed),
         COPIES_MADE.load(Relaxed),
     );
+}
+
+#[cfg(test)]
+mod amd_tests {
+    use super::{Generator, choose_generator};
+
+    #[test]
+    fn amd_fsr_switch_prefers_fsr_generator_and_respects_explicit_choices() {
+        assert_eq!(choose_generator(0, true, true, true), Generator::Fsr);
+        assert_eq!(choose_generator(0, true, true, false), Generator::Dlss);
+        assert_eq!(choose_generator(0, false, true, true), Generator::Dlss);
+        assert_eq!(choose_generator(0, false, false, true), Generator::Fsr);
+        // An explicit DLSS or FSR choice wins over the launcher default.
+        assert_eq!(choose_generator(1, true, true, true), Generator::Dlss);
+        assert_eq!(choose_generator(2, false, true, false), Generator::Fsr);
+    }
 }
 
 #[cfg(test)]

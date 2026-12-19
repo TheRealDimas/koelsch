@@ -2,22 +2,26 @@
 use super::*;
 use serde::de::DeserializeOwned;
 
-// v0.4.15 introduced the shared launcher/core build stamp.
-const FIRST_PAIRED_BUILD: &str = "0.4.15";
+// The public KOELSCH line starts at v0.0.1, the first release with the shared launcher/core build stamp.
+const FIRST_PAIRED_BUILD: &str = "0.0.1";
 
 fn stable(tag: &str) -> Option<SemVer> {
     let version = parse_semver(tag)?;
     (tag == format!("v{}.{}.{}", version.major, version.minor, version.patch)).then_some(version)
 }
 
-fn rollback_version(tag: &str) -> Result<SemVer> {
+fn rollback_before(tag: &str, current: &str) -> Result<SemVer> {
     let version = stable(tag).context("Choose a stable release tag such as v0.6.2")?;
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
-            && version < parse_semver(CURRENT_VERSION).context("Invalid launcher version")?,
+            && version < parse_semver(current).context("Invalid launcher version")?,
         "Choose an older KOELSCH release from v{FIRST_PAIRED_BUILD} onward"
     );
     Ok(version)
+}
+
+fn rollback_version(tag: &str) -> Result<SemVer> {
+    rollback_before(tag, CURRENT_VERSION)
 }
 
 pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -> Result<String> {
@@ -146,16 +150,20 @@ pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
     release(Source::GitHub, Some(tag))
 }
 
-fn eligible(source: Source, releases: Vec<GitHubRelease>) -> Vec<UpdateInfo> {
+fn eligible_before(source: Source, releases: Vec<GitHubRelease>, current: &str) -> Vec<UpdateInfo> {
     let mut versions = std::collections::BTreeMap::new();
     for release in releases {
-        if let Ok(version) = rollback_version(&release.tag_name)
+        if let Ok(version) = rollback_before(&release.tag_name, current)
             && let Ok(info) = info(source, release, None)
         {
             versions.entry(version).or_insert(info);
         }
     }
     versions.into_values().rev().collect()
+}
+
+fn eligible(source: Source, releases: Vec<GitHubRelease>) -> Vec<UpdateInfo> {
+    eligible_before(source, releases, CURRENT_VERSION)
 }
 
 fn list(source: Source) -> Result<Vec<UpdateInfo>> {
@@ -201,7 +209,11 @@ pub(super) fn launcher_backup(bytes: &[u8]) -> bool {
 }
 
 pub(super) fn verify_pair(tag: &str, core: &[u8], launcher: &[u8]) -> Result<()> {
-    let version = rollback_version(tag)?;
+    verify_pair_before(tag, core, launcher, CURRENT_VERSION)
+}
+
+fn verify_pair_before(tag: &str, core: &[u8], launcher: &[u8], current: &str) -> Result<()> {
+    let version = rollback_before(tag, current)?;
     ensure!(
         build_stamp(core)? == build_stamp(launcher)?,
         "Launcher and runner builds do not match"
@@ -265,29 +277,33 @@ mod tests {
 
     #[test]
     fn accepts_only_canonical_paired_older_versions() {
+        // A fixed current version keeps this rule test independent of the package version.
+        let current = "0.0.2";
         for tag in [
-            "0.5.0",
-            "v0.5",
-            "v00.5.0",
-            "V0.5.0",
-            "v0.5.0 ",
-            "v0.5.0/../",
-            "v0.5.0+local",
-            "v0.5.1-beta",
-            "v0.4.14",
+            "0.0.1",
+            "v0.0",
+            "v00.0.1",
+            "V0.0.1",
+            "v0.0.1 ",
+            "v0.0.1/../",
+            "v0.0.1+local",
+            "v0.0.2-beta",
+            "v0.0.0",
             "v999.0.0",
-            &format!("v{CURRENT_VERSION}"),
+            "v0.0.2",
         ] {
-            assert!(rollback_version(tag).is_err(), "{tag}");
+            assert!(rollback_before(tag, current).is_err(), "{tag}");
         }
-        assert!(rollback_version("v0.4.15").is_ok());
+        assert!(rollback_before("v0.0.1", current).is_ok());
+        assert!(rollback_version(&format!("v{CURRENT_VERSION}")).is_err());
+        assert!(rollback_version("v999.0.0").is_err());
     }
 
     #[test]
     fn history_excludes_incomplete_drafts_and_duplicates_and_sorts_numerically() {
         let source = Source::GitHub;
         let mut input: Vec<_> = [
-            "v0.4.15", "v0.5.0", "v0.4.15", "v0.4.10", "v0.5.1", "v0.5.2", "v0.5.3", "v0.5.4",
+            "v0.4.15", "v0.5.0", "v0.4.15", "v0.0.0", "v0.5.1", "v0.5.2", "v0.5.3", "v0.5.4",
         ]
         .map(|tag| fixture(source, tag))
         .into();
@@ -296,7 +312,7 @@ mod tests {
         input[6].assets.pop();
         input[7].assets.remove(0);
         assert_eq!(
-            eligible(source, input)
+            eligible_before(source, input, "0.7.7")
                 .into_iter()
                 .map(|i| i.latest_version)
                 .collect::<Vec<_>>(),
@@ -314,10 +330,10 @@ mod tests {
         for word in [0xfeef04bdu32, 0x10000, 5, 0, 5, 0] {
             exe.extend(word.to_le_bytes());
         }
-        verify_pair("v0.5.0", core, &exe).unwrap();
-        assert!(verify_pair("v0.5.1", core, &exe).is_err());
+        verify_pair_before("v0.5.0", core, &exe, "0.7.7").unwrap();
+        assert!(verify_pair_before("v0.5.1", core, &exe, "0.7.7").is_err());
         exe[20] = b'f';
-        assert!(verify_pair("v0.5.0", core, &exe).is_err());
+        assert!(verify_pair_before("v0.5.0", core, &exe, "0.7.7").is_err());
         assert!(build_stamp(b"MZ...VODKA-BUILD-ID:dev;").is_err());
     }
 

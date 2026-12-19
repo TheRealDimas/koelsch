@@ -22,7 +22,7 @@ while (($#)); do
             fi ;;
         --print-env) print_env=1 ;;
         -h|--help)
-            echo 'Usage: bash linux/run.sh [--print-env] [--dry-run] GAME_EXE_OR_DIR [-- vodka run options...]'
+            echo 'Usage: bash linux/run.sh [--print-env] [--dry-run] GAME_EXE_OR_DIR [-- run options...]'
             echo '       bash linux/run.sh [--print-env] --prepare full|balanced|fast GAME_EXE_OR_DIR'
             echo '       bash linux/run.sh [--print-env] --config'
             echo '       bash linux/run.sh [--print-env] --prepare-shaders|--translate GAME_DIR [-- options...]'
@@ -32,7 +32,7 @@ while (($#)); do
         --)
             [[ $mode != prepare ]] || die '--prepare takes no additional arguments.'
             shift; break ;;
-        -*) die "Unknown option $1. Put vodka run options after --." ;;
+        -*) die "Unknown option $1. Put run options after --." ;;
         *) [[ -z $game ]] || die 'Pass one game path.'; game=$1 ;;
     esac
     shift
