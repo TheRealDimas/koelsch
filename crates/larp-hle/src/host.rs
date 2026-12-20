@@ -49,6 +49,9 @@ impl Default for HostPolicy {
             // Same APIs as the console's (XAudio2 ordinal 1 is XAudio2Create
             // on both); Media Foundation reads local media files.
             "xaudio2_9.dll",
+            "xaudio2_9redist.dll",
+            "xaudio2_8.dll",
+            "xaudio2_7.dll",
             "mfplat.dll",
             "mfreadwrite.dll",
         ];
@@ -90,6 +93,11 @@ pub(crate) fn function(dll: &str, name: &str) -> Option<usize> {
         name: name.into(),
     };
     imp::resolve(dll, &name)
+}
+
+/// The host's own export at `ordinal` from the System32 DLL `dll`.
+pub(crate) fn function_ordinal(dll: &str, ordinal: u16) -> Option<usize> {
+    imp::resolve(dll, &ImportSymbol::Ordinal(ordinal))
 }
 
 mod imp {

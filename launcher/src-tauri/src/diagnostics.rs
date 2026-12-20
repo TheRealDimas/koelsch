@@ -1,5 +1,5 @@
 //! A local, opt-in report. Never send logs, paths or settings in the issue URL.
-mod redact;
+pub(crate) mod redact;
 #[cfg(test)]
 mod tests;
 
@@ -140,6 +140,18 @@ impl History {
             };
             lines.push_back(format!("[{}] {text}", line.source));
         }
+    }
+
+    /// A copy of the current session's bounded log lines across all three
+    /// sources, for the automated compatibility report analyzer.
+    pub(crate) fn snapshot(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (name, source) in ["Launcher", "Game", "Shaders"].into_iter().zip(&self.lines) {
+            for line in source {
+                lines.push(format!("{name}: {line}"));
+            }
+        }
+        lines
     }
 
     fn append_logs(&self, report: &mut String, scrub: &Redactor, count: usize) {

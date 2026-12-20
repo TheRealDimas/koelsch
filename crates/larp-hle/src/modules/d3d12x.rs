@@ -17,10 +17,16 @@ extern "system" fn create_device(
     iid: *const Iid,
     out: *mut *const Object,
 ) -> HRESULT {
+    prepare_gpu();
+    device::create(adapter, parameters, iid, out)
+}
+
+/// Common GPU hooks for every device creation entry point (console and
+/// general D3D12/Agility paths).
+pub(super) fn prepare_gpu() {
     larp_gpu::resource::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
     larp_gpu::on_failure(host_gpu_failed);
     larp_gpu::on_window_gone(super::lifecycle::window_gone);
-    device::create(adapter, parameters, iid, out)
 }
 
 /// A host GPU failure ends the run like a crash: reported to the crash log,

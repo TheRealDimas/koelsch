@@ -7,6 +7,8 @@ export interface TitleDlc {
   contentDir: string
   enabled: boolean
   exists: boolean
+  detected?: boolean
+  persisted?: boolean
 }
 
 export interface OverridePack {
@@ -14,6 +16,9 @@ export interface OverridePack {
   path: string
   enabled: boolean
   files: number
+  direct?: boolean
+  conflictCount?: number
+  conflicts?: string[]
 }
 
 export interface TitleInfo {
@@ -34,6 +39,9 @@ export interface TitleInfo {
   dlcDir: string
   dlc: TitleDlc[]
   enabledDlc: number
+  viseDir?: string
+  shadersDir?: string
+  directOverrideDir?: string
 }
 
 export interface TitleCatalog {
@@ -52,6 +60,7 @@ export interface TitleCompatibility {
   id: string
   name: string
   primary: boolean
+  badge: 'Verified' | 'Playable' | 'In-Game' | 'Boots' | 'Untested' | string
   status: 'ok' | 'warn' | 'error' | 'info' | string
   checks: CompatCheck[]
 }
@@ -59,6 +68,7 @@ export interface TitleCompatibility {
 export interface CompatibilityReport {
   generated: number
   titles: TitleCompatibility[]
+  libraryBadges: string[]
 }
 
 export const titleCatalog = (config: Config) =>
@@ -100,6 +110,13 @@ export const toggleOverridePack = (
   name: string,
   enabled: boolean,
 ) => invoke<TitleCatalog>('toggle_override_pack', { config, titleId, name, enabled })
+
+export const moveOverridePack = (
+  config: Config,
+  titleId: string,
+  name: string,
+  up: boolean,
+) => invoke<TitleCatalog>('move_override_pack', { config, titleId, name, up })
 
 export const openTitleFolder = (config: Config, titleId: string, kind: string) =>
   invoke<void>('open_title_folder', { config, titleId, kind })

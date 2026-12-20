@@ -29,19 +29,41 @@ pub(crate) fn normalize_title_id(title_id: Option<&str>) -> Result<Option<String
 
 /// Title root for saves, storage, and backups. The primary title and an empty
 /// scope keep the historical `<data>/7952987A` path; other titles live below
-/// `<data>/titles/<TitleId>`.
+/// `<data>/titles/<TitleId>/<ExecutableHash>` when their executable is
+/// readable (legacy `<data>/titles/<TitleId>` data is migrated there).
 pub(crate) fn title_root_for(data_dir: &Path, title_id: Option<&str>) -> Result<PathBuf> {
     match normalize_title_id(title_id)? {
         None => Ok(crate::config::data_dir(data_dir)?.join(TITLE)),
         Some(id) if id == TITLE => Ok(crate::config::data_dir(data_dir)?.join(TITLE)),
         Some(id) => {
-            let base = crate::config::writable_dir(data_dir)?;
-            let root = base.join("titles").join(id);
-            crate::config::writable_dir(&root)
-                .with_context(|| format!("Checking title data folder {}", root.display()))?;
-            Ok(root)
+            let base = crate::config::data_dir(data_dir)?;
+            crate::titles::save_title_root(&base, &id)
         }
     }
+}
+
+/// Finds the saves tree in a custom-title source data folder. Accepts both
+/// the legacy `<titles>/<ID>/saves` layout and a scoped
+/// `<titles>/<ID>/<64-hex-hash>/saves` layout.
+fn custom_source_saves(source: &Path, id: &str) -> Option<PathBuf> {
+    let title_dir = source.join("titles").join(id);
+    let legacy = title_dir.join("saves");
+    if plain_dir(&legacy) {
+        return Some(legacy);
+    }
+    let mut candidates: Vec<PathBuf> = fs::read_dir(&title_dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(|entry| entry.path().join("saves"))
+        .filter(|saves| plain_dir(saves))
+        .collect();
+    candidates.sort();
+    candidates.into_iter().next()
 }
 
 use save_layout::linked;
@@ -423,10 +445,17 @@ pub(crate) fn separate_source_for_title(
 ) -> Result<PathBuf> {
     let scope = normalize_title_id(title_id)?;
     let (saves, destination_title) = match scope.as_deref() {
-        None | Some(TITLE) => (source.join(TITLE), data_dir.join(TITLE)),
-        Some(id) => (source.join("titles").join(id), data_dir.join("titles").join(id)),
+        None | Some(TITLE) => (source.join(TITLE).join("saves"), data_dir.join(TITLE)),
+        Some(id) => {
+            let saves = custom_source_saves(source, id).with_context(|| {
+                format!(
+                    "Choose a data folder with a regular saves directory: {}",
+                    source.display()
+                )
+            })?;
+            (saves, crate::titles::scoped_save_root(data_dir, id))
+        }
     };
-    let saves = saves.join("saves");
     ensure!(
         plain_dir(&saves),
         "Choose a data folder with a regular saves directory: {}",
@@ -1054,6 +1083,31 @@ mod tests {
         assert!(error.to_string().contains(&backup.display().to_string()));
         assert_eq!(fs::read(backup.join("old")).unwrap(), b"original");
         assert_eq!(fs::read(active.join("new")).unwrap(), b"other");
+    }
+
+    #[test]
+    fn registered_custom_title_saves_use_the_executable_hash_scope() {
+        let temp = tempfile::tempdir().unwrap();
+        let current = temp.path().join("current");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("Game.exe"), b"custom-exe").unwrap();
+        let cfg = crate::config::Config {
+            paths: crate::config::Paths {
+                game_dir: game.clone(),
+                data_dir: current.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        crate::titles::upsert_title(&cfg, "1234ABCD", "Custom", Some("Game.exe"), Some(&game)).unwrap();
+        let hash = crate::library::executable_hash(&game.join("Game.exe")).unwrap();
+        let expected = crate::titles::extension_root(&current, "1234ABCD").join(&hash);
+        write(&expected.join("saves/profile/game/SARC0001/save"), b"story");
+        let slots = current_saves_for_title(&current, Some("1234abcd")).unwrap();
+        assert_eq!(slots.slots, 1);
+        assert_eq!(slots.path, expected.join("saves"));
+        assert_eq!(title_root_for(&current, Some("1234abcd")).unwrap(), expected);
     }
 
     #[test]

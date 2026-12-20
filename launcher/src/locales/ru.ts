@@ -1,5 +1,6 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "Enable": "Включить",
   "Texture and shader cache cleared. Prewarm rebuild started.": "Кэш текстур и шейдеров очищен. Запущено пересоздание прогрева.",
   "Stage 3/3: Detailed Textures": "Этап 3/3: Детализированные текстуры",
   "Roads & World": "Дороги и мир",

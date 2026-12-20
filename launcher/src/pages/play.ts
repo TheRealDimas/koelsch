@@ -34,7 +34,7 @@ import { esc } from '../ui'
 import { type Page, views } from '../views'
 import { renderFitHint } from '../vram-fit'
 import { firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
-import { renderLibrary } from './library'
+import { refreshLibraryBadges, renderLibrary } from './library'
 import { hydrateLibraryArt } from '../libraryArt'
 import { renderPrewarm, updatePrewarmProgress } from '../prewarm'
 
@@ -344,7 +344,7 @@ function renderPlay(): string {
 
 const playPage: Page = {
   render: renderPlay, restoreFocus: true,
-  mounted() { hydrateLibraryArt() },
+  mounted() { hydrateLibraryArt(); void refreshLibraryBadges() },
   update() {
     if (showFirstRun()) updateFirstRunActions()
     updateFactsBar()

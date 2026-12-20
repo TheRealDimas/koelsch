@@ -1,4 +1,5 @@
 export default {
+  "Enable": "Etkinleştir",
   "Texture and shader cache cleared. Prewarm rebuild started.": "Doku ve gölgelendirici önbelleği temizlendi. Ön ısıtma yeniden oluşturması başlatıldı.",
   "Stage 3/3: Detailed Textures": "Aşama 3/3: Ayrıntılı Dokular",
   "Roads & World": "Yollar ve Dünya",

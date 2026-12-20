@@ -81,8 +81,9 @@ pub fn load_title_dll(file: &str) -> Result<Option<usize>, String> {
     TITLE_DLL_LOADER.get().map_or(Ok(None), |load| load(file))
 }
 
-/// What the title's manifest (`MicrosoftGame.config` beside its executable)
-/// says about it, and where its persistent local storage lives.
+/// What the title's manifest (`MicrosoftGame.Config` beside its executable)
+/// says about it, its executable identity and where its persistent local
+/// storage lives.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Title {
     pub id: u32,
@@ -92,26 +93,37 @@ pub struct Title {
     /// Game saves live beside it ([`Title::saves`]).
     pub storage: PathBuf,
     pub storage_bytes: u64,
+    /// File name selected from the manifest executable list (informational).
+    pub executable: String,
+    /// Every executable named in the manifest.
+    pub executables: Vec<String>,
+    /// Lower-case SHA-256 of the original executable, used for scoped paths.
+    pub executable_hash: String,
+    /// Reference keeps every existing specialized hook/input/fix path;
+    /// General is the clean multi-game profile.
+    pub profile: larp_formats::titles::RuntimeProfile,
+    /// DLL/symbol summary parsed dynamically from the PE import table.
+    pub imports: larp_formats::titles::ImportProfile,
 }
 
 impl Title {
-    /// Id, store id and storage quota from the manifest (zero or empty
-    /// where it has none); the storage folder is left for the caller.
+    /// Id, store id, executable list and storage quota from the manifest
+    /// parser shared with the launcher; the storage folder is left for the
+    /// caller.
     pub fn from_manifest(text: &str) -> Title {
-        let elements = elements(text);
-        let get = |path: &str| {
-            elements
-                .iter()
-                .find(|(p, _)| p == path)
-                .map(|(_, text)| text.as_str())
-        };
-        let id = get("Game/TitleId").and_then(|v| u32::from_str_radix(v, 16).ok());
-        let storage_mb = get("Game/PersistentLocalStorage/SizeMB").and_then(|v| v.parse().ok());
+        let manifest = larp_formats::titles::GameManifest::parse(text);
+        let id = manifest.title_id_or_zero();
+        let storage_bytes = manifest.storage_bytes();
         Title {
-            id: id.unwrap_or(0),
-            store_id: get("Game/StoreId").unwrap_or_default().to_owned(),
+            id,
+            store_id: manifest.store_id,
             storage: PathBuf::new(),
-            storage_bytes: storage_mb.unwrap_or(0) << 20,
+            storage_bytes,
+            executable: manifest.executables.first().cloned().unwrap_or_default(),
+            executables: manifest.executables,
+            executable_hash: String::new(),
+            profile: larp_formats::titles::RuntimeProfile::for_title_id(id),
+            imports: larp_formats::titles::ImportProfile::default(),
         }
     }
 
@@ -126,54 +138,6 @@ impl Title {
     pub fn settings_file(&self) -> PathBuf {
         self.storage.with_file_name("settings.ini")
     }
-}
-
-/// Each element of an XML text as its path from the root (`Game/TitleId`)
-/// and its trimmed text up to the first child, the predefined entities
-/// decoded; comments, CDATA sections, declarations and attributes are
-/// skipped.
-fn elements(text: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut path: Vec<&str> = Vec::new();
-    let mut rest = text;
-    while let Some(open) = rest.find('<') {
-        rest = &rest[open..];
-        let end = if rest.starts_with("<!--") {
-            rest.find("-->").map(|e| e + 3)
-        } else if rest.starts_with("<![CDATA[") {
-            rest.find("]]>").map(|e| e + 3)
-        } else {
-            rest.find('>').map(|e| e + 1)
-        };
-        let Some(end) = end else { break };
-        let tag = &rest[1..end - 1];
-        rest = &rest[end..];
-        if tag.starts_with(['!', '?']) {
-            continue;
-        }
-        if let Some(name) = tag.strip_prefix('/') {
-            if let Some(at) = path.iter().rposition(|n| *n == name.trim()) {
-                path.truncate(at);
-            }
-            continue;
-        }
-        let closed = tag.ends_with('/');
-        let name = tag
-            .trim_end_matches('/')
-            .split_whitespace()
-            .next()
-            .unwrap_or("");
-        path.push(name);
-        let body = rest[..rest.find('<').unwrap_or(rest.len())].trim();
-        let body = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")]
-            .iter()
-            .fold(body.to_owned(), |b, (entity, c)| b.replace(entity, c));
-        out.push((path.join("/"), body));
-        if closed {
-            path.pop();
-        }
-    }
-    out
 }
 
 static TITLE: Mutex<Option<Title>> = Mutex::new(None);

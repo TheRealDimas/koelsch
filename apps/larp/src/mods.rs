@@ -135,17 +135,6 @@ fn mod_dirs_for(extra: Option<std::ffi::OsString>, title: Option<std::ffi::OsStr
     dirs
 }
 
-/// The folders mods are read from, in order: `LARP_MODS_DIR` when set, then
-/// `mods` beside the executable, then the optional per-title folder.
-fn mod_dirs() -> Vec<PathBuf> {
-    let exe = std::env::current_exe().ok();
-    mod_dirs_for(
-        std::env::var_os("LARP_MODS_DIR"),
-        std::env::var_os("KOELSCH_TITLE_MODS_DIR"),
-        exe.as_deref().and_then(Path::parent),
-    )
-}
-
 /// Pending resolution patches. The title can still report a listed size
 /// when the mod renders to a different output and UI target.
 #[derive(Clone, Copy)]
@@ -212,14 +201,93 @@ fn unlisted_resolution() -> Option<(u32, u32)> {
     (!larp_game::settings::title_lists(w, h)).then_some((w, h))
 }
 
+/// Non-primary titles load native mods and VISE plugins only from their own
+/// per-title folder (`KOELSCH_TITLE_MODS_DIR`, else
+/// `<data>/titles/<TitleId>/mods`), so a mod for one game never injects into
+/// another. The primary title keeps every historical folder in place.
+fn scoped_mod_dirs(
+    primary: bool,
+    title_id: u32,
+    extra: Option<std::ffi::OsString>,
+    title: Option<std::ffi::OsString>,
+    exe: Option<&Path>,
+    base_data: &Path,
+    vise: Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    if primary {
+        return mod_dirs_for(extra, title, exe);
+    }
+    let mut dirs = Vec::new();
+    let fallback_vise = base_data
+        .join("titles")
+        .join(format!("{title_id:08X}"))
+        .join("vise");
+    if let Some(vise) = vise
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| fallback_vise.is_dir().then_some(fallback_vise))
+    {
+        dirs.push(vise);
+    }
+    let fallback = base_data
+        .join("titles")
+        .join(format!("{title_id:08X}"))
+        .join("mods");
+    let dir = title
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(fallback);
+    if !dirs.contains(&dir) {
+        dirs.push(dir);
+    }
+    dirs
+}
+
 /// Loads the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless
 /// `LARP_NO_MODS=1`.
-pub fn load_mods() {
-    if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
-        tracing::info!("mods: off (LARP_NO_MODS=1)");
-        return;
+pub fn load_mods(exe: &Path, resolved: &crate::title_scope::ResolvedTitle, base_data: &Path) {
+    let primary = resolved.scope.profile
+        == larp_formats::titles::RuntimeProfile::Reference
+        || resolved.title_id == larp_formats::titles::PRIMARY_TITLE_ID;
+    let title_mods = std::env::var_os("KOELSCH_TITLE_MODS_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            base_data
+                .join("titles")
+                .join(format!("{:08X}", resolved.title_id))
+                .join("mods")
+        });
+    let mut dirs = scoped_mod_dirs(
+        primary,
+        resolved.title_id,
+        std::env::var_os("LARP_MODS_DIR"),
+        std::env::var_os("KOELSCH_TITLE_MODS_DIR"),
+        exe.parent(),
+        base_data,
+        std::env::var_os(larp_formats::titles::TITLE_VISE_ENV),
+    );
+    let no_mods = std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1");
+    if no_mods {
+        if primary {
+            tracing::info!("mods: off (LARP_NO_MODS=1)");
+            return;
+        }
+        // Native mods are off, but a custom title's per-title VISE folder
+        // stays active (as VISE is independent of native mods on primary).
+        dirs.retain(|dir| dir != &title_mods);
+        if dirs.is_empty() {
+            tracing::info!("mods: off (LARP_NO_MODS=1); no per-title VISE folder");
+            return;
+        }
     }
-    let folders: Vec<Vec<PathBuf>> = mod_dirs()
+    tracing::info!(
+        primary,
+        title_id = format_args!("{:08X}", resolved.title_id),
+        folders = ?dirs,
+        "mods: search folders"
+    );
+    let folders: Vec<Vec<PathBuf>> = dirs
         .iter()
         .filter_map(|dir| std::fs::read_dir(dir).ok())
         .map(|entries| {
@@ -254,6 +322,62 @@ pub fn load_mods() {
 mod tests {
     use super::{ModEvent, load_folders, mod_dirs_for};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn non_primary_mods_are_isolated_to_the_title_folder() {
+        use super::scoped_mod_dirs;
+        let base = Path::new("C:/data");
+        let dirs = scoped_mod_dirs(
+            false,
+            0x1A2B_3C4D,
+            Some("C:/global-mods".into()),
+            None,
+            Some(Path::new("C:/game")),
+            base,
+            None,
+        );
+        assert_eq!(dirs, vec![base.join("titles/1A2B3C4D/mods")]);
+        let dirs = scoped_mod_dirs(
+            false,
+            0x1A2B_3C4D,
+            Some("C:/global-mods".into()),
+            Some("C:/data/titles/1A2B3C4D/custom-mods".into()),
+            Some(Path::new("C:/game")),
+            base,
+            None,
+        );
+        assert_eq!(dirs, vec![PathBuf::from("C:/data/titles/1A2B3C4D/custom-mods")]);
+        let primary = scoped_mod_dirs(
+            true,
+            0x7952_987A,
+            Some("C:/global-mods".into()),
+            None,
+            Some(Path::new("C:/game")),
+            base,
+            None,
+        );
+        assert_eq!(primary, mod_dirs_for(Some("C:/global-mods".into()), None, Some(Path::new("C:/game"))));
+    }
+
+    #[test]
+    fn custom_title_keeps_only_its_own_vise_and_mod_folder() {
+        use super::scoped_mod_dirs;
+        let base = Path::new("C:/data");
+        let vise = base.join("titles/1A2B3C4D/vise");
+        let dirs = scoped_mod_dirs(
+            false,
+            0x1A2B_3C4D,
+            Some("C:/global-mods".into()),
+            None,
+            Some(Path::new("C:/game")),
+            base,
+            Some(vise.clone().into_os_string()),
+        );
+        assert_eq!(
+            dirs,
+            vec![vise, base.join("titles/1A2B3C4D/mods")]
+        );
+    }
 
     #[test]
     fn mod_folders_keep_existing_order_and_add_the_title_folder() {

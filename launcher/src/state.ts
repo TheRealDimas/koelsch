@@ -123,6 +123,7 @@ class LauncherState {
   compatibilityReport?: CompatibilityReport
   compatibilityError?: string
   compatibilityRequest = 0
+  libraryBadges: Record<string, string> = {}
   saveTitleId = '7952987A'
   setupChecks: SetupCheck[] = []
   setupLoading = false

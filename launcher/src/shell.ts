@@ -478,6 +478,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'titles-remove-dlc':
     case 'titles-add-dlc':
     case 'titles-toggle-pack':
+    case 'titles-move-pack':
     case 'titles-remove-title':
     case 'titles-add-title':
     case 'titles-pick-folder':

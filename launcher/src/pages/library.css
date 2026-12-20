@@ -557,6 +557,25 @@
   font-size: 10.5px;
 }
 
+.copy-compat {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid rgb(196 228 200 / 22%);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 5%);
+  color: #c9dacd;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.copy-compat[data-badge="Verified"] { color: #8fe39a; border-color: rgb(87 214 106 / 45%); }
+.copy-compat[data-badge="Playable"] { color: #8fd0ff; border-color: rgb(127 200 255 / 45%); }
+.copy-compat[data-badge="In-Game"] { color: #f0c06a; border-color: rgb(232 195 90 / 45%); }
+.copy-compat[data-badge="Boots"] { color: #f0a36b; border-color: rgb(239 156 91 / 45%); }
+
 .copy-shaders {
   display: inline-flex;
   align-items: center;

@@ -60,24 +60,28 @@ fn chosen_custom_data_root(folder: &Path, title_id: &str) -> Option<PathBuf> {
     if name.eq_ignore_ascii_case("titles") {
         return folder.parent().map(Path::to_owned);
     }
-    if name.eq_ignore_ascii_case(title_id) {
-        let titles = folder.parent()?;
-        return titles
-            .file_name()
-            .is_some_and(|parent| parent.eq_ignore_ascii_case("titles"))
-            .then(|| titles.parent().map(Path::to_owned))
-            .flatten();
-    }
-    if name.eq_ignore_ascii_case("saves") {
-        let title = folder.parent()?;
-        if !title.file_name()?.to_str()?.eq_ignore_ascii_case(title_id) {
+    // Walk up from a saves folder, a 64-hex executable-hash folder, or the
+    // title folder itself until <data>/titles/<TitleId> is found.
+    let mut current = if name.eq_ignore_ascii_case("saves") {
+        folder.parent()
+    } else {
+        Some(folder)
+    };
+    for _ in 0..3 {
+        let dir = current?;
+        if let Some(name) = dir.file_name().and_then(|n| n.to_str())
+            && name.eq_ignore_ascii_case(title_id)
+        {
+            let titles = dir.parent()?;
+            if titles
+                .file_name()
+                .is_some_and(|parent| parent.eq_ignore_ascii_case("titles"))
+            {
+                return titles.parent().map(Path::to_owned);
+            }
             return None;
         }
-        let titles = title.parent()?;
-        if !titles.file_name().is_some_and(|parent| parent.eq_ignore_ascii_case("titles")) {
-            return None;
-        }
-        return titles.parent().map(Path::to_owned);
+        current = dir.parent();
     }
     None
 }

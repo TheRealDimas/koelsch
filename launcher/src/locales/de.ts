@@ -1,4 +1,5 @@
 export default {
+  "Enable": "Aktivieren",
   "Texture and shader cache cleared. Prewarm rebuild started.": "Textur- und Shader-Cache geleert. Vorwärm-Neuaufbau gestartet.",
   "Stage 3/3: Detailed Textures": "Stufe 3/3: Detaillierte Texturen",
   "Roads & World": "Straßen & Welt",

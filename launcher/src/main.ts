@@ -496,6 +496,16 @@ function wireEvents(): void {
       return
     }
 
+    const toggle = target.closest<HTMLInputElement>('input[type="checkbox"][data-action]')
+    if (toggle?.dataset.action && !state.updateInstalling) {
+      toggle.dataset.enabled = String(toggle.checked)
+      try {
+        await runAction(toggle.dataset.action, toggle as unknown as HTMLButtonElement)
+      } catch (error) {
+        setNotice(error, true)
+      }
+      return
+    }
     const button = target.closest<HTMLButtonElement>('button')
     if (!button || (state.updateInstalling && !button.closest('.win-controls'))) return
 

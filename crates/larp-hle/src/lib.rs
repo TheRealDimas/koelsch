@@ -103,8 +103,22 @@ impl HleResolver {
 
 impl ImportResolver for HleResolver {
     fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution {
+        let symbol_name = symbol.to_string();
+        // General profile only: safe WinRT/XCurl fallbacks for new titles.
+        // Never consulted for the reference title, so its existing GDK and
+        // host behavior is unchanged.
+        if runtime::title().profile == larp_formats::titles::RuntimeProfile::General
+            && let Some(address) = modules::d3d12_general::lookup(dll, &symbol_name)
+                .or_else(|| modules::general::lookup(dll, &symbol_name))
+                .or_else(|| modules::xaudio2::lookup(dll, &symbol_name))
+        {
+            return Resolution::Found {
+                address,
+                provenance: Provenance::Hle,
+            };
+        }
         // Ordinal imports look up `#n`.
-        if let Some(address) = registry::lookup(dll, &symbol.to_string()) {
+        if let Some(address) = registry::lookup(dll, &symbol_name) {
             return Resolution::Found {
                 address,
                 provenance: Provenance::Hle,

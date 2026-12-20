@@ -221,7 +221,27 @@ pub(super) fn build(
     child
         .env("LARP_GAME_DIR", &paths.game_dir)
         .env("LARP_CACHE_DIR", &paths.cache_dir);
-    let shader_replace = crate::pcsetup::resolve_shader_replace_dir(config, root);
+    // Custom titles use their own `shaders/replace/<TitleId>/` folder when it
+    // exists, otherwise the bundled shader replacements; the primary title
+    // keeps its historical shader replacement path.
+    let per_title_shaders = if matches!(kind, Kind::Play | Kind::Shaders) {
+        let active_exe = crate::library::active_executable(config);
+        let selected_title = config
+            .library
+            .iter()
+            .find(|copy| crate::library::same_path(&copy.path, &paths.game_dir))
+            .map(|copy| copy.title_id.clone())
+            .filter(|id| !id.is_empty());
+        crate::titles::custom_shaders_dir(
+            &paths.data_dir,
+            &paths.game_dir,
+            &active_exe,
+            selected_title.as_deref(),
+        )
+    } else {
+        None
+    };
+    let shader_replace = per_title_shaders.or_else(|| crate::pcsetup::resolve_shader_replace_dir(config, root));
     let Some(dir) = shader_replace else {
         #[cfg(target_os = "linux")]
         anyhow::bail!(
@@ -600,7 +620,21 @@ pub(super) fn build(
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
     let title_env = if kind == Kind::Play {
-        crate::titles::launch_env(&paths.data_dir, !launch.disable_native_mods)
+        let active_exe = crate::library::active_executable(config);
+        let selected_title = config
+            .library
+            .iter()
+            .find(|copy| crate::library::same_path(&copy.path, &paths.game_dir))
+            .map(|copy| copy.title_id.clone())
+            .filter(|id| !id.is_empty());
+        crate::titles::launch_env_for_game_with_flags(
+            &paths.data_dir,
+            &paths.game_dir,
+            &active_exe,
+            selected_title.as_deref(),
+            !launch.disable_native_mods,
+            Some((launch.ultimate_edition, launch.vice_city_pack)),
+        )
     } else {
         crate::titles::TitleLaunchEnv::default()
     };
@@ -624,20 +658,50 @@ pub(super) fn build(
             child.env(crate::titles::VFS_DIRS_ENV, joined);
         }
     }
-    let mut owned = [
-        (launch.ultimate_edition, "9PN4LLBR8RCH"),
-        (launch.vice_city_pack, "9PLVSSH8849X"),
-    ]
-    .into_iter()
-    .filter_map(|(owned, id)| owned.then_some(id))
-    .collect::<Vec<_>>();
+    if !title_env.dlc_dirs.is_empty() {
+        let joined = std::env::join_paths(&title_env.dlc_dirs)
+            .unwrap_or_else(|_| std::ffi::OsString::new());
+        if !joined.is_empty() {
+            child.env(crate::titles::DLC_DIRS_ENV, joined);
+        }
+    }
+    if let Some(dir) = &title_env.vise_dir {
+        child.env(crate::titles::TITLE_VISE_ENV, dir);
+    }
+    if let Some(dir) = &title_env.shaders_dir {
+        child.env(crate::titles::TITLE_SHADERS_ENV, dir);
+    }
+    let primary_title = title_env
+        .title_id
+        .as_deref()
+        .is_none_or(|id| id == crate::titles::PRIMARY_TITLE);
+    let mut owned = if primary_title {
+        [
+            (launch.ultimate_edition, crate::titles::PRIMARY_ULTIMATE_ID),
+            (launch.vice_city_pack, crate::titles::PRIMARY_VICE_ID),
+        ]
+        .into_iter()
+        .filter_map(|(owned, id)| owned.then_some(id))
+        .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     for id in &title_env.dlc_ids {
         if !owned.contains(&id.as_str()) {
             owned.push(id.as_str());
         }
     }
+    if primary_title {
+        let disabled = &title_env.disabled_dlc_ids;
+        owned.retain(|id| !disabled.iter().any(|off| off.eq_ignore_ascii_case(id)));
+    }
     if !owned.is_empty() {
         child.env("LARP_OWNED", owned.join(","));
+    }
+    // XPackage add-on filter: only for titles with additive title settings
+    // (keeps the historical missing-registry launch environment unchanged).
+    if title_env.title_id.is_some() {
+        child.env(crate::titles::DLC_IDS_ENV, owned.join(","));
     }
 
     if launch.subrender_workers == 0 {

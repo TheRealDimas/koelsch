@@ -141,7 +141,8 @@ extern "system" fn license_for_package_async(
     block: *mut AsyncBlock,
 ) -> HRESULT {
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
-    license_for(ours, block)
+    let addon = text(package).is_some_and(|p| xpackage::is_known_package(&p) && p != xpackage::identifier());
+    license_for(ours || addon, block)
 }
 /// The store ids of add-ons the user owns on their console account
 /// (`LARP_OWNED`: ids separated by commas, as the store names them, such as
@@ -172,7 +173,8 @@ extern "system" fn license_for_durables_async(
     block: *mut AsyncBlock,
 ) -> HRESULT {
     let id = text(store_id).unwrap_or_default();
-    let owned = owned_ids().iter().any(|o| o.eq_ignore_ascii_case(&id));
+    let owned = owned_ids().iter().any(|o| o.eq_ignore_ascii_case(&id))
+        || xpackage::auto_owned_store_id(&id);
     static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if !said.iter().any(|s| s.eq_ignore_ascii_case(&id)) {
@@ -338,10 +340,14 @@ extern "system" fn package_identifier(
 ) -> HRESULT {
     let title = runtime::title();
     match text(store_id) {
-        Some(id) if !title.store_id.is_empty() && id == title.store_id => {
+        Some(id) if !title.store_id.is_empty() && id.eq_ignore_ascii_case(&title.store_id) => {
             put_string(&xpackage::identifier(), size, buffer, std::ptr::null_mut())
         }
-        _ => xpackage::NO_PACKAGE,
+        Some(id) => match xpackage::package_identifier_for_store(&id) {
+            Some(package) => put_string(&package, size, buffer, std::ptr::null_mut()),
+            None => xpackage::NO_PACKAGE,
+        },
+        None => xpackage::NO_PACKAGE,
     }
 }
 

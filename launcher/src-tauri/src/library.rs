@@ -18,6 +18,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use quick_xml::{Reader, events::Event};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::config::{Config, GAME_EXE};
 
@@ -562,6 +563,7 @@ pub(crate) struct DetectedGame {
     pub relative_executable: PathBuf,
     pub title: String,
     pub title_id: String,
+    pub store_id: String,
 }
 
 fn is_launcher_exe(name: &str) -> bool {
@@ -586,58 +588,154 @@ fn clean_title_id(value: &str) -> Option<String> {
     Some(text.to_owned())
 }
 
-/// Read the game TitleId and named executables from `MicrosoftGame.Config`.
-fn manifest_info(folder: &Path) -> (Option<String>, Vec<String>) {
-    let mut title_id = None;
-    let mut executables = Vec::new();
+#[derive(Default, Clone)]
+struct ManifestInfo {
+    title_id: Option<String>,
+    store_id: Option<String>,
+    executables: Vec<String>,
+    display_name: Option<String>,
+    allowed_products: Vec<String>,
+    related_products: Vec<String>,
+    is_dlc: bool,
+}
+
+fn normalize_product(raw: &str) -> Option<String> {
+    let id = raw.trim().trim_matches('"').trim().to_ascii_uppercase();
+    (1..=64).contains(&id.len())
+        .then_some(id)
+        .filter(|id| {
+            id.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+}
+
+fn push_product(list: &mut Vec<String>, raw: &str) {
+    for token in raw.split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace()) {
+        if let Some(id) = normalize_product(token)
+            && !list.iter().any(|existing| existing.eq_ignore_ascii_case(&id))
+        {
+            list.push(id);
+        }
+    }
+}
+
+fn push_executable(executables: &mut Vec<String>, value: &str) {
+    let value = value.trim().trim_matches('"').trim();
+    if !value.is_empty()
+        && value.len() <= 260
+        && !executables
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(value))
+    {
+        executables.push(value.to_owned());
+    }
+}
+
+fn manifest_tag(
+    info: &mut ManifestInfo,
+    tag: &quick_xml::events::BytesStart,
+    empty: bool,
+    capture: &mut Option<String>,
+    text: &mut String,
+) {
+    let tag_name = tag.name().as_ref().to_ascii_lowercase();
+    if tag_name == "targetdevicefamilyfordlc" {
+        info.is_dlc = true;
+    }
+    for attr in tag.attributes().flatten() {
+        let key = attr.key.as_ref().to_ascii_lowercase();
+        let local_key = key.rsplit(':').next().unwrap_or(key.as_str());
+        let value = decode_entities(attr.value.as_ref());
+        if matches!(local_key, "titleid" | "title_id" | "title-id") {
+            if info.title_id.is_none() {
+                info.title_id = clean_title_id(&value);
+            }
+        } else if matches!(local_key, "storeid" | "store_id" | "store-id") {
+            if info.store_id.is_none() {
+                info.store_id = clean_title_id(&value);
+            }
+        } else if matches!(tag_name.as_str(), "allowedproduct" | "allowedproducts")
+            && matches!(local_key, "id" | "storeid" | "store_id" | "value" | "allowedproduct")
+        {
+            push_product(&mut info.allowed_products, &value);
+        } else if matches!(tag_name.as_str(), "relatedproduct" | "relatedproducts")
+            && matches!(local_key, "id" | "storeid" | "store_id" | "value" | "relatedproduct")
+        {
+            push_product(&mut info.related_products, &value);
+        } else if local_key == "executable"
+            || local_key == "executablepath"
+            || local_key == "executable_path"
+            || (local_key == "name" && tag_name == "executable")
+            || (local_key == "path" && tag_name == "executable")
+        {
+            push_executable(&mut info.executables, &value);
+        } else if local_key == "defaultdisplayname" && info.display_name.is_none() {
+            info.display_name = clean_title(&value);
+        }
+    }
+    if !empty
+        && matches!(
+            tag_name.as_str(),
+            "titleid" | "title_id" | "title-id"
+                | "storeid" | "store_id" | "store-id"
+                | "executable"
+                | "defaultdisplayname"
+                | "allowedproduct" | "allowedproducts"
+                | "relatedproduct" | "relatedproducts"
+        )
+    {
+        *capture = Some(tag_name);
+        text.clear();
+    }
+}
+
+/// Read the game TitleId, StoreId and named executables from
+/// `MicrosoftGame.Config`.
+fn manifest_info(folder: &Path) -> ManifestInfo {
+    let mut info = ManifestInfo::default();
     let Some(path) = manifest_path(folder) else {
-        return (title_id, executables);
+        return info;
     };
     let Ok(file) = File::open(&path) else {
-        return (title_id, executables);
+        return info;
     };
     let mut reader = Reader::from_reader(BufReader::new(file.take(MANIFEST_LIMIT)));
     let mut buffer = Vec::new();
-    let mut in_title = false;
+    let mut capture: Option<String> = None;
     let mut text = String::new();
     loop {
         match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(tag)) | Ok(Event::Empty(tag)) => {
-                let tag_name =
-                    tag.name().as_ref().to_ascii_lowercase();
-                for attr in tag.attributes().flatten() {
-                    let key =
-                        attr.key.as_ref().to_ascii_lowercase();
-                    let value =
-                        decode_entities(attr.value.as_ref());
-                    if matches!(key.as_str(), "titleid" | "title_id" | "title-id") {
-                        if title_id.is_none() {
-                            title_id = clean_title_id(&value);
-                        }
-                    } else if key == "executable"
-                        || (key == "name" && tag_name == "executable")
-                    {
-                        if !value.trim().is_empty() {
-                            executables.push(value);
-                        }
-                    }
-                }
-                if matches!(tag_name.as_str(), "titleid" | "title_id" | "title-id") {
-                    in_title = true;
-                    text.clear();
-                }
-            }
-            Ok(Event::Text(event)) if in_title => {
+            Ok(Event::Start(tag)) => manifest_tag(&mut info, &tag, false, &mut capture, &mut text),
+            Ok(Event::Empty(tag)) => manifest_tag(&mut info, &tag, true, &mut capture, &mut text),
+            Ok(Event::Text(event)) if capture.is_some() => {
                 text.push_str(&decode_entities(event.as_ref()));
             }
-            Ok(Event::End(tag)) if in_title => {
-                let tag_name =
-                    tag.name().as_ref().to_ascii_lowercase();
-                if matches!(tag_name.as_str(), "titleid" | "title_id" | "title-id") {
-                    if title_id.is_none() {
-                        title_id = clean_title_id(&text);
+            Ok(Event::CData(event)) if capture.is_some() => {
+                text.push_str(&decode_entities(event.as_ref()));
+            }
+            Ok(Event::End(tag)) if capture.is_some() => {
+                let tag_name = tag.name().as_ref().to_ascii_lowercase();
+                if capture.as_deref() == Some(tag_name.as_str()) {
+                    if matches!(tag_name.as_str(), "titleid" | "title_id" | "title-id") {
+                        if info.title_id.is_none() {
+                            info.title_id = clean_title_id(&text);
+                        }
+                    } else if matches!(tag_name.as_str(), "storeid" | "store_id" | "store-id") {
+                        if info.store_id.is_none() {
+                            info.store_id = clean_title_id(&text);
+                        }
+                    } else if tag_name == "executable" {
+                        push_executable(&mut info.executables, &text);
+                    } else if tag_name == "defaultdisplayname" {
+                        if info.display_name.is_none() {
+                            info.display_name = clean_title(&text);
+                        }
+                    } else if matches!(tag_name.as_str(), "allowedproduct" | "allowedproducts") {
+                        push_product(&mut info.allowed_products, &text);
+                    } else if matches!(tag_name.as_str(), "relatedproduct" | "relatedproducts") {
+                        push_product(&mut info.related_products, &text);
                     }
-                    in_title = false;
+                    capture = None;
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -645,7 +743,382 @@ fn manifest_info(folder: &Path) -> (Option<String>, Vec<String>) {
         }
         buffer.clear();
     }
-    (title_id, executables)
+    info
+}
+
+/// Manifest TitleId for the launcher's launch-environment and scope paths.
+pub(crate) fn manifest_title_id(folder: &Path) -> Option<String> {
+    manifest_info(folder).title_id
+}
+
+/// One add-on discovered by the launcher's per-title scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DetectedAddon {
+    pub id: String,
+    pub name: String,
+    pub content_dir: PathBuf,
+    pub manifest_path: Option<PathBuf>,
+    pub title_id: Option<String>,
+    pub has_manifest: bool,
+}
+
+fn plain_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+}
+
+fn plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+}
+
+fn dlc_folder_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "dlc" | "dlcs" | "addon" | "addons" | "add-on" | "add-ons"
+            | "downloadablecontent" | "downloadable-content" | "expansions"
+            | "expansion" | "episodes" | "packs" | "packages" | "bonus" | "bonuscontent"
+    )
+}
+
+fn skipped_addon_folder(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        ".git" | "node_modules" | "$recycle.bin" | "system volume information"
+            | "shader-replace" | "shaders" | "cache" | "saved" | "logs" | "runtimes"
+    )
+}
+
+fn dir_has_files(dir: &Path, depth: usize) -> bool {
+    if depth > 2 {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if plain_file(&path) {
+            return true;
+        }
+        if depth < 2 && plain_dir(&path) && dir_has_files(&path, depth + 1) {
+            return true;
+        }
+    }
+    false
+}
+
+fn fallback_addon_id(dir: &Path) -> String {
+    let raw = dir.file_name().and_then(|name| name.to_str()).unwrap_or("addon");
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch.to_ascii_uppercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('-').to_string();
+    if !cleaned.is_empty() && cleaned.len() <= 64 {
+        return cleaned;
+    }
+    let digest = Sha256::digest(dir.to_string_lossy().as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("ADDON-{}", &hex[..12].to_ascii_uppercase())
+}
+
+fn collect_manifest_dirs(dir: &Path, depth: usize, budget: &mut usize, out: &mut Vec<(PathBuf, bool)>) {
+    if depth > 2 || *budget == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    children.sort();
+    for child in children {
+        if *budget == 0 {
+            break;
+        }
+        if !plain_dir(&child) {
+            continue;
+        }
+        let name = child.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        if skipped_addon_folder(name) {
+            continue;
+        }
+        *budget -= 1;
+        if manifest_path(&child).is_some() {
+            out.push((child, false));
+        } else if dlc_folder_name(name) {
+            let mut subs: Vec<PathBuf> = fs::read_dir(&child)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| plain_dir(path))
+                        .collect()
+                })
+                .unwrap_or_default();
+            subs.sort();
+            for sub in subs {
+                if *budget == 0 {
+                    break;
+                }
+                *budget -= 1;
+                if manifest_path(&sub).is_some() || dir_has_files(&sub, 0) {
+                    out.push((sub, true));
+                }
+            }
+        } else {
+            collect_manifest_dirs(&child, depth + 1, budget, out);
+        }
+    }
+}
+
+fn package_folder_name(dir: &Path) -> String {
+    let name = dir.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if name.eq_ignore_ascii_case("content") {
+        if let Some(parent) = dir.parent().and_then(|parent| parent.file_name()).and_then(|name| name.to_str()) {
+            return parent.to_owned();
+        }
+    }
+    if name.is_empty() { "Add-On".to_owned() } else { name.to_owned() }
+}
+
+fn addon_from_dir(
+    dir: &Path,
+    game_dir: &Path,
+    base: &ManifestInfo,
+    base_manifest: Option<&Path>,
+    explicit: bool,
+    base_related: &[String],
+) -> Option<DetectedAddon> {
+    let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let game = fs::canonicalize(game_dir).unwrap_or_else(|_| game_dir.to_path_buf());
+    if dir == game || !plain_dir(&dir) {
+        return None;
+    }
+    let manifest_file = manifest_path(&dir);
+    if let (Some(found), Some(base_path)) = (manifest_file.as_deref(), base_manifest) {
+        if same_path(found, base_path) {
+            return None;
+        }
+    }
+    let info = manifest_info(&dir);
+    if manifest_file.is_some() {
+        let store = info.store_id.as_deref().and_then(normalize_product);
+        let base_store = base.store_id.as_deref().and_then(normalize_product);
+        if store.is_some() && store == base_store {
+            return None;
+        }
+        let related = store.as_ref().is_some_and(|store| {
+            base_related.iter().any(|id| id.eq_ignore_ascii_case(store))
+        }) || base_store.as_ref().is_some_and(|store| {
+            info.allowed_products
+                .iter()
+                .chain(info.related_products.iter())
+                .chain(base_related.iter())
+                .any(|id| id.eq_ignore_ascii_case(store))
+        });
+        if !explicit && !related && !info.is_dlc {
+            return None;
+        }
+        let id = store.unwrap_or_else(|| fallback_addon_id(&dir));
+        let name = info
+            .display_name
+            .clone()
+            .or_else(|| {
+                dir.file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(clean_title)
+            })
+            .unwrap_or_else(|| id.clone());
+        return Some(DetectedAddon {
+            id: id.clone(),
+            name,
+            content_dir: dir,
+            manifest_path: manifest_file,
+            title_id: info.title_id,
+            has_manifest: true,
+        });
+    }
+    if !explicit {
+        return None;
+    }
+    let raw_name = package_folder_name(&dir);
+    let id = normalize_product(&raw_name).unwrap_or_else(|| fallback_addon_id(&dir));
+    Some(DetectedAddon {
+        id,
+        name: raw_name.to_owned(),
+        content_dir: dir,
+        manifest_path: None,
+        title_id: None,
+        has_manifest: false,
+    })
+}
+
+/// Bounded scan of a game copy's DLC/content subfolders, manifests listing
+/// AllowedProducts / RelatedProducts, and optional user DLC folders.
+pub(crate) fn discover_addons(game_dir: &Path, extra_roots: &[PathBuf]) -> Vec<DetectedAddon> {
+    let base = manifest_info(game_dir);
+    let base_manifest = manifest_path(game_dir);
+    let mut base_related: Vec<String> = base
+        .store_id
+        .iter()
+        .chain(base.allowed_products.iter())
+        .chain(base.related_products.iter())
+        .filter_map(|id| normalize_product(id))
+        .collect();
+    base_related.sort();
+    base_related.dedup();
+    let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
+    let mut budget = 384usize;
+    if plain_dir(game_dir) {
+        let mut children: Vec<PathBuf> = fs::read_dir(game_dir)
+            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        children.sort();
+        for child in children {
+            if !plain_dir(&child) {
+                continue;
+            }
+            let name = child.file_name().and_then(|name| name.to_str()).unwrap_or("");
+            if skipped_addon_folder(name) {
+                continue;
+            }
+            if dlc_folder_name(name) {
+                if manifest_path(&child).is_some() {
+                    candidates.push((child.clone(), true));
+                }
+                let mut subs: Vec<PathBuf> = fs::read_dir(&child)
+                    .map(|entries| {
+                        entries
+                            .flatten()
+                            .map(|entry| entry.path())
+                            .filter(|path| plain_dir(path))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                subs.sort();
+                for sub in subs {
+                    budget = budget.saturating_sub(1);
+                    if budget == 0 {
+                        break;
+                    }
+                    if manifest_path(&sub).is_some() {
+                        candidates.push((sub, true));
+                    } else if dir_has_files(&sub, 0) {
+                        candidates.push((sub.clone(), true));
+                        collect_manifest_dirs(&sub, 1, &mut budget, &mut candidates);
+                    } else {
+                        collect_manifest_dirs(&sub, 1, &mut budget, &mut candidates);
+                    }
+                }
+                continue;
+            }
+            let store_like = normalize_product(name).is_some_and(|id| {
+                name.len() >= 8
+                    && (base_related.iter().any(|related| related.eq_ignore_ascii_case(&id))
+                        || name.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+            });
+            if manifest_path(&child).is_some() {
+                candidates.push((child.clone(), store_like));
+                if !store_like {
+                    collect_manifest_dirs(&child, 1, &mut budget, &mut candidates);
+                }
+            } else if store_like && dir_has_files(&child, 0) {
+                candidates.push((child, true));
+            } else {
+                collect_manifest_dirs(&child, 1, &mut budget, &mut candidates);
+            }
+        }
+    }
+    for root in extra_roots {
+        if !plain_dir(root) {
+            continue;
+        }
+        let root = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        if manifest_path(&root).is_some() {
+            candidates.push((root, true));
+            continue;
+        }
+        let mut has_direct_file = false;
+        let mut children: Vec<PathBuf> = Vec::new();
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if plain_file(&path) {
+                    has_direct_file = true;
+                } else if plain_dir(&path) {
+                    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+                    if !skipped_addon_folder(name) {
+                        children.push(path);
+                    }
+                }
+            }
+        }
+        children.sort();
+        if has_direct_file {
+            candidates.push((root.clone(), true));
+        }
+        if children.len() == 1
+            && children[0]
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("content"))
+            && (manifest_path(&children[0]).is_some() || dir_has_files(&children[0], 0))
+        {
+            candidates.push((root.clone(), true));
+            continue;
+        }
+        for child in children {
+            budget = budget.saturating_sub(1);
+            if budget == 0 {
+                break;
+            }
+            if manifest_path(&child).is_some() {
+                candidates.push((child, true));
+            } else if dir_has_files(&child, 0) {
+                candidates.push((child.clone(), true));
+                collect_manifest_dirs(&child, 1, &mut budget, &mut candidates);
+            } else {
+                collect_manifest_dirs(&child, 1, &mut budget, &mut candidates);
+            }
+        }
+    }
+    candidates.sort();
+    let mut addons: Vec<DetectedAddon> = Vec::new();
+    for (dir, explicit) in candidates {
+        let Some(addon) = addon_from_dir(
+            &dir,
+            game_dir,
+            &base,
+            base_manifest.as_deref(),
+            explicit,
+            &base_related,
+        ) else {
+            continue;
+        };
+        if let Some(existing) = addons
+            .iter()
+            .position(|existing| existing.id.eq_ignore_ascii_case(&addon.id))
+        {
+            if addon.has_manifest && !addons[existing].has_manifest {
+                addons[existing] = addon;
+            }
+            continue;
+        }
+        addons.push(addon);
+    }
+    addons.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    addons
 }
 
 fn safe_relative_parts(relative: &str) -> Option<Vec<&str>> {
@@ -776,12 +1249,14 @@ fn relative_executable(folder: &Path, file: &Path) -> PathBuf {
 
 fn detected_title_id(folder: &Path, relative: &Path) -> String {
     manifest_info(folder)
-        .0
+        .title_id
         .unwrap_or_else(|| fallback_title_id(relative))
 }
 
 fn find_executable(folder: &Path) -> Option<(PathBuf, String)> {
-    let (manifest_title_id, manifest_exes) = manifest_info(folder);
+    let manifest_info = manifest_info(folder);
+    let manifest_title_id = manifest_info.title_id.clone();
+    let manifest_exes = manifest_info.executables;
     if let Some(manifest) = manifest_path(folder)
         && let Some(exe) = resolve_manifest_executable(folder, &manifest, &manifest_exes)
     {
@@ -827,13 +1302,75 @@ pub(crate) fn detect_game_folder(folder: &Path) -> Result<DetectedGame> {
     };
     let executable = fs::canonicalize(&exe).map(strip_verbatim).unwrap_or(exe);
     let relative_executable = relative_executable(&folder, &executable);
+    let store_id = manifest_info(&folder).store_id.unwrap_or_default();
     Ok(DetectedGame {
         title: default_title(&folder),
         folder,
         executable,
         relative_executable,
         title_id,
+        store_id,
     })
+}
+
+/// Lower-case SHA-256 of an executable, matching the runtime's title-scope
+/// identity. `None` when the file is missing or unreadable.
+pub(crate) fn executable_hash(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let digest = Sha256::digest(&bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Some(out)
+}
+
+/// Isolated cache root for a TitleId + executable SHA-256 pair. The primary
+/// title keeps the historical base cache root.
+pub(crate) fn scoped_cache_dir(base_cache: &Path, title_id: &str, executable: &Path) -> PathBuf {
+    let id = crate::titles::normalize_id(title_id).unwrap_or_else(|| "00000000".to_owned());
+    if id == crate::titles::PRIMARY_TITLE {
+        return base_cache.to_owned();
+    }
+    let hash = executable_hash(executable).unwrap_or_else(|| "0".repeat(64));
+    base_cache.join("titles").join(id).join(hash)
+}
+
+/// Resolves the active executable for `game_dir`; used by launch-env
+/// selection before a Config is rewritten.
+pub(crate) fn active_executable_from(game_dir: &Path, preferred: &Path) -> PathBuf {
+    if !preferred.as_os_str().is_empty() {
+        let candidate = if preferred.is_absolute() {
+            preferred.to_path_buf()
+        } else {
+            game_dir.join(preferred)
+        };
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    detect_game_folder(game_dir)
+        .map(|detected| detected.executable)
+        .unwrap_or_else(|_| game_dir.join(GAME_EXE))
+}
+
+/// Cache root for the currently active library copy.
+pub(crate) fn scoped_cache_dir_for_config(config: &Config) -> PathBuf {
+    let executable = active_executable(config);
+    let title_id = manifest_title_id(&config.paths.game_dir).or_else(|| {
+        config
+            .library
+            .iter()
+            .find(|copy| same_path(&copy.path, &config.paths.game_dir))
+            .map(|copy| copy.title_id.clone())
+            .filter(|id| !id.is_empty())
+    });
+    scoped_cache_dir(
+        &config.paths.cache_dir,
+        title_id.as_deref().unwrap_or(""),
+        &executable,
+    )
 }
 
 /// The executable to launch for the active copy.
@@ -1806,13 +2343,19 @@ mod tests {
         fs::write(folder.join("Game.exe"), b"exe").unwrap();
         fs::write(
             folder.join("MicrosoftGame.Config"),
-            r#"<Game TitleId="1A2B3C4D"><ShellVisuals DefaultDisplayName="Custom Game" /><ExecutableList><Executable Name="Game.exe" /></ExecutableList></Game>"#,
+            r#"<Game TitleId="1A2B3C4D"><StoreId>9TESTSTORE</StoreId><ShellVisuals DefaultDisplayName="Custom Game" /><ExecutableList><Executable Name="Game.exe" /></ExecutableList></Game>"#,
         )
         .unwrap();
         let detected = detect_game_folder(&folder).unwrap();
         assert_eq!(detected.title, "Custom Game");
         assert_eq!(detected.title_id, "1A2B3C4D");
+        assert_eq!(detected.store_id, "9TESTSTORE");
         assert_eq!(detected.relative_executable, PathBuf::from("Game.exe"));
+        let hash = executable_hash(&folder.join("Game.exe")).unwrap();
+        assert_eq!(
+            scoped_cache_dir(root.path(), "1A2B3C4D", &folder.join("Game.exe")),
+            root.path().join("titles/1A2B3C4D").join(hash)
+        );
 
         let mut config = Config::default();
         assert!(add(&mut config, &folder).unwrap());

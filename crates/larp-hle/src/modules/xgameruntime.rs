@@ -237,17 +237,22 @@ pub extern "system" fn QueryApiImpl(
         .iter()
         .flat_map(|area| area.iter())
         .find(|(p, i, _)| (*p, *i) == (provider, iid));
-    if let Some(&(_, _, object)) = found
-        && !out.is_null()
-    {
-        // SAFETY: checked non-null; the title passes room for a pointer.
-        unsafe { out.write((object as *const Object).cast_mut().cast()) };
+    if let Some(&(_, _, object)) = found {
+        if !out.is_null() {
+            // SAFETY: checked non-null; the title passes room for a pointer.
+            unsafe { out.write((object as *const Object).cast_mut().cast()) };
+        }
         return S_OK;
+    }
+    // Leave the caller's output null on failure instead of stale data.
+    if !out.is_null() {
+        // SAFETY: checked non-null; the title passes room for a pointer.
+        unsafe { out.write(std::ptr::null_mut()) };
     }
     let mut queried = QUERIED.lock().unwrap_or_else(|e| e.into_inner());
     if !queried.contains(&(provider, iid)) {
         queried.push((provider, iid));
-        tracing::warn!(%provider, %iid, "runtime: API area not implemented");
+        tracing::warn!(%provider, %iid, "runtime: API area not implemented; returning NOT_SUPPORTED");
     }
     NOT_SUPPORTED
 }

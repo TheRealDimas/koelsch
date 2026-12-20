@@ -467,11 +467,12 @@ fn prewarm_start(
             "complete-core" => "complete-core",
             _ => "complete",
         };
-        // Complete and Complete + Core Textures replay Play's pipeline manifest.
-        // On a fresh cache there is no manifest yet, so run Essential instead
-        // of failing before any work starts.
+        // Complete and Complete + Core Textures replay Play's pipeline manifest
+        // for this TitleId + executable hash. On a fresh scoped cache there is
+        // no manifest yet, so run Essential instead of failing before work.
+        let scoped_cache = library::scoped_cache_dir_for_config(&config);
         let actual = if requested != "essential"
-            && !pipeline_manifest_available(&config.paths.cache_dir)
+            && !pipeline_manifest_available(&scoped_cache)
         {
             "essential"
         } else {
@@ -937,6 +938,18 @@ fn toggle_override_pack(
 }
 
 #[tauri::command]
+fn move_override_pack(
+    state: State<'_, Launcher>,
+    config: Config,
+    title_id: String,
+    name: String,
+    up: bool,
+) -> Reply<titles::TitleCatalog> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(titles::move_override_pack(&config, &title_id, &name, up))
+}
+
+#[tauri::command]
 fn open_title_folder(
     state: State<'_, Launcher>,
     config: Config,
@@ -951,8 +964,9 @@ fn open_title_folder(
 }
 
 #[tauri::command]
-fn compatibility_report(config: Config) -> Reply<titles::CompatibilityReport> {
-    reply(titles::compatibility_report(&config))
+fn compatibility_report(state: State<'_, Launcher>, config: Config) -> Reply<titles::CompatibilityReport> {
+    let logs = state.runner.history.lock().unwrap().snapshot();
+    reply(titles::compatibility_report_with_logs(&config, &state.base, &logs))
 }
 
 #[tauri::command]
@@ -1040,7 +1054,7 @@ const CLEARED_CACHE_DIRS: [&str; 5] = ["textures", "dstorage", "shaders", "pipel
 /// empty so the next prewarm rebuilds shaders, pipelines and detailed textures
 /// for the current driver and game version. Other files in the cache folder
 /// are preserved.
-fn clear_cache_dirs(path: &Path) -> Result<()> {
+fn clear_cache_at(path: &Path) -> Result<()> {
     fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
     for name in CLEARED_CACHE_DIRS {
         let dir = path.join(name);
@@ -1055,6 +1069,28 @@ fn clear_cache_dirs(path: &Path) -> Result<()> {
             Err(error) => return Err(error).with_context(|| format!("inspecting {}", dir.display())),
         }
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn clear_cache_dirs(path: &Path) -> Result<()> {
+    clear_cache_at(path)?;
+    // Isolated per-title caches live under `<cache>/titles/<TitleId>/<Hash>`.
+    if let Ok(titles) = fs::read_dir(path.join("titles")) {
+        for title in titles.flatten() {
+            let Ok(kind) = title.file_type() else { continue };
+            if !kind.is_dir() {
+                continue;
+            }
+            if let Ok(scopes) = fs::read_dir(title.path()) {
+                for scope in scopes.flatten() {
+                    let Ok(kind) = scope.file_type() else { continue };
+                    if kind.is_dir() {
+                        clear_cache_at(&scope.path())?;
+                    }
+                }
+            }
+        }
     }
     let control = path.join("warm-control");
     if control.is_file() {
@@ -1102,13 +1138,27 @@ fn clear_cache_dirs_wipes_only_generated_prewarm_cache_and_recreates_it() {
     }
     fs::write(cache.join("keep.txt"), b"keep").unwrap();
     fs::write(cache.join("warm-control"), b"pause\n").unwrap();
+    let scope = cache.join("titles").join("1A2B3C4D").join("a".repeat(64));
+    for name in CLEARED_CACHE_DIRS {
+        fs::create_dir_all(scope.join(name)).unwrap();
+        fs::write(scope.join(name).join("generated.bin"), b"stale").unwrap();
+    }
+    fs::write(scope.join("keep.txt"), b"scoped").unwrap();
+    fs::write(cache.join("titles/1A2B3C4D/keep.txt"), b"title").unwrap();
     clear_cache_dirs(&cache).unwrap();
     assert_eq!(fs::read(cache.join("keep.txt")).unwrap(), b"keep");
+    assert_eq!(fs::read(scope.join("keep.txt")).unwrap(), b"scoped");
+    assert_eq!(
+        fs::read(cache.join("titles/1A2B3C4D/keep.txt")).unwrap(),
+        b"title"
+    );
     assert!(!cache.join("warm-control").exists());
-    for name in CLEARED_CACHE_DIRS {
-        let dir = cache.join(name);
-        assert!(dir.is_dir(), "{name} must be recreated");
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{name} must be empty");
+    for base in [&cache, &scope] {
+        for name in CLEARED_CACHE_DIRS {
+            let dir = base.join(name);
+            assert!(dir.is_dir(), "{name} must be recreated");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{name} must be empty");
+        }
     }
     // Running again on an already empty cache is harmless.
     clear_cache_dirs(&cache).unwrap();
@@ -1235,6 +1285,7 @@ fn main() {
             toggle_title_dlc,
             remove_title_dlc,
             toggle_override_pack,
+            move_override_pack,
             open_title_folder,
             compatibility_report,
             open_link,

@@ -1308,6 +1308,15 @@ fn store() -> Option<&'static LiveStore> {
     static STORE: OnceLock<Option<LiveStore>> = OnceLock::new();
     STORE
         .get_or_init(|| {
+            // Custom reference keyboard/mouse bindings belong to the
+            // reference profile only. New titles use standard pad/keyboard
+            // input through GameInput, XInput and SDL3.
+            if crate::runtime::title().profile
+                == larp_formats::titles::RuntimeProfile::General
+            {
+                tracing::info!("mouse and keyboard: custom reference bindings off for general profile");
+                return None;
+            }
             if std::env::var("LARP_MNK")
                 .ok()
                 .and_then(|v| flag(&v))

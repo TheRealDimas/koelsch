@@ -32,6 +32,10 @@ pub enum UnimplementedPolicy {
     Trap,
     /// Log once per import and return 0. Useful to push through bring-up.
     ReturnZero,
+    /// General-profile fallback: warn once per unresolved import and return
+    /// a safe zero/HRESULT-S_OK value instead of trapping. New titles that
+    /// use an unimplemented GDK/WinRT/XCurl call keep running.
+    WarnDefault,
 }
 
 /// Identifies one unresolved import. Leaked: lives as long as the process.
@@ -46,9 +50,9 @@ pub struct ImportSite {
 extern "system" fn unimplemented_import(site: &'static ImportSite) -> u64 {
     let previous = site.calls.fetch_add(1, Ordering::Relaxed);
     match site.policy {
-        UnimplementedPolicy::ReturnZero => {
+        UnimplementedPolicy::ReturnZero | UnimplementedPolicy::WarnDefault => {
             if previous == 0 {
-                tracing::warn!(dll = %site.dll, symbol = %site.symbol, "unimplemented import: called, returning 0");
+                tracing::warn!(dll = %site.dll, symbol = %site.symbol, "unimplemented import: called, returning safe default");
             }
             0
         }

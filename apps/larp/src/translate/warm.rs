@@ -193,7 +193,13 @@ pub fn warm(
     jobs: Option<usize>,
     control: Option<PathBuf>,
 ) -> Result<()> {
-    let cfg = larp_core::Config::load()?;
+    let base_cfg = larp_core::Config::load()?;
+    let resolved = crate::title_scope::resolve_for_paths(&base_cfg, &paths);
+    larp_gpu::compat::set_general_profile(
+        resolved.scope.profile == larp_formats::titles::RuntimeProfile::General,
+    );
+    let mut cfg = base_cfg;
+    resolved.apply_to_config(&mut cfg)?;
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let threads = warm_threads(jobs, logical);
     let control_path = control_path(control)?;
@@ -257,7 +263,8 @@ pub fn warm(
     }
 
     let cache_dir = cfg.cache_subdir("shaders")?;
-    let settings = super::prepare::settings_path(&cfg, &paths);
+    // cfg is already scoped by TitleId + executable hash.
+    let settings = cfg.data_dir.join("settings.ini");
     larp_hle::settings::prepare_screen_effects(&settings);
     larp_hle::modules::d3d12x::use_shader_cache(cache_dir.clone());
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;

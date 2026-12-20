@@ -1,7 +1,7 @@
 import {
-  compatibilityReport, openTitleFolder, registerTitle, removeTitle, removeTitleDlc,
-  saveTitleDlc, titleCatalog, toggleOverridePack, toggleTitleDlc, type CompatibilityReport,
-  type TitleCatalog, type TitleInfo,
+  compatibilityReport, moveOverridePack, openTitleFolder, registerTitle, removeTitle,
+  removeTitleDlc, saveTitleDlc, titleCatalog, toggleOverridePack, toggleTitleDlc,
+  type CompatibilityReport, type TitleCatalog, type TitleInfo,
 } from '../api/titles'
 import { icons } from '../controls'
 import { setNotice } from '../feedback'
@@ -50,7 +50,7 @@ export function renderCompatibilityBody(): string {
   const copy = `<button type="button" class="btn sm" data-action="compat-copy"${report ? '' : ' disabled'}>${icons.copy}<span>Copy report</span></button>`
   const head = `<div class="section-head">
       <div><h2 class="section-title" id="compat-heading">Compatibility Report</h2>
-      <p class="setting-desc">Multi-game checks for registered titles, saves, mods, DLC, and the non-destructive override layer. Live process output and GPU diagnostics stay above.</p></div>
+      <p class="setting-desc">Automated multi-game checks for registered titles, saves, mods, DLC, overrides, missing GDK/Win32 imports, unsupported shader opcodes, and D3D12 validation errors from this session. Personal folder paths are stripped from the report. Live process output and GPU diagnostics stay above.</p></div>
       <div class="title-actions">${refresh}${copy}</div>
     </div>`
   if (state.compatibilityError) {
@@ -73,6 +73,7 @@ export function renderCompatibilityBody(): string {
         <span class="dot ${dot}"></span>
         <h3 class="runtime-title">${esc(title.name)} <bdi class="mod-path" dir="ltr">${esc(title.id)}</bdi></h3>
         <span class="runtime-tag">${title.primary ? 'Primary' : 'Isolated'}</span>
+        <span class="compat-badge" data-badge="${esc(title.badge)}">${esc(title.badge)}</span>
         <span class="compat-status">${esc(title.status.toUpperCase())}</span>
       </div>
       <ul class="compat-checks">${checks}</ul>
@@ -94,7 +95,7 @@ export function compatibilityReportText(report: CompatibilityReport): string {
     '',
   ]
   for (const title of report.titles) {
-    lines.push(`== ${title.name} (${title.id})${title.primary ? ' [Primary]' : ''} — ${title.status.toUpperCase()} ==`)
+    lines.push(`== ${title.name} (${title.id})${title.primary ? ' [Primary]' : ''} — ${title.badge} — ${title.status.toUpperCase()} ==`)
     for (const check of title.checks) {
       lines.push(`[${check.status.toUpperCase()}] ${check.label}: ${check.detail}`)
     }
@@ -109,6 +110,7 @@ export async function refreshCompatibilityReport(): Promise<void> {
     const report = await compatibilityReport(state.config)
     if (request !== state.compatibilityRequest) return
     state.compatibilityReport = report
+    state.libraryBadges = Object.fromEntries(report.titles.map(title => [title.id.toUpperCase(), title.badge]))
     state.compatibilityError = undefined
   } catch (error) {
     if (request !== state.compatibilityRequest) return
@@ -129,17 +131,17 @@ function titleCard(title: TitleInfo): string {
     `<button type="button" class="btn sm" data-action="title-open" data-title-id="${tid}" data-kind="${kind}">${icons.folder}<span>${esc(tx('Open folder'))}</span></button>`
   const dlcRows = title.dlc.map(dlc => `<article class="title-row">
       <div class="title-row-info">
-        <strong>${esc(dlc.name)}</strong>
-        <small><bdi dir="ltr">${esc(dlc.id)}</bdi>${dlc.exists ? '' : ' · content folder missing'}</small>
+        <strong>${esc(dlc.name)}${dlc.detected ? ' <span class="runtime-tag">Detected</span>' : ''}</strong>
+        <small><bdi dir="ltr">${esc(dlc.id)}</bdi>${dlc.exists ? '' : ' · content folder missing'}${dlc.persisted === false ? ' · auto-detected add-on' : ''}</small>
         ${dlc.contentDir ? `<bdi class="mod-path" dir="ltr">${esc(dlc.contentDir)}</bdi>` : ''}
       </div>
       <div class="title-actions">
-        <button type="button" class="btn sm" data-action="titles-toggle-dlc" data-title-id="${tid}"
-          data-dlc-id="${esc(dlc.id)}" data-enabled="${dlc.enabled}" aria-pressed="${dlc.enabled}">${esc(tx(dlc.enabled ? 'On' : 'Off'))}</button>
-        <button type="button" class="btn sm" data-action="titles-remove-dlc" data-title-id="${tid}" data-dlc-id="${esc(dlc.id)}">${esc(tx('Remove'))}</button>
+        <label class="title-dlc-toggle"><input type="checkbox" data-action="titles-toggle-dlc" data-title-id="${tid}"
+          data-dlc-id="${esc(dlc.id)}" data-enabled="${dlc.enabled}" ${dlc.enabled ? 'checked' : ''}><span>${esc(tx('Enable'))}</span></label>
+        ${dlc.persisted === false ? '' : `<button type="button" class="btn sm" data-action="titles-remove-dlc" data-title-id="${tid}" data-dlc-id="${esc(dlc.id)}">${esc(tx('Remove'))}</button>`}
       </div>
     </article>`).join('')
-  const dlcEmpty = title.dlc.length ? '' : '<p class="setting-desc">No DLC entries for this title yet.</p>'
+  const dlcEmpty = title.dlc.length ? '' : '<p class="setting-desc">No DLC or add-on packages detected for this title yet. Add-ons are discovered automatically from MicrosoftGame.Config AllowedProducts / RelatedProducts, DLC/content subfolders, and the DLC folders below.</p>'
   const dlcForm = `<div class="title-form">
       <input class="input" id="title-dlc-id-${tid}" placeholder="Store ID (for example 9PN4LLBR8RCH)" aria-label="DLC store ID" autocomplete="off" spellcheck="false">
       <input class="input" id="title-dlc-name-${tid}" placeholder="DLC name" aria-label="DLC name" autocomplete="off">
@@ -150,18 +152,30 @@ function titleCard(title: TitleInfo): string {
       <button type="button" class="btn sm primary" data-action="titles-add-dlc" data-title-id="${tid}">${esc(tx('Save'))} DLC</button>
     </div>`
 
-  const packs = title.overrides.map(pack => `<article class="title-row">
+  const packs = title.overrides.map((pack, index) => {
+    const conflicts = pack.conflicts ?? []
+    const conflictCount = pack.conflictCount ?? conflicts.length
+    const conflictLine = conflictCount > 0
+      ? `<small class="title-conflict">Conflict: ${conflictCount} file(s) also exist in another enabled pack; the earlier pack in load order wins.${conflicts.length ? ` (${esc(conflicts.join(', '))})` : ''}</small>`
+      : ''
+    return `<article class="title-row">
       <div class="title-row-info">
-        <strong>${esc(pack.name)}</strong>
+        <strong>#${index + 1} ${esc(pack.name)}${pack.direct ? ' <span class="runtime-tag">override/</span>' : ''}</strong>
         <small>${pack.files} file(s) · ${pack.enabled ? 'Enabled' : 'Disabled'}</small>
+        ${conflictLine}
         <bdi class="mod-path" dir="ltr">${esc(pack.path)}</bdi>
       </div>
       <div class="title-actions">
+        <button type="button" class="btn sm" data-action="titles-move-pack" data-title-id="${tid}"
+          data-pack-name="${esc(pack.name)}" data-up="true" aria-label="Move ${esc(pack.name)} up"${index === 0 ? ' disabled' : ''}>↑</button>
+        <button type="button" class="btn sm" data-action="titles-move-pack" data-title-id="${tid}"
+          data-pack-name="${esc(pack.name)}" data-up="false" aria-label="Move ${esc(pack.name)} down"${index + 1 === title.overrides.length ? ' disabled' : ''}>↓</button>
         <button type="button" class="btn sm" data-action="titles-toggle-pack" data-title-id="${tid}"
           data-pack-name="${esc(pack.name)}" data-enabled="${pack.enabled}" aria-pressed="${pack.enabled}">${esc(tx(pack.enabled ? 'On' : 'Off'))}</button>
       </div>
-    </article>`).join('')
-  const packsEmpty = title.overrides.length ? '' : '<p class="setting-desc">No override packs yet. Create one folder per pack in the overrides folder; each enabled pack is tried before the game folder for matching G: files.</p>'
+    </article>`
+  }).join('')
+  const packsEmpty = title.overrides.length ? '' : '<p class="setting-desc">No override packs yet. Create one folder per pack in the overrides folder, or drop replacement files into mods/&lt;TitleId&gt;/override/; each enabled pack is tried in load order before the game folder for matching G: files.</p>'
 
   return `<article class="card title-card" data-title-id="${tid}">
     <div class="section-head">
@@ -176,21 +190,25 @@ function titleCard(title: TitleInfo): string {
     </div>
     <p class="runtime-detail">Saves: <bdi dir="ltr">${esc(title.saveDir || 'Choose the data folder in Settings → Folders')}</bdi> · ${title.saveSlots} story slot(s)${title.primary ? ' · existing save folder and slots unchanged' : ' · isolated from the primary title'}</p>
     <div class="title-actions">
-      ${open('saves')}${open('mods')}${open('overrides')}${open('dlc')}
-      <span class="runtime-detail">${title.modsCount} per-title mod file(s)${title.primary ? ' · existing native mods, extra folder, and VISE stay unchanged above' : ''}</span>
+      ${open('saves')}${open('mods')}${open('overrides')}${open('direct-overrides')}${open('dlc')}${open('vise')}${open('shaders')}
+      <span class="runtime-detail">${title.modsCount} per-title mod file(s)${title.primary ? ' · existing native mods, extra folder, global VISE and shader folders stay unchanged above' : ' · isolated: only this title folder, its VISE folder, and its own shader folder load'}</span>
     </div>
     <div class="title-subsection">
-      <h4>Per-title mods</h4>
-      <p class="setting-desc">Optional native .dll / .asi files here load after the existing extra and default mod folders, so current primary mods load from their exact paths first.</p>
+      <h4>Per-title mods, VISE &amp; shaders</h4>
+      <p class="setting-desc">${title.primary ? 'Optional native .dll / .asi files here load after the existing extra and default mod folders, so current primary mods load from their exact paths first. Existing mod files are kept in place.' : 'Native .dll / .asi files, VISE plugins / Luau scripts and shader replacements here are isolated to this TitleId and never load into another game.'}</p>
       <bdi class="mod-path" dir="ltr">${esc(title.modsDir)}</bdi>
+      ${title.viseDir ? `<p class="setting-desc">VISE: <bdi class="mod-path" dir="ltr">${esc(title.viseDir)}</bdi></p>` : ''}
+      ${title.shadersDir ? `<p class="setting-desc">Shaders: <bdi class="mod-path" dir="ltr">${esc(title.shadersDir)}</bdi></p>` : ''}
     </div>
     <div class="title-subsection">
-      <h4>DLC <small>${title.enabledDlc}/${title.dlc.length} enabled</small></h4>
-      <p class="setting-desc">Enabled DLC store IDs join <code>LARP_OWNED</code>; enabled content folders join the read-only G: override layer.</p>
+      <h4>DLC &amp; Add-Ons <small>${title.enabledDlc}/${title.dlc.length} enabled</small></h4>
+      <p class="setting-desc">Detected automatically from manifests, content subfolders and DLC folders. Each checkbox toggles XPackage discovery/mounting and ownership for this game; enabled content folders also join the read-only G: override layer. For the reference title, its two pack toggles continue to work.</p>
       ${dlcRows}${dlcEmpty}${dlcForm}
     </div>
     <div class="title-subsection">
-      <h4>Override layer <small>${title.enabledOverrides}/${title.overrides.length} enabled</small></h4>
+      <h4>Override layer <small>${title.enabledOverrides}/${title.overrides.length} enabled · load order first wins</small></h4>
+      <p class="setting-desc">Drop replacement textures, configs, audio or scripts into <code>mods/&lt;TitleId&gt;/override/</code> or a pack folder below. Files are read before the corresponding G: game file; clean game files are never changed. Use ↑ / ↓ to change which enabled pack wins conflicts.</p>
+      ${title.directOverrideDir ? `<p class="setting-desc">Direct override root: <bdi class="mod-path" dir="ltr">${esc(title.directOverrideDir)}</bdi></p>` : ''}
       <bdi class="mod-path" dir="ltr">${esc(title.overridesDir)}</bdi>
       ${packs}${packsEmpty}
     </div>
@@ -247,7 +265,7 @@ async function saveCatalog(work: () => Promise<TitleCatalog>): Promise<void> {
   }
 }
 
-export async function runTitleAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
+export async function runTitleAction(name: string, triggerBtn?: HTMLElement): Promise<void> {
   const config = state.config
   const data = triggerBtn?.dataset ?? {}
   switch (name) {
@@ -281,6 +299,10 @@ export async function runTitleAction(name: string, triggerBtn?: HTMLButtonElemen
     case 'titles-toggle-pack':
       if (!data.titleId || !data.packName) break
       await saveCatalog(() => toggleOverridePack(config, data.titleId!, data.packName!, data.enabled !== 'true'))
+      break
+    case 'titles-move-pack':
+      if (!data.titleId || !data.packName) break
+      await saveCatalog(() => moveOverridePack(config, data.titleId!, data.packName!, data.up === 'true'))
       break
     case 'titles-remove-title':
       if (!data.titleId) break

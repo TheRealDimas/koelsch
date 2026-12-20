@@ -67,6 +67,11 @@
   color: var(--fg-muted);
 }
 
+.title-row-info .title-conflict {
+  color: #d97706;
+  font-weight: 600;
+}
+
 .title-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -137,6 +142,22 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+
+.compat-badge {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--fg);
+  background: var(--raise);
+}
+
+.compat-badge[data-badge="Verified"] { color: #63d67a; border-color: #63d67a59; }
+.compat-badge[data-badge="Playable"] { color: #7fc8ff; border-color: #7fc8ff59; }
+.compat-badge[data-badge="In-Game"] { color: #e8c35a; border-color: #e8c35a59; }
+.compat-badge[data-badge="Boots"] { color: #ef9c5b; border-color: #ef9c5b59; }
 
 .compat-status {
   margin-inline-start: auto;

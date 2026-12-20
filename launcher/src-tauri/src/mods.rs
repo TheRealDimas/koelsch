@@ -553,11 +553,82 @@ fn proxy(dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn vise_root(config: &Config) -> Result<Option<&Path>> {
+/// Active custom title id for scoping launcher mod/VISE management. The
+/// primary title (or an unrecognized copy) keeps the historical global view.
+fn active_custom_title(config: &Config) -> Option<String> {
+    if config.paths.data_dir.as_os_str().is_empty()
+        || config.paths.game_dir.as_os_str().is_empty()
+    {
+        return None;
+    }
+    let selected = config
+        .library
+        .iter()
+        .find(|copy| crate::library::same_path(&copy.path, &config.paths.game_dir))
+        .map(|copy| copy.title_id.clone())
+        .filter(|id| !id.is_empty());
+    let exe = crate::library::active_executable(config);
+    let id = crate::titles::active_title_id_for(&config.paths.game_dir, &exe, selected.as_deref())?;
+    (id != crate::titles::PRIMARY_TITLE).then_some(id)
+}
+
+fn custom_folders(config: &Config, id: &str) -> Vec<ModFolder> {
+    let path = crate::titles::mods_dir(&config.paths.data_dir, id);
+    let exists = check_dir(&path).unwrap_or(false);
+    vec![ModFolder {
+        path,
+        exists,
+        default: true,
+        from_env: false,
+    }]
+}
+
+/// Stages the per-title VISE folder (`titles/<TitleId>/vise`) with its own
+/// plugins/scripts folders and `vise.ini`. When VISE is installed in the
+/// runner folder, its core is copied once so custom games can load it from
+/// their isolated folder; the primary VISE installation is never modified.
+fn ensure_custom_vise(config: &Config, id: &str) -> Result<Option<PathBuf>> {
+    let dir = crate::titles::vise_dir(&config.paths.data_dir, id);
+    let core = dir.join("vise_core.dll");
+    let parked = dir.join("vise_core.dll.disabled");
+    let has_core = metadata(&core)?.is_some_and(|meta| meta.is_file());
+    let has_parked = metadata(&parked)?.is_some_and(|meta| meta.is_file());
+    let source = runner(config)
+        .ok()
+        .map(|runner| runner.join("vise_core.dll"))
+        .filter(|path| path.is_file());
+    if !has_core && !has_parked && source.is_none() {
+        return Ok(None);
+    }
+    create_dir(&dir)?;
+    for sub in ["plugins", "scripts"] {
+        create_dir(&dir.join(sub))?;
+    }
+    let ini = dir.join("vise.ini");
+    if metadata(&ini)?.is_none() {
+        fs::write(
+            &ini,
+            "plugins_dir = plugins\nscripts_dir = scripts\nenable_luau_watch = true\n",
+        )
+        .with_context(|| format!("Writing {}", ini.display()))?;
+    }
+    if !has_core && !has_parked
+        && let Some(source) = source
+    {
+        fs::copy(&source, &core)
+            .with_context(|| format!("Copying VISE core to {}", core.display()))?;
+    }
+    Ok(Some(dir))
+}
+
+fn vise_root(config: &Config) -> Result<Option<PathBuf>> {
+    if let Some(id) = active_custom_title(config) {
+        return ensure_custom_vise(config, &id);
+    }
     let dir = runner(config)?;
     Ok(metadata(&dir.join("vise_core.dll"))?
         .filter(|m| m.is_file())
-        .map(|_| dir))
+        .map(|_| dir.to_path_buf()))
 }
 
 struct ViseConfig {
@@ -631,12 +702,19 @@ fn vise(config: &Config, warnings: &mut Vec<String>) -> Result<Option<Vise>> {
     let Some(dir) = vise_root(config)? else {
         return Ok(None);
     };
-    let settings = vise_config(dir)?;
-    let (enabled, can_toggle) = match proxy(dir) {
-        Ok(path) => (path == dir.join(PROXY), true),
-        Err(e) => {
-            warnings.push(format!("VISE: {e:#}"));
-            (false, false)
+    let settings = vise_config(&dir)?;
+    let (enabled, can_toggle) = if active_custom_title(config).is_some() {
+        let active = metadata(&dir.join("vise_core.dll"))?.is_some_and(|meta| meta.is_file());
+        let parked = metadata(&dir.join("vise_core.dll.disabled"))?
+            .is_some_and(|meta| meta.is_file());
+        (active, active || parked)
+    } else {
+        match proxy(&dir) {
+            Ok(path) => (path == dir.join(PROXY), true),
+            Err(e) => {
+                warnings.push(format!("VISE: {e:#}"));
+                (false, false)
+            }
         }
     };
     let mut read = |folder: &Path, ext| match scan(folder, Some(ext)) {
@@ -663,6 +741,29 @@ fn vise(config: &Config, warnings: &mut Vec<String>) -> Result<Option<Vise>> {
 
 pub fn list(config: &Config) -> ModList {
     let mut warnings = Vec::new();
+    if let Some(id) = active_custom_title(config) {
+        let folders = custom_folders(config, &id);
+        let mods = if folders.first().is_some_and(|folder| folder.exists) {
+            native_mods(&folders, &mut warnings)
+        } else {
+            Vec::new()
+        };
+        let vise = if runner(config).is_ok() {
+            vise(config, &mut warnings).unwrap_or_else(|e| {
+                warnings.push(format!("VISE: {e:#}"));
+                None
+            })
+        } else {
+            None
+        };
+        return ModList {
+            folders,
+            mods,
+            vise,
+            warnings,
+            no_mods: env::var("LARP_NO_MODS").is_ok_and(|s| s.trim() == "1"),
+        };
+    }
     let folders = native_folders(config, extra_dir(config), &mut warnings);
     let mods = native_mods(&folders, &mut warnings);
     let vise = if runner(config).is_ok() {
@@ -702,10 +803,24 @@ fn create_dir(dir: &Path) -> Result<()> {
 
 pub fn open_target(config: &Config, kind: &str) -> Result<PathBuf> {
     let dir = match kind {
-        "default" => runner(config)?.join("mods"),
-        "extra" => return extra_dir(config)?.context("No extra mods folder selected"),
+        "default" => {
+            if let Some(id) = active_custom_title(config) {
+                crate::titles::mods_dir(&config.paths.data_dir, &id)
+            } else {
+                runner(config)?.join("mods")
+            }
+        }
+        "extra" => {
+            if let Some(id) = active_custom_title(config) {
+                // Custom titles have no shared extra folder; open their own.
+                crate::titles::mods_dir(&config.paths.data_dir, &id)
+            } else {
+                return extra_dir(config)?.context("No extra mods folder selected");
+            }
+        }
         "plugins" | "scripts" => {
-            let settings = vise_config(vise_root(config)?.context("VISE is not installed")?)?;
+            let root = vise_root(config)?.context("VISE is not installed")?;
+            let settings = vise_config(&root)?;
             if kind == "plugins" {
                 settings.plugins
             } else {
@@ -785,7 +900,11 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
 }
 
 pub fn set_enabled(config: &Config, path: &Path, enabled: bool) -> Result<PathBuf> {
-    let folders = native_folders(config, extra_dir(config), &mut Vec::new());
+    let folders = if let Some(id) = active_custom_title(config) {
+        custom_folders(config, &id)
+    } else {
+        native_folders(config, extra_dir(config), &mut Vec::new())
+    };
     let folder = folders
         .iter()
         .find(|f| Some(f.path.as_path()) == path.parent())
@@ -813,7 +932,22 @@ pub fn set_enabled(config: &Config, path: &Path, enabled: bool) -> Result<PathBu
 
 pub fn set_vise_enabled(config: &Config, enabled: bool) -> Result<()> {
     let dir = vise_root(config)?.context("VISE is not installed")?;
-    let source = proxy(dir)?;
+    if active_custom_title(config).is_some() {
+        let active = dir.join("vise_core.dll");
+        let parked = dir.join("vise_core.dll.disabled");
+        let is_active = metadata(&active)?.is_some_and(|meta| meta.is_file());
+        let is_parked = metadata(&parked)?.is_some_and(|meta| meta.is_file());
+        let (source, target, current) = if is_active {
+            (active, parked, true)
+        } else if is_parked {
+            (parked, active, false)
+        } else {
+            bail!("VISE is not installed");
+        };
+        ensure!(current != enabled, "VISE state changed. Refresh and try again.");
+        return move_file(&source, &target);
+    }
+    let source = proxy(&dir)?;
     let target = dir.join(if enabled { PROXY } else { PROXY_OFF });
     ensure!(
         (source == dir.join(PROXY)) != enabled,
@@ -823,7 +957,8 @@ pub fn set_vise_enabled(config: &Config, enabled: bool) -> Result<()> {
 }
 
 pub fn set_vise_item_enabled(config: &Config, kind: &str, name: &str, enabled: bool) -> Result<()> {
-    let settings = vise_config(vise_root(config)?.context("VISE is not installed")?)?;
+    let root = vise_root(config)?.context("VISE is not installed")?;
+    let settings = vise_config(&root)?;
     let (folder, ext) = match kind {
         "plugin" => (settings.plugins, "asi"),
         "script" => (settings.scripts, "luau"),

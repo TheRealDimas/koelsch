@@ -1,6 +1,7 @@
 // Full Korean (ko) launcher translations for KOELSCH.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Enable": "활성화",
   "Texture and shader cache cleared. Prewarm rebuild started.": "텍스처 및 셰이더 캐시를 지웠습니다. 예열 재생성을 시작했습니다.",
   "Stage 3/3: Detailed Textures": "단계 3/3: 상세 텍스처",
   "Roads & World": "도로 및 월드",

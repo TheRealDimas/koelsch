@@ -508,6 +508,7 @@ fn translate_program(
                     Some(r)
                 }
                 Err(ShaderError::Unsupported { offset, what }) => {
+                    tracing::warn!(hash, stage = ?p.stage, offset = format_args!("{offset:#x}"), opcode = what, "shader translation: unsupported opcode");
                     t.fail(format!("resources: {what}"), || {
                         format!("{} {:?} at {offset:#x}", example(), p.stage)
                     });
@@ -530,10 +531,12 @@ fn translate_program(
                         }
                         raised = Some(r);
                     }
-                    Err(ShaderError::Unsupported { offset, what }) => t
-                        .fail(format!("I/O: {what}"), || {
+                    Err(ShaderError::Unsupported { offset, what }) => {
+                        tracing::warn!(hash, stage = ?p.stage, offset = format_args!("{offset:#x}"), opcode = what, "shader translation: unsupported opcode");
+                        t.fail(format!("I/O: {what}"), || {
                             format!("{} {:?} at {offset:#x}", example(), p.stage)
-                        }),
+                        })
+                    }
                     Err(e) => t.fail(e.to_string(), || format!("{} {:?}", example(), p.stage)),
                 }
             }
@@ -593,15 +596,20 @@ fn translate_program(
                         }
                         check(shader, hash, t, checks, label);
                     }
-                    Err(ShaderError::Unsupported { offset, what }) => t
-                        .fail(format!("emit: {what}"), || {
+                    Err(ShaderError::Unsupported { offset, what }) => {
+                        tracing::warn!(hash, stage = ?p.stage, offset = format_args!("{offset:#x}"), opcode = what, "shader translation: unsupported opcode");
+                        t.fail(format!("emit: {what}"), || {
                             format!("{} at {offset:#x}", label())
-                        }),
+                        })
+                    }
                     Err(e) => t.fail(format!("emit: {e}"), label),
                 }
             }
         }
         Err(e) => {
+            if let ShaderError::Unsupported { offset, what } = e {
+                tracing::warn!(hash, stage = ?p.stage, offset = format_args!("{offset:#x}"), opcode = what, "shader translation: unsupported opcode");
+            }
             let reason = match e {
                 ShaderError::Unsupported { what, .. } => format!("unsupported: {what}"),
                 e => e.to_string(),

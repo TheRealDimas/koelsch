@@ -89,8 +89,24 @@ const LEVEL_IIDS: [Iid; 9] = [
 ];
 
 /// Whether `iid` names the device: its first interface or a newer level.
+/// In the general profile, ID3D12Device9/10 from the Agility SDK are also
+/// accepted so engines that request them reach the same emulated device.
 pub(crate) fn is_device(iid: *const Iid) -> bool {
-    object::is(iid, &[IID]) || object::is(iid, &LEVEL_IIDS)
+    if object::is(iid, &[IID]) || object::is(iid, &LEVEL_IIDS) {
+        return true;
+    }
+    if !crate::compat::general_profile() {
+        return false;
+    }
+    let Some(iid) = (unsafe { iid.as_ref() }) else {
+        return false;
+    };
+    use windows::core::Interface;
+    let known = [
+        windows::Win32::Graphics::Direct3D12::ID3D12Device9::IID,
+        windows::Win32::Graphics::Direct3D12::ID3D12Device10::IID,
+    ];
+    known.iter().any(|g| *iid == guid(g.data1, g.data2, g.data3, g.data4))
 }
 
 /// The interface version these layouts were checked against (2.4). Both
@@ -135,7 +151,8 @@ pub extern "system" fn create(
         return E_INVALIDARG;
     }
     // SAFETY: checked non-null; the title passes its parameters and an id.
-    let (version, iid) = unsafe { (parameters.read(), &*iid) };
+    let iid_ptr = iid;
+    let (version, iid) = unsafe { (parameters.read(), &*iid_ptr) };
     tracing::info!(version = format_args!("{version:#x}"), "device: D3D12.X device made");
     if version != CHECKED_VERSION {
         tracing::warn!(
@@ -143,7 +160,36 @@ pub extern "system" fn create(
             "device: its layouts were checked against version {CHECKED_VERSION:#x} only"
         );
     }
-    if !is_device(iid) {
+    create_with_iid(iid, iid_ptr, out)
+}
+
+/// Standard D3D12/Agility SDK device creation (`D3D12CreateDevice`):
+/// `(adapter, minimum feature level, iid, out)`. General-profile engines use
+/// PC argument order instead of `D3D12XboxCreateDevice`'s parameters block.
+pub extern "system" fn create_standard(
+    _adapter: *const c_void,
+    minimum_feature_level: u32,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    if iid.is_null() {
+        return E_INVALIDARG;
+    }
+    if minimum_feature_level > HIGHEST_FEATURE_LEVEL {
+        return UNSUPPORTED;
+    }
+    // SAFETY: checked non-null; the caller passes an interface id.
+    let iid_ptr = iid;
+    let iid_ref = unsafe { &*iid_ptr };
+    tracing::info!(
+        feature_level = format_args!("{minimum_feature_level:#x}"),
+        "device: general D3D12/Agility device made"
+    );
+    create_with_iid(iid_ref, iid_ptr, out)
+}
+
+fn create_with_iid(iid: &Iid, iid_ptr: *const Iid, out: *mut This) -> HRESULT {
+    if !is_device(iid_ptr) {
         tracing::warn!(iid = %guid_text(iid), "device: asked for as an unknown interface; refused");
         return E_NOINTERFACE;
     }
@@ -153,7 +199,7 @@ pub extern "system" fn create(
     if *iid == LEVEL_IIDS[8] {
         NEWER.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    object::answer(object::DEVICE, iid, Some(device()), out)
+    object::answer(object::DEVICE, iid_ptr, Some(device()), out)
 }
 
 /// Set when the title creates the device as `ID3D12Device11`. Its lists and
@@ -268,7 +314,33 @@ extern "system" fn check_feature_support(
     const FEATURE_LEVELS: u32 = 2;
     const FORMAT_SUPPORT: u32 = 3;
     const MULTISAMPLE: u32 = 4;
+    let general = crate::compat::general_profile();
+    // General engines query PC feature enums beyond the console basics.
+    // Forward those to the host device when one exists; without a device
+    // return E_NOTIMPL cleanly instead of trapping.
+    if general && !matches!(feature, OPTIONS_QUERY..=MULTISAMPLE) {
+        if data.is_null() {
+            return E_INVALIDARG;
+        }
+        if let Some(host) = crate::host::host() {
+            let query = unsafe {
+                host.device.CheckFeatureSupport(
+                    windows::Win32::Graphics::Direct3D12::D3D12_FEATURE(feature as i32),
+                    data,
+                    size,
+                )
+            };
+            return match query {
+                Ok(()) => S_OK,
+                Err(error) => error.code().0,
+            };
+        }
+        tracing::warn!(feature, size, "device: a feature query not implemented; refused");
+        return E_NOTIMPL;
+    }
+    let pc_options = general && feature == OPTIONS_QUERY && size as usize == 60;
     let expected = match feature {
+        OPTIONS_QUERY if pc_options => 60,
         OPTIONS_QUERY => size_of_val(&OPTIONS),
         ARCHITECTURE => 16,
         FEATURE_LEVELS => size_of::<FeatureLevels>(),
@@ -282,10 +354,36 @@ extern "system" fn check_feature_support(
     if data.is_null() || size as usize != expected {
         return E_INVALIDARG;
     }
+    // PC feature layouts match the host answers for architecture, format and
+    // multisample queries. The console OPTIONS block is kept for the
+    // reference title; PC's 15-field OPTIONS is mapped below or from host.
+    if general && feature != FEATURE_LEVELS && !(feature == OPTIONS_QUERY && size as usize == 64) {
+        if let Some(host) = crate::host::host() {
+            let query = unsafe {
+                host.device.CheckFeatureSupport(
+                    windows::Win32::Graphics::Direct3D12::D3D12_FEATURE(feature as i32),
+                    data,
+                    size,
+                )
+            };
+            return match query {
+                Ok(()) => S_OK,
+                Err(error) => error.code().0,
+            };
+        }
+    }
     match feature {
         OPTIONS_QUERY => {
-            // SAFETY: checked size and non-null.
-            unsafe { data.cast::<[u32; 16]>().write_unaligned(OPTIONS) };
+            if pc_options {
+                let mut pc = [0u32; 15];
+                pc[..11].copy_from_slice(&OPTIONS[..11]);
+                pc[11..].copy_from_slice(&OPTIONS[12..]);
+                // SAFETY: checked size 60 and non-null.
+                unsafe { data.cast::<[u32; 15]>().write_unaligned(pc) };
+            } else {
+                // SAFETY: checked size and non-null.
+                unsafe { data.cast::<[u32; 16]>().write_unaligned(OPTIONS) };
+            }
             S_OK
         }
         ARCHITECTURE => {

@@ -508,19 +508,16 @@ fn scan_with_interval(
     Ok((seen.len(), hashing))
 }
 
-/// Resolve the same profile as run.rs without mounting the title, creating
-/// storage or touching saves. Standalone archive scans use the configured title.
+/// Resolve the same profile and executable-hash scope as run.rs without
+/// mounting the title, creating storage or touching saves. Standalone
+/// archive scans use the configured title.
+#[cfg(test)]
 pub(super) fn settings_path(cfg: &larp_core::Config, paths: &[PathBuf]) -> PathBuf {
-    let dir = match paths {
-        [path] if path.is_dir() => Some(path),
-        _ => cfg.game_dir.as_ref(),
-    };
-    let manifest = dir
-        .and_then(|dir| std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok())
-        .unwrap_or_default();
-    let mut title = larp_hle::runtime::Title::from_manifest(&manifest);
-    title.storage = larp_formats::titles::storage_dir(&cfg.data_dir, title.id);
-    title.settings_file()
+    let resolved = crate::title_scope::resolve_for_paths(cfg, paths);
+    resolved
+        .scope
+        .data_root(&cfg.data_dir)
+        .join("settings.ini")
 }
 
 fn preparation_device<H>(
@@ -580,8 +577,14 @@ fn run_prepare(
     let failures_before = larp_gpu::shader_cache::store_failures();
     let pipelines = mode != PrepareMode::Fast;
     let paths = crate::default_paths(paths)?;
-    let cfg = larp_core::Config::load()?;
-    larp_hle::settings::prepare_screen_effects(&settings_path(&cfg, &paths));
+    let base_cfg = larp_core::Config::load()?;
+    let resolved = crate::title_scope::resolve_for_paths(&base_cfg, &paths);
+    let general = resolved.scope.profile == larp_formats::titles::RuntimeProfile::General;
+    larp_gpu::compat::set_general_profile(general);
+    let settings = resolved.scope.data_root(&base_cfg.data_dir).join("settings.ini");
+    let mut cfg = base_cfg;
+    resolved.apply_to_config(&mut cfg)?;
+    larp_hle::settings::prepare_screen_effects(&settings);
     let cache_dir = cfg.cache_subdir("shaders")?;
     d3d12x::use_shader_cache(cache_dir.clone());
     d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
@@ -675,6 +678,18 @@ fn run_prepare(
                 let before = Instant::now();
                 let mut shader = match larp_shader::classify_container(&bytes) {
                     Ok(ContainerClass::Auxiliary(kind)) => {
+                        if general
+                            && matches!(
+                                kind,
+                                AuxiliaryKind::Amplification | AuxiliaryKind::HullDomainGeometry
+                            )
+                        {
+                            tracing::warn!(
+                                hash = %hash.to_hex(),
+                                stage = kind.label(),
+                                "shader preparation: unsupported geometry/amplification stage; skipped (general profile)"
+                            );
+                        }
                         let shader_time = before.elapsed();
                         drop(bytes);
                         queue.finish(size);
@@ -688,6 +703,18 @@ fn run_prepare(
                     Ok(ContainerClass::Shader) => d3d12x::warm_container(&bytes),
                     Err(error) => Err(error.to_string()),
                 };
+                if let Err(error) = &shader
+                    && general
+                    && let Some(detail) = larp_gpu::compat::unsupported_detail(error)
+                {
+                    tracing::warn!(
+                        hash = %hash.to_hex(),
+                        opcode = %detail,
+                        error = %error,
+                        "shader preparation: unsupported opcode; skipped (general profile)"
+                    );
+                    shader = Err(format!("unsupported opcode: {detail}"));
+                }
                 let shader_time = before.elapsed();
                 let mut pipeline_time = Duration::ZERO;
                 let mut check = PipelineCheck::NotRequested;
@@ -1093,9 +1120,19 @@ mod tests {
             data_dir: dir.join("data"),
             ..Default::default()
         };
-        let manifest = dir.join("MicrosoftGame.config");
-        std::fs::write(&manifest, "<Game><TitleId>00ab4321</TitleId></Game>")?;
-        let expected = cfg.data_dir.join("titles/00AB4321/settings.ini");
+        let manifest = dir.join("MicrosoftGame.Config");
+        let exe = dir.join("Custom.exe");
+        std::fs::write(&exe, b"custom-title-exe")?;
+        std::fs::write(
+            &manifest,
+            "<Game><TitleId>00ab4321</TitleId><ExecutableList><Executable Name=\"Custom.exe\" /></ExecutableList></Game>",
+        )?;
+        let hash = larp_formats::titles::sha256_file(&exe)?;
+        let expected = cfg
+            .data_dir
+            .join("titles/00AB4321")
+            .join(hash)
+            .join("settings.ini");
         assert_eq!(settings_path(&cfg, std::slice::from_ref(&dir)), expected);
         assert_eq!(settings_path(&cfg, &[dir.join("archive.rpf")]), expected);
         // The primary title keeps its historical direct folder.
@@ -1105,6 +1142,7 @@ mod tests {
             cfg.data_dir.join("7952987A/settings.ini")
         );
         std::fs::remove_file(manifest)?;
+        std::fs::remove_file(&exe)?;
         assert_eq!(settings_path(&cfg, &[]), cfg.data_dir.join("00000000/settings.ini"));
         assert!(!cfg.data_dir.exists());
         std::fs::remove_dir(dir)

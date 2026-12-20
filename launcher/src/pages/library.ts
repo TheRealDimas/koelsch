@@ -1,3 +1,4 @@
+import { compatibilityReport } from '../api/titles'
 import { icons } from '../controls'
 import { activeConsoleProfile } from '../graphics-presets'
 import { getLanguage, t } from '../i18n'
@@ -92,6 +93,13 @@ function caseSleeveHtml(copy: GameCopy, active: boolean): string {
     </span>`
 }
 
+function compatibilityBadge(copy: GameCopy): string {
+  const titleId = (copy.titleId ?? '').toUpperCase()
+  return state.libraryBadges[pathKey(copy.path)]
+    ?? state.libraryBadges[titleId]
+    ?? (titleId === '7952987A' ? 'Verified' : 'Untested')
+}
+
 function shaderStatus(copy: GameCopy): { dot: string; label: string } {
   if (copy.shaders === 'ready') return { dot: 'ok', label: tx('Shaders ready') }
   if (copy.shaders === 'partial') return { dot: 'warn', label: tx('Partial') }
@@ -118,6 +126,7 @@ function cardHtml(copy: GameCopy, active: boolean, locked: boolean): string {
     </article>`
   }
   const status = shaderStatus(copy)
+  const badge = compatibilityBadge(copy)
   const label = `${copy.title}${active ? ` — ${tx('Active')}` : ''}`
   return `<article class="copy-card${active ? ' is-active' : ''}" data-copy-path="${esc(copy.path)}">
     <div class="disc-case-wrap">
@@ -130,6 +139,7 @@ function cardHtml(copy: GameCopy, active: boolean, locked: boolean): string {
     <div class="copy-meta">
       <span class="copy-title">${esc(copy.title)}</span>
       <div class="copy-meta-line">
+        <span class="copy-compat" data-copy-path="${esc(copy.path)}" data-badge="${esc(badge)}" title="Compatibility status">${esc(badge)}</span>
         <span class="copy-shaders ${copy.shaders ?? 'never'}" title="${esc(status.label)}"><span class="dot ${status.dot}" aria-hidden="true"></span>${esc(status.label)}</span>
         <span class="copy-played">${esc(formatLastPlayed(copy.lastPlayed))}</span>
       </div>
@@ -175,4 +185,30 @@ export function renderLibrary(): string {
 
 export function focusActiveCopy(): void {
   document.querySelector<HTMLButtonElement>('.copy-card.is-active .copy-select')?.focus({ preventScroll: true })
+}
+
+/** Refresh compatibility status badges on all game cards from the automated report. */
+export async function refreshLibraryBadges(): Promise<void> {
+  try {
+    const report = await compatibilityReport(state.config)
+    const badges: Record<string, string> = {}
+    for (const title of report.titles) badges[title.id.toUpperCase()] = title.badge
+    const copies = state.config.library ?? []
+    for (let index = 0; index < copies.length; index++) {
+      const badge = report.libraryBadges?.[index]
+      if (badge) badges[pathKey(copies[index].path)] = badge
+    }
+    state.libraryBadges = badges
+    for (const node of document.querySelectorAll<HTMLElement>('.copy-compat')) {
+      const copyPath = node.dataset.copyPath ?? ''
+      const titleId = (state.config.library?.find(copy => pathKey(copy.path) === pathKey(copyPath))?.titleId ?? '').toUpperCase()
+      const badge = badges[pathKey(copyPath)]
+        ?? badges[titleId]
+        ?? (titleId === '7952987A' ? 'Verified' : 'Untested')
+      node.dataset.badge = badge
+      node.textContent = badge
+    }
+  } catch {
+    // Keep the conservative Untested badge when the report is unavailable.
+  }
 }

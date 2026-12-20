@@ -81,6 +81,7 @@ mod fsrfg;
 pub mod capture;
 pub mod console;
 pub mod copyback;
+pub mod compat;
 #[cfg(feature = "diagnostics")]
 mod constcheck;
 #[cfg(feature = "diagnostics")]

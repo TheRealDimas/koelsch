@@ -40,13 +40,64 @@ pub fn run(
 
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();
-    let cfg = larp_core::Config::load()?;
+    let mut cfg = larp_core::Config::load()?;
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = larp_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
     match larp_game::identify(&hash) {
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
+    }
+
+    // Parse MicrosoftGame.Config, the executable SHA-256 and the PE import
+    // table before any cache or data path is created.
+    let resolved = crate::title_scope::resolve_for_executable(exe, Some(&original), Some(&hash));
+    let import_modules: Vec<(String, Vec<String>)> = prepared
+        .info
+        .imports
+        .iter()
+        .chain(&prepared.info.delay_imports)
+        .map(|module| {
+            (
+                module.dll.clone(),
+                module
+                    .entries
+                    .iter()
+                    .map(|entry| entry.symbol.to_string())
+                    .collect(),
+            )
+        })
+        .collect();
+    let imports = larp_formats::titles::ImportProfile::classify(&import_modules);
+    let base_data_dir = cfg.data_dir.clone();
+    let primary_title = resolved.scope.profile
+        == larp_formats::titles::RuntimeProfile::Reference
+        || resolved.title_id == larp_formats::titles::PRIMARY_TITLE_ID;
+    resolved.apply_to_config(&mut cfg)?;
+    // Per-title shader replacements: `shaders/replace/<TitleId>/` (data dir
+    // first, then folders near the game executable). Primary keeps its
+    // historical resolution when no per-title folder exists.
+    if !primary_title {
+        let id = format!("{:08X}", resolved.title_id);
+        let mut candidates: Vec<PathBuf> = vec![base_data_dir.join("shaders/replace").join(&id)];
+        let exe_dir = exe.parent().unwrap_or(Path::new("."));
+        let mut ancestor = Some(exe_dir);
+        for _ in 0..3 {
+            let Some(dir) = ancestor else { break };
+            candidates.push(dir.join("shaders/replace").join(&id));
+            ancestor = dir.parent();
+        }
+        if let Ok(runner_exe) = std::env::current_exe()
+            && let Some(runner_dir) = runner_exe.parent()
+        {
+            candidates.push(runner_dir.join("shaders/replace").join(&id));
+        }
+        if let Some(dir) = candidates.into_iter().find(|dir| dir.is_dir()) {
+            // SAFETY: called before any title thread starts and before the
+            // shader replacement folder is opened.
+            unsafe { std::env::set_var(larp_formats::titles::TITLE_SHADERS_ENV, &dir) };
+            println!("shader replace {}", dir.display());
+        }
     }
 
     // Patch only the loader's private copy. The original hash selects the
@@ -96,30 +147,66 @@ pub fn run(
     });
     let wanted = |dll: &str| title_dll(&resolver.host, dll);
     let title_dir = exe.parent().unwrap_or(Path::new("."));
-    // A missing manifest leaves id 0 and no storage quota.
-    let manifest =
-        std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
-    let title = larp_hle::runtime::Title::from_manifest(&manifest);
-    let storage = cfg.data_subdir(&larp_formats::titles::storage_subdir(title.id))?;
+    // The manifest was parsed above with the shared parser. A missing
+    // manifest falls back to the launcher-selected TitleId (or 0).
+    let mut title = larp_hle::runtime::Title::from_manifest(&resolved.manifest_text);
+    title.id = resolved.title_id;
+    title.executable = exe
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if title.executable.is_empty() {
+        title.executable = title.executables.first().cloned().unwrap_or_default();
+    }
+    if !title.executables.iter().any(|name| {
+        title.executable.eq_ignore_ascii_case(name)
+            || Path::new(name)
+                .file_name()
+                .is_some_and(|file| title.executable.eq_ignore_ascii_case(&file.to_string_lossy()))
+    }) {
+        title.executables.insert(0, title.executable.clone());
+    }
+    title.executable_hash = resolved.executable_hash.clone();
+    title.profile = resolved.scope.profile;
+    larp_gpu::compat::set_general_profile(
+        title.profile == larp_formats::titles::RuntimeProfile::General,
+    );
+    title.imports = imports;
+    let storage = cfg.data_subdir("storage")?;
     println!(
         "title          {:08X}, storage {} ({} MB)",
         title.id,
         storage.display(),
         title.storage_bytes >> 20
     );
+    println!(
+        "profile        {} (executable sha256 {})",
+        title.profile, title.executable_hash
+    );
+    println!("imports        {}", title.imports.summary());
+    if !title.store_id.is_empty() {
+        println!("store          {}", title.store_id);
+    }
     // A title ID selected in the launcher registry must agree with the package.
-    if let Ok(selected) = std::env::var("KOELSCH_TITLE_ID") {
-        if let Some(id) = larp_formats::titles::parse_id(&selected) {
-            if id != title.id {
-                eprintln!(
-                    "Title ID {id:08X} selected, package title is {:08X}; using the package title.",
-                    title.id
-                );
+    if resolved.manifest.title_id.is_some() {
+        if let Ok(selected) = std::env::var("KOELSCH_TITLE_ID") {
+            if let Some(id) = larp_formats::titles::parse_id(&selected) {
+                if id != title.id {
+                    eprintln!(
+                        "Title ID {id:08X} selected, package title is {:08X}; using the package title.",
+                        title.id
+                    );
+                }
             }
         }
     }
     // The console's fixed drives: the package as `G:`, temporary files `T:`.
-    larp_hle::modules::files::mount_at('G', title_dir);
+    let package_dir = resolved
+        .manifest_path
+        .as_deref()
+        .and_then(Path::parent)
+        .unwrap_or(title_dir);
+    larp_hle::modules::files::mount_at('G', package_dir);
     let vfs_dirs: Vec<PathBuf> = std::env::var_os(larp_formats::titles::VFS_DIRS_ENV)
         .map(|value| {
             std::env::split_paths(&value)
@@ -127,13 +214,96 @@ pub fn run(
                 .collect()
         })
         .unwrap_or_default();
+    let mut vfs_dirs = vfs_dirs;
+    // Standalone fallback for the canonical per-title override root
+    // (`<data>/mods/<TitleId>/override`). The launcher supplies the ordered
+    // list (including this root) through `KOELSCH_VFS_DIRS`.
+    let override_title = if resolved.title_id != 0 {
+        format!("{:08X}", resolved.title_id)
+    } else if primary_title {
+        "7952987A".to_owned()
+    } else {
+        format!("{:08X}", resolved.title_id)
+    };
+    let direct_override = base_data_dir
+        .join("mods")
+        .join(&override_title)
+        .join("override");
+    if direct_override.is_dir() && !vfs_dirs.contains(&direct_override) {
+        vfs_dirs.push(direct_override);
+    }
     if !vfs_dirs.is_empty() {
         println!("vfs overrides  {} folder(s)", vfs_dirs.len());
     }
     larp_hle::modules::files::set_overrides('G', vfs_dirs);
-    let temp = cfg.data_subdir(&larp_formats::titles::temp_subdir(title.id))?;
+    let temp = cfg.data_subdir("temp")?;
     larp_hle::modules::files::mount_at('T', &temp);
+    // Graphics/vendor profile metadata lives in the same per-title scope.
+    let profile_dir = cfg.data_dir.join("profiles");
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let _ = std::fs::write(
+        profile_dir.join("runtime.json"),
+        format!(
+            "{{\"titleId\":\"{:08X}\",\"executableHash\":\"{}\",\"profile\":\"{}\",\"storeId\":\"{}\"}}\n",
+            title.id,
+            title.executable_hash,
+            title.profile,
+            title.store_id.replace('\\', "\\\\").replace('"', "\\\"")
+        ),
+    );
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
+    // Universal add-on discovery: manifests, DLC/content subfolders of the
+    // package, and optional user DLC folders from the launcher or env.
+    let mut dlc_roots: Vec<PathBuf> = std::env::var_os(larp_formats::titles::DLC_DIRS_ENV)
+        .map(|value| std::env::split_paths(&value).collect())
+        .unwrap_or_default();
+    for candidate in [
+        base_data_dir.join("titles").join(&override_title).join("dlc"),
+        base_data_dir.join("7952987A/dlc"),
+    ] {
+        if candidate.is_dir() && !dlc_roots.contains(&candidate) {
+            dlc_roots.push(candidate);
+        }
+    }
+    let discovered_addons = larp_formats::titles::discover_addons(
+        package_dir,
+        Some(&resolved.manifest),
+        resolved.manifest_path.as_deref(),
+        &dlc_roots,
+    );
+    let enabled_ids = std::env::var_os(larp_formats::titles::DLC_IDS_ENV).map(|value| {
+        value
+            .to_string_lossy()
+            .split(',')
+            .map(|id| id.trim().to_ascii_uppercase())
+            .filter(|id| !id.is_empty())
+            .collect::<Vec<_>>()
+    });
+    let addon_count = discovered_addons.len();
+    let addon_packages: Vec<larp_hle::modules::xpackage::AddonPackage> = discovered_addons
+        .into_iter()
+        .map(|addon| larp_hle::modules::xpackage::AddonPackage {
+            package_identifier: addon.package_identifier,
+            store_id: addon.store_id,
+            name: addon.name,
+            content_dir: addon.content_dir,
+            title_id: addon.title_id,
+            allowed_products: addon.allowed_products,
+            related_products: addon.related_products,
+        })
+        .collect();
+    if addon_count > 0 {
+        println!("dlc add-ons     {addon_count} discovered");
+    }
+    larp_hle::modules::xpackage::configure(
+        larp_hle::modules::xpackage::OwnPackage {
+            identifier: format!("{:08X}", resolved.title_id),
+            store_id: resolved.manifest.store_id.clone(),
+            content_dir: package_dir.to_path_buf(),
+        },
+        addon_packages,
+        enabled_ids,
+    );
     larp_hle::console::set(match console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
         Console::SeriesS => larp_hle::console::Console::SeriesS,
@@ -146,9 +316,18 @@ pub fn run(
         larp_hle::runtime::set_image_path(dll.base(), &title_dir.join(name));
     }
 
-    let policy = match unimplemented {
-        Unimplemented::Trap => UnimplementedPolicy::Trap,
-        Unimplemented::Zero => UnimplementedPolicy::ReturnZero,
+    // The reference profile keeps its exact historical policy. New titles
+    // use the safe general profile, where unknown imports warn once and
+    // return a default instead of aborting.
+    let policy = if larp_hle::runtime::title().profile
+        == larp_formats::titles::RuntimeProfile::General
+    {
+        UnimplementedPolicy::WarnDefault
+    } else {
+        match unimplemented {
+            Unimplemented::Trap => UnimplementedPolicy::Trap,
+            Unimplemented::Zero => UnimplementedPolicy::ReturnZero,
+        }
     };
     let with_dlls = WithTitleDlls {
         inner: &resolver,
@@ -572,8 +751,16 @@ fn diagnostics() {
 }
 
 /// DLLs the host or our runtime provide are never taken from the title.
+/// General-profile fallback DLLs are included so a bundled console copy of
+/// XCurl or Windows.Gaming/WinRT cannot bypass the safe general stubs.
 fn title_dll(host: &larp_hle::HostPolicy, dll: &str) -> bool {
-    !host.allows(dll) && !larp_hle::registry().iter().any(|m| m.serves(dll))
+    let general_served = larp_hle::runtime::title().profile
+        == larp_formats::titles::RuntimeProfile::General
+        && (larp_hle::modules::general::serves(dll)
+            || larp_hle::modules::xaudio2::serves(dll));
+    !host.allows(dll)
+        && !larp_hle::registry().iter().any(|m| m.serves(dll))
+        && !general_served
 }
 
 /// Title DLLs the title loads itself (`LoadLibrary`) that nothing imports,

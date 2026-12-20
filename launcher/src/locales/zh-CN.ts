@@ -1,5 +1,6 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "Enable": "启用",
   "Texture and shader cache cleared. Prewarm rebuild started.": "纹理与着色器缓存已清除。已开始重新构建预暖。",
   "Stage 3/3: Detailed Textures": "阶段 3/3：精细纹理",
   "Roads & World": "道路与世界",

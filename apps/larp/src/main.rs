@@ -18,6 +18,7 @@ mod run;
 mod shader;
 mod subrender;
 mod shader_manifest;
+mod title_scope;
 mod translate;
 mod weather;
 
@@ -425,9 +426,14 @@ fn main() -> Result<()> {
             title_args,
         } => {
             // Mods load before the title is mapped and started, as LarpCity's do.
+            // Non-primary titles only load their own per-title folder.
             if execute {
+                let resolved = title_scope::resolve_for_executable(&exe, None, None);
+                let base_data = larp_core::Config::load()
+                    .map(|config| config.data_dir)
+                    .unwrap_or_default();
                 mods::start_ultrawide(exe.parent());
-                mods::load_mods();
+                mods::load_mods(&exe, &resolved, &base_data);
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }

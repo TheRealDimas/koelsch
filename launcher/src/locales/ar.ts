@@ -1,4 +1,5 @@
 export default {
+  "Enable": "تفعيل",
   "Texture and shader cache cleared. Prewarm rebuild started.": "تم مسح ذاكرة textures وshaders المؤقتة. بدأ إعادة بناء التسخين المسبق.",
   "Stage 3/3: Detailed Textures": "المرحلة 3/3: textures مفصلة",
   "Roads & World": "الطرق والعالم",

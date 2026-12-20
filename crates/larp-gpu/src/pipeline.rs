@@ -343,6 +343,46 @@ impl Shader {
                     done = Ok(t);
                     without = true;
                 }
+                // General profile: unfamiliar wave ops and unsupported stages in
+                // untested engines get a neutral fallback (vertex/pixel) or are
+                // skipped cleanly, with the exact unsupported opcode logged.
+                if let Err(error) = &done
+                    && crate::compat::general_profile()
+                {
+                    let error = error.clone();
+                    if let Some(detail) = crate::compat::unsupported_detail(&error) {
+                        // Only the pixel stub is produced without changing the
+                        // v0.7.2 translator source snapshot; other stages are
+                        // skipped cleanly with the unsupported opcode logged.
+                        let fallback = match self.stage {
+                            "pixel" => Some(larp_shader::emit::host::stub_ps()),
+                            _ => None,
+                        };
+                        if let Some(host) = fallback {
+                            let programs = larp_shader::Container::parse(&self.container)
+                                .ok()
+                                .and_then(|c| c.part(larp_shader::FourCC::DXIL).map(|p| p.data))
+                                .and_then(|data| larp_shader::native_programs(data).ok())
+                                .unwrap_or_default();
+                            done = Ok(native_half(host, programs));
+                            tracing::warn!(
+                                stage = self.stage,
+                                hash = %self.hash,
+                                opcode = %detail,
+                                error = %error,
+                                "shader: unsupported opcode; neutral fallback shader used (general profile)"
+                            );
+                        } else {
+                            tracing::warn!(
+                                stage = self.stage,
+                                hash = %self.hash,
+                                opcode = %detail,
+                                error = %error,
+                                "shader: unsupported opcode; shader skipped (general profile)"
+                            );
+                        }
+                    }
+                }
                 // `LARP_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
                 if let Some(dir) = std::env::var_os("LARP_SHADER_SAVE") {
