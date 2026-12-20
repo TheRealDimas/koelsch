@@ -78,8 +78,10 @@ class Release(Offline):
             name, _, _, env, _ = call.args
             if name == "v072_cache_compat":
                 self.assertEqual(env[key], str(self.root / "koelsch-win64/shader-replace"))
+                self.assertEqual(env["VODKA_ENFORCE_V072_SHADER_HASHES"], "1")
             else:
                 self.assertNotIn(key, env)
+                self.assertNotIn("VODKA_ENFORCE_V072_SHADER_HASHES", env)
 
     def test_release_failures_name_check(self):
         dist = self.root / "dist"

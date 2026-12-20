@@ -349,6 +349,7 @@ foreach ($name in @('CARGO_HOME', 'RUSTUP_HOME', 'COREPACK_HOME', 'PNPM_HOME')) 
 }
 if ($Mode -eq 'Full') {
     $settings.VODKA_SHADER_REPLACE_DIR = Join-Path (Split-Path -Parent $ExePath) 'shader-replace'
+    $settings.VODKA_ENFORCE_V072_SHADER_HASHES = '1'
 }
 $saved = @{}
 foreach ($name in $settings.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }

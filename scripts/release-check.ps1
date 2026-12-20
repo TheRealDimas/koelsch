@@ -162,7 +162,11 @@ def tests(dist, results):
         ("shader_cache", ["-p", "larp-gpu", "--lib"], CACHE, True)]:
         suite_env = env
         if name == "v072_cache_compat":
-            suite_env = dict(env, VODKA_SHADER_REPLACE_DIR=str(dist / "koelsch-win64/shader-replace"))
+            suite_env = dict(
+                env,
+                VODKA_SHADER_REPLACE_DIR=str(dist / "koelsch-win64/shader-replace"),
+                VODKA_ENFORCE_V072_SHADER_HASHES="1",
+            )
         results.append(cargo_suite(name, target, wanted, suite_env, exact))
 
 def prologue(path, pkg, checks):

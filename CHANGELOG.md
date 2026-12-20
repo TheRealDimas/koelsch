@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.6-beta - KOELSCH_HOME layout, runtime performance port and launcher fixes
+
+### Launcher
+- **KOELSCH_HOME layout:** Keep config, cache, data, runtimes, mods, shader replacements and saves under one root. Use the portable folder when present, otherwise `%LOCALAPPDATA%\KOELSCH` (or the XDG data folder `koelsch` on Linux). `KOELSCH_HOME`, `KOELSCH_CACHE_DIR`, `KOELSCH_DATA_DIR` and `KOELSCH_RUNTIMES_DIR` override the paths. Adopt legacy VODKA and launcher folders once without replacing existing saves. Runtime packages now live under `<home>/runtimes`, including nested package folders.
+- **Directory tree:** Add the **KOELSCH_HOME Active Directory Tree** to Settings -> Folders. Show the active root, cache and data paths, rows for Shaders, Textures / DirectStorage, Runtimes, Shader Replace, Mods and Saves, and counts for translated shaders, pipeline records, Complete Textures, DirectStorage entries, runtimes, shader replacement files and mod files. Add **Rescan All** and folder open buttons.
+- **Cache readiness and prewarm progress:** Read persisted shader, pipeline and texture counts at startup so prepared copies show Ready. Complete + Core Textures requires both core and detailed texture manifests; plain DirectStorage entries do not count as Complete Textures. Include core texture counts in texture prewarm progress. Add the progress panel to the Logs page with stages, counters, rate, ETA and pause/cancel buttons. Clearing the console hides old progress until new lines arrive.
+- **Library shelf:** Always show the **Add copy** tile, even when the shelf has copies.
+- **Mods and title forms:** Scan native mods in nested subfolders and keep VISE `.disabled` behavior. Keep typed Add title and DLC values, focus and cursor position during title refreshes. Update Mods and title sections in place, clear DLC fields only after a successful save, and replace the example executable placeholder with `Executable (optional)`.
+
+### Runtime
+- **KOELSCH_HOME paths and mods:** Use `KOELSCH_HOME` for default cache and data paths, and pass `KOELSCH_HOME`, `KOELSCH_CACHE_DIR` and `KOELSCH_DATA_DIR` to the runtime. Load native mods from `<home>/mods` and nested mod folders. Search nested shader replacement folders and the `KOELSCH_HOME` shader replacement folder. Update Linux helper scripts and their tests for the shared root.
+- **Frame pacing:** Track origin, vblank and flip clocks separately so a missed blocking wait does not shift another clock. Rebase after missed waits with `LARP_FLIP_REBASE` on by default, keep short catch-up behind `LARP_FRAME_CATCH_UP=1`, and accept cutscene interval changes inside the live cap window.
+- **GPU and submission hot paths:** Add AVX2 safe-copy tails and `LARP_SAFECOPY_SSE2_CUTOFF`; reuse boxed host and draw states with a bounded pristine back-list pool; skip unneeded send-prep prefix reads and reuse plan scratch; choose the fullest fitting detile scratch arena; add CPU mip0 readback/detile work and bitmask completion checks; add RT prebuild memoization (`LARP_RT_PREBUILD_MEMO`); simplify indirect table packing; persist tablefill overlap tables; add streamline Reflex marker optimization (`LARP_SL_REFLEX_MARKERS_OPT`).
+- **Pipelines and texture caches:** Reuse cached PSO blobs before direct queue PSO attempts, wait up to five seconds for writer room during preparation, preserve existing core texture manifest entries when the source catalog is absent, and count existing DirectStorage decoded records in the detailed texture summary.
+- **DirectStorage:** Wake worker lanes only when a batch adds a read or a read waits, share verified decoded inflate cache bytes with the disk writer only after a successful copy, and tighten the store reservation lifecycle.
+- **NVIDIA driver profile:** Fall back to the standard Shader Cache Size DRS setting when the driver does not expose the shader heap setting. Ignore auto-tune settings the driver does not expose. Clean the user DXCache once when no DRS shader cache setting is available.
+- **Cache impact:** Existing shader, pipeline, DirectStorage and texture caches stay compatible; no full shader rebuild is required. The NVIDIA fallback can clean `%LOCALAPPDATA%\NVIDIA\DXCache` once on drivers that expose neither DRS shader cache setting. New driver shader cache entries rebuild on demand.
+
 ## 0.0.5-beta - Multi-title support, library redesign and Intel Arc runtime wiring
 
 ### Launcher
