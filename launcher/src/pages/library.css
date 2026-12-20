@@ -580,6 +580,7 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
+  margin-inline-start: auto;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -619,7 +620,6 @@
 
 .copy-played {
   min-width: 0;
-  margin-inline-start: auto;
   overflow: hidden;
   color: #9caea0;
   text-overflow: ellipsis;

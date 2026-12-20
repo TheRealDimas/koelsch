@@ -140,8 +140,8 @@ function cardHtml(copy: GameCopy, active: boolean, locked: boolean): string {
       <span class="copy-title">${esc(copy.title)}</span>
       <div class="copy-meta-line">
         <span class="copy-compat" data-copy-path="${esc(copy.path)}" data-badge="${esc(badge)}" title="Compatibility status">${esc(badge)}</span>
-        <span class="copy-shaders ${copy.shaders ?? 'never'}" title="${esc(status.label)}"><span class="dot ${status.dot}" aria-hidden="true"></span>${esc(status.label)}</span>
         <span class="copy-played">${esc(formatLastPlayed(copy.lastPlayed))}</span>
+        <span class="copy-shaders ${copy.shaders ?? 'never'}" title="${esc(status.label)}"><span class="dot ${status.dot}" aria-hidden="true"></span>${esc(status.label)}</span>
       </div>
     </div>
   </article>`

@@ -46,3 +46,19 @@ test('the big Add copy tile always sits in the shelf, next to copies or alone', 
   s.process = { active: true }
   assert.match(s.renderLibrary(), /<button type="button" class="copy-empty" data-library-action="add" disabled>/)
 })
+
+test('the library card shows the last-played status where the prewarm status was', () => {
+  for (const lastPlayed of [0, 1700000000]) {
+    const s = fixture([{ ...copy, lastPlayed, shaders: 'never' }])
+    const html = s.renderLibrary()
+    const start = html.indexOf('<div class="copy-meta-line">')
+    const meta = html.slice(start, html.indexOf('</div>', start))
+    const compat = meta.indexOf('class="copy-compat"')
+    const played = meta.indexOf('class="copy-played"')
+    const shaders = meta.indexOf('class="copy-shaders never"')
+    assert.ok(compat >= 0 && played > compat && shaders > played, meta)
+    assert.match(meta, lastPlayed
+      ? /copy-played">Last played [^<]+<\/span>[\s\S]*copy-shaders never"[\s\S]*>Not prewarmed<\/span>/
+      : /copy-played">Not played yet<\/span>[\s\S]*copy-shaders never"[\s\S]*>Not prewarmed<\/span>/)
+  }
+})

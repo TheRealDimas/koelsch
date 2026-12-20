@@ -24,7 +24,7 @@ function fixture() {
       { ...check('warn', 'driver'), detail: 'Version 550.12. Older than 555.55: update.', fix: 'Update' },
       { ...check('bad', 'problem'), admin: true, reboot: true, fix: 'Fix' }],
     setupResults: {}, icons: {}, backendText: String, getLanguage: () => 'en',
-    t,
+    t, optimizerCardHost: id => `<div id="${id}" data-optimizer-host>card</div>`,
     selectedRuntimes: () => ({ recommended: packages.slice(0, 1), optional: packages.slice(1), verified: 1, pending: [] }),
     confirmChange: (heading, body, action) => ({ heading, body, action }),
   }
@@ -35,6 +35,7 @@ function fixture() {
 test('System puts failures first, keeps info visible and collapses only successful checks', () => {
   const s = fixture()
   const html = s.renderSetup()
+  assert.match(html, /id="system-optimizer-card"[^>]*data-optimizer-host/)
   assert.match(html, /problem<[^]*Admin<[^]*Restart<[^]*data-fix="problem"[^]*driver<[^]*note<[^]*<details id="passed-checks">[^]*1 check passed[^]*>passed</)
   assert.match(html, /Example GPU[^]*8 GiB[^]*550\.12[^]*12 threads[^]*Example OS/)
   assert.doesNotMatch(s.renderHardware(), /555\.55/)

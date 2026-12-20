@@ -367,6 +367,7 @@ test('the Play page keeps preparation results and cancellation available while t
   const render = statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'renderPlay')
   const state = {
     tx: esc, icons: {}, renderFactsBarInner: () => '', renderFirstRunSetup: () => 'SETUP', renderLibrary: () => '', renderPrewarm: () => '',
+    optimizerCardHost: id => '<div id="' + id + '" data-optimizer-host>card</div>',
     showFirstRun: () => !state.ready || state.firstRunPending,
     renderQuickGraphicsInner: () => 'QUICK', renderProfileSelect: id => '<select id="' + id + '"></select>',
   }
@@ -380,6 +381,7 @@ test('the Play page keeps preparation results and cancellation available while t
     const html = state.renderPlay()
     assert.match(html, /id="play-profile"/)
     assert.match(html, /data-action="manage-profiles"/)
+    assert.doesNotMatch(html, /data-optimizer-host|play-optimizer-card/)
     assert.equal(html.includes('SETUP'), !state.ready)
     assert.equal(html.includes('QUICK'), state.ready)
     const footer = state.actionbar()

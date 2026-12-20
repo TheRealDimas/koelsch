@@ -27,7 +27,6 @@ import {
 import { playWhenDone, preparedPipelines, shadersReady } from '../preparation'
 import { ShaderStats } from '../shaderStats'
 import { renderProfileSelect } from '../profiles'
-import { optimizerCardHost, updateOptimizerCards } from '../auto-optimizer'
 import { state } from '../state'
 import { type LogLine, type ProcessKind } from '../types'
 import { esc } from '../ui'
@@ -294,7 +293,6 @@ function renderQuickGraphicsInner(): string {
 function updateQuickGraphics(): void {
   const host = el('quick-graphics-body')
   if (host) replaceContent(host, renderQuickGraphicsInner())
-  updateOptimizerCards()
   views.updateChrome()
 }
 
@@ -329,8 +327,6 @@ function renderPlay(): string {
 
       ${renderPrewarm()}
 
-      ${typeof optimizerCardHost === 'function' ? optimizerCardHost('play-optimizer-card') : ''}
-
       <section class="quick-card" aria-label="${tx('Settings profile')}">
         <div class="section-head">
           <label class="section-title" for="play-profile">${tx('Settings profile')}</label>
@@ -363,7 +359,6 @@ const playPage: Page = {
     updateFactsBar()
     const quick = el('quick-graphics-body')
     if (quick) quick.classList.toggle('playing', isPlaying())
-    updateOptimizerCards()
     if (!state.process?.active || state.process.kind !== 'shaders') updateShaderDrawer()
   },
 }
