@@ -61,6 +61,39 @@ fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
+/// Collect `.dll` and `.asi` files from every subfolder, not only the top
+/// level. Symlinked directories are followed once by canonical path.
+fn collect_mods(dir: &Path) -> Vec<PathBuf> {
+    fn visit(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+        if depth > 32 {
+            return;
+        }
+        let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+        if !seen.insert(key) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                visit(&path, depth + 1, seen, out);
+            } else if meta.is_file() && (has_ext(&path, "dll") || has_ext(&path, "asi")) {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    visit(dir, 0, &mut seen, &mut out);
+    out
+}
+
 fn file_stem(path: &Path) -> String {
     path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -124,7 +157,10 @@ fn load_folders(folders: Vec<Vec<PathBuf>>, mut load: impl FnMut(&Path) -> Resul
 /// always win a name collision with a title mod.
 fn mod_dirs_for(extra: Option<std::ffi::OsString>, title: Option<std::ffi::OsString>, exe: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    for dir in [extra, exe.map(|exe| exe.join("mods")).map(Into::into), title] {
+    let home = std::env::var_os("KOELSCH_HOME")
+        .filter(|value| !value.is_empty())
+        .map(|root| PathBuf::from(root).join("mods"));
+    for dir in [extra, home.map(Into::into), exe.map(|exe| exe.join("mods")).map(Into::into), title] {
         if let Some(dir) = dir.filter(|v| !v.is_empty()) {
             let dir = PathBuf::from(dir);
             if !dirs.contains(&dir) {
@@ -289,14 +325,8 @@ pub fn load_mods(exe: &Path, resolved: &crate::title_scope::ResolvedTitle, base_
     );
     let folders: Vec<Vec<PathBuf>> = dirs
         .iter()
-        .filter_map(|dir| std::fs::read_dir(dir).ok())
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && (has_ext(p, "dll") || has_ext(p, "asi")))
-                .collect()
-        })
+        .map(|dir| collect_mods(dir))
+        .filter(|files| !files.is_empty())
         .collect();
     load_folders(folders, load_library, |event| match event {
         ModEvent::Loaded(dll) => {

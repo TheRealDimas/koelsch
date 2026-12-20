@@ -26,6 +26,12 @@ pub const DETAILED_SOURCE_FILE: &str = "detailed-textures-source-v1.json";
 /// Request catalog written by the DirectStorage cache in `<cache>/dstorage/`.
 pub const REQUEST_CATALOG_FILE: &str = "requests-v1.tsv";
 
+const DSTORAGE_MAGIC: &[u8; 16] = b"larp dstorage\0\0\0";
+const DSTORAGE_HEADER: u64 = 48;
+const DSTORAGE_KEY: usize = 48;
+const DSTORAGE_RECORD: usize = 72;
+const DSTORAGE_DATA_HEAD: usize = 4 + 4 + DSTORAGE_KEY;
+
 pub const MANIFEST_VERSION: u32 = 1;
 pub const MANIFEST_MAGIC: &[u8; 8] = b"KDTXMAN1";
 const MANIFEST_HEADER: usize = 128;
@@ -291,6 +297,20 @@ fn now_unix() -> u64 {
 /// Writes the binary manifest and validates every offset against the cache
 /// file length.
 pub fn write_manifest(cache_dir: &Path, manifest: &DetailedManifest) -> Result<()> {
+    write_manifest_summary(
+        cache_dir,
+        manifest,
+        manifest.category_entries(),
+        manifest.category_bytes(),
+    )
+}
+
+fn write_manifest_summary(
+    cache_dir: &Path,
+    manifest: &DetailedManifest,
+    categories: [u32; 5],
+    category_bytes: [u64; 5],
+) -> Result<()> {
     let path = DetailedManifest::manifest_path(cache_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -324,10 +344,10 @@ pub fn write_manifest(cache_dir: &Path, manifest: &DetailedManifest) -> Result<(
     header[40..44].copy_from_slice(&manifest.processed_blocks.to_le_bytes());
     header[44..48].copy_from_slice(&manifest.failed_blocks.to_le_bytes());
     header[48..52].copy_from_slice(&manifest.source_archives.to_le_bytes());
-    for (index, count) in manifest.category_entries().into_iter().enumerate() {
+    for (index, count) in categories.into_iter().enumerate() {
         header[56 + index * 4..60 + index * 4].copy_from_slice(&count.to_le_bytes());
     }
-    for (index, bytes) in manifest.category_bytes().into_iter().enumerate() {
+    for (index, bytes) in category_bytes.into_iter().enumerate() {
         header[80 + index * 8..88 + index * 8].copy_from_slice(&bytes.to_le_bytes());
     }
     let mut bytes = Vec::with_capacity(MANIFEST_HEADER + manifest.entries.len() * ENTRY_SIZE);
@@ -487,6 +507,81 @@ pub struct DetailedBuildSummary {
     pub processed: u32,
     pub failed: u32,
     pub cache_bytes: u64,
+    pub categories: [u32; 5],
+    pub category_bytes: [u64; 5],
+}
+
+/// Valid decoded records already stored by the runtime DirectStorage cache.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CachedTextureSummary {
+    pub entries: u64,
+    pub decoded_bytes: u64,
+    pub categories: [u32; 5],
+    pub category_bytes: [u64; 5],
+}
+
+/// Reads `<cache>/dstorage/index.bin` and counts its valid, unique records,
+/// classifying each archive path into the five detailed texture categories.
+pub fn existing_dstorage_summary(cache_dir: &Path) -> CachedTextureSummary {
+    let mut summary = CachedTextureSummary::default();
+    let dstorage = cache_dir.join("dstorage");
+    let Ok(mut index) = File::open(dstorage.join("index.bin")) else {
+        return summary;
+    };
+    let Ok(mut data) = File::open(dstorage.join("data.bin")) else {
+        return summary;
+    };
+    let data_len = data.metadata().map_or(0, |metadata| metadata.len());
+    let mut header = [0u8; DSTORAGE_HEADER as usize];
+    if index.read_exact(&mut header).is_err() || &header[..DSTORAGE_MAGIC.len()] != DSTORAGE_MAGIC {
+        return summary;
+    }
+    let mut seen = HashSet::new();
+    let mut record = [0u8; DSTORAGE_RECORD];
+    while index.read_exact(&mut record).is_ok() {
+        let word = |off: usize| u32::from_le_bytes(record[off..off + 4].try_into().unwrap_or_default());
+        let own = word(DSTORAGE_RECORD - 4);
+        if zlib_rs::crc32::crc32(0, &record[..DSTORAGE_RECORD - 4]) != own {
+            continue;
+        }
+        let key: [u8; DSTORAGE_KEY] = record[..DSTORAGE_KEY].try_into().unwrap_or([0u8; DSTORAGE_KEY]);
+        if !seen.insert(key) {
+            continue;
+        }
+        let offset = u64::from_le_bytes(record[DSTORAGE_KEY..DSTORAGE_KEY + 8].try_into().unwrap_or_default());
+        let path_len = word(DSTORAGE_KEY + 8) as usize;
+        let len = word(DSTORAGE_KEY + 12);
+        let record_len = (DSTORAGE_DATA_HEAD + path_len + len as usize) as u64;
+        if offset < DSTORAGE_HEADER || offset.saturating_add(record_len) > data_len {
+            seen.remove(&key);
+            continue;
+        }
+        let mut head = [0u8; DSTORAGE_DATA_HEAD];
+        if data.seek(SeekFrom::Start(offset)).is_err() || data.read_exact(&mut head).is_err() {
+            seen.remove(&key);
+            continue;
+        }
+        if &head[..4] != b"LDSR"
+            || u32::from_le_bytes(head[4..8].try_into().unwrap_or_default()) as usize != path_len
+            || head[8..DSTORAGE_DATA_HEAD] != key
+        {
+            seen.remove(&key);
+            continue;
+        }
+        let mut path = vec![0u8; path_len];
+        if data.read_exact(&mut path).is_err() {
+            seen.remove(&key);
+            continue;
+        }
+        let name = String::from_utf8_lossy(&path);
+        let (category, _, _) = classify(&name, None, None);
+        let slot = category.index();
+        summary.entries = summary.entries.saturating_add(1);
+        summary.decoded_bytes = summary.decoded_bytes.saturating_add(u64::from(len));
+        summary.categories[slot] = summary.categories[slot].saturating_add(1);
+        summary.category_bytes[slot] = summary.category_bytes[slot].saturating_add(u64::from(len));
+    }
+    summary
 }
 
 fn tokens(name: &str) -> Vec<String> {
@@ -529,7 +624,7 @@ pub fn classify(
             &parts,
             &[
                 "water", "ocean", "river", "sea", "wave", "caustic", "foam",
-                "reflection", "reflect", "wet", "fx", "particle", "smoke", "fire",
+                "reflection", "reflect", "wet", "fx", "vfx", "particle", "smoke", "fire",
             ],
         ) {
             TextureCategory::WaterFx
@@ -838,6 +933,48 @@ pub fn prewarm_detailed(
         }
     }
 
+    if descriptors.is_empty() {
+        let existing = existing_dstorage_summary(cache_dir);
+        if existing.entries > 0 {
+            let processed = u32::try_from(existing.entries).unwrap_or(u32::MAX);
+            let mut progress_state = DetailedProgress::empty(existing.categories);
+            progress_state.processed = processed;
+            progress_state.cache_bytes = existing.decoded_bytes;
+            for (index, category) in progress_state.categories.iter_mut().enumerate() {
+                category.processed = existing.categories[index];
+                category.cache_bytes = existing.category_bytes[index];
+            }
+            progress_state.finish();
+            progress(&progress_state);
+            let textures = cache_dir.join("textures");
+            std::fs::create_dir_all(&textures)
+                .with_context(|| format!("creating {}", textures.display()))?;
+            let manifest = DetailedManifest {
+                version: MANIFEST_VERSION,
+                created_unix: now_unix(),
+                cache_bytes: existing.decoded_bytes,
+                processed_blocks: processed,
+                failed_blocks: 0,
+                source_archives: 0,
+                entries: Vec::new(),
+            };
+            write_manifest_summary(
+                cache_dir,
+                &manifest,
+                existing.categories,
+                existing.category_bytes,
+            )?;
+            return Ok(DetailedBuildSummary {
+                manifest,
+                processed,
+                failed: 0,
+                cache_bytes: existing.decoded_bytes,
+                categories: existing.categories,
+                category_bytes: existing.category_bytes,
+            });
+        }
+    }
+
     let mut totals = [0u32; 5];
     for (_, entry) in &descriptors {
         let (category, _, _) = classify(
@@ -972,11 +1109,15 @@ pub fn prewarm_detailed(
     progress_state.failed = failed;
     progress_state.finish();
     progress(&progress_state);
+    let categories = manifest.category_entries();
+    let category_bytes = manifest.category_bytes();
     Ok(DetailedBuildSummary {
         manifest,
         processed,
         failed,
         cache_bytes,
+        categories,
+        category_bytes,
     })
 }
 
@@ -1211,6 +1352,68 @@ mod tests {
         assert_eq!(load_manifest(&dir)?.expect("manifest").failed_blocks, 1);
         // A short delay keeps the temp directory name distinct on coarse clocks.
         std::thread::sleep(Duration::from_millis(1));
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    fn write_dstorage(dir: &Path, entries: &[(&str, &[u8], [u8; 48])]) {
+        let dstorage = dir.join("dstorage");
+        std::fs::create_dir_all(&dstorage).unwrap();
+        let mut data = vec![0u8; DSTORAGE_HEADER as usize];
+        data[..DSTORAGE_MAGIC.len()].copy_from_slice(DSTORAGE_MAGIC);
+        let mut index = vec![0u8; DSTORAGE_HEADER as usize];
+        index[..DSTORAGE_MAGIC.len()].copy_from_slice(DSTORAGE_MAGIC);
+        for (path, payload, key) in entries {
+            let offset = data.len() as u64;
+            let path_bytes = path.as_bytes();
+            data.extend_from_slice(b"LDSR");
+            data.extend_from_slice(&(path_bytes.len() as u32).to_le_bytes());
+            data.extend_from_slice(key);
+            data.extend_from_slice(path_bytes);
+            data.extend_from_slice(payload);
+            let mut record = [0u8; DSTORAGE_RECORD];
+            record[..DSTORAGE_KEY].copy_from_slice(key);
+            record[DSTORAGE_KEY..DSTORAGE_KEY + 8].copy_from_slice(&offset.to_le_bytes());
+            record[DSTORAGE_KEY + 8..DSTORAGE_KEY + 12]
+                .copy_from_slice(&(path_bytes.len() as u32).to_le_bytes());
+            record[DSTORAGE_KEY + 12..DSTORAGE_KEY + 16]
+                .copy_from_slice(&(payload.len() as u32).to_le_bytes());
+            let crc = zlib_rs::crc32::crc32(0, payload);
+            record[DSTORAGE_KEY + 16..DSTORAGE_KEY + 20].copy_from_slice(&crc.to_le_bytes());
+            let own = zlib_rs::crc32::crc32(0, &record[..DSTORAGE_RECORD - 4]);
+            record[DSTORAGE_RECORD - 4..].copy_from_slice(&own.to_le_bytes());
+            index.extend_from_slice(&record);
+        }
+        std::fs::write(dstorage.join("data.bin"), data).unwrap();
+        std::fs::write(dstorage.join("index.bin"), index).unwrap();
+    }
+
+    #[test]
+    fn existing_dstorage_entries_register_as_completed_textures() -> Result<()> {
+        let dir = temp_dir("dstorage");
+        write_dstorage(
+            &dir,
+            &[
+                (r"g:\.\data\vfx\water_surface", b"water", [1; 48]),
+                (r"g:\.\data\vehicles\car_body", b"vehicle-payload", [2; 48]),
+            ],
+        );
+        let summary = existing_dstorage_summary(&dir);
+        assert_eq!(summary.entries, 2);
+        assert_eq!(summary.decoded_bytes, 20);
+        assert_eq!(summary.categories[TextureCategory::WaterFx.index()], 1);
+        assert_eq!(summary.categories[TextureCategory::Vehicles.index()], 1);
+        let mut progress_lines = Vec::new();
+        let built = prewarm_detailed(&dir, &[], |progress| progress_lines.push(progress.clone()))?;
+        assert_eq!(built.processed, 2);
+        assert_eq!(built.failed, 0);
+        assert_eq!(built.categories[TextureCategory::WaterFx.index()], 1);
+        assert_eq!(built.categories[TextureCategory::Vehicles.index()], 1);
+        let last = progress_lines.last().unwrap();
+        assert!(last.finished);
+        assert!(last.categories[TextureCategory::WaterFx.index()].ready);
+        assert!(last.categories[TextureCategory::Vehicles.index()].ready);
+        assert!(load_manifest(&dir)?.is_some());
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

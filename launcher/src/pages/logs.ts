@@ -10,6 +10,7 @@ import { esc, renderChoices, renderSwitch } from '../ui'
 import { type Page } from '../views'
 import { LogBuffer, logSearch, matchesLog, type StoredLogLine } from './log-buffer'
 import { refreshCompatibilityReport, renderCompatibilityReport, runTitleAction } from './titles'
+import { logsProgressHtml, setLogsProgressCleared, updateLogsProgress, updatePrewarmProgress } from '../progress'
 
 function refineFailureNotice({ kind, message: raw, startupError, total }: ProcessStatus): { text: string; actions: NoticeAction[] } {
   // Keep native crash details in Logs. Only the current child's diagnosis
@@ -186,6 +187,7 @@ function renderLogActions(): string {
 function renderLogs(): string {
   return `
     <div class="logs-page">
+    ${logsProgressHtml()}
     <div class="console-shell">
       <div class="console-toolbar">
         ${renderChoices('log-filter', 'logs', 'Log filter', state.logFilter,
@@ -342,6 +344,7 @@ function setAutoScroll(enabled: boolean): void {
 
 function mountLogs(): void {
   refreshLogs()
+  updatePrewarmProgress()
   const input = el<HTMLInputElement>('log-search')
   input?.addEventListener('input', () => {
     state.logSearch = input.value
@@ -404,6 +407,10 @@ async function runLogAction(name: string, triggerBtn?: HTMLButtonElement): Promi
     }
     case 'clear-logs':
       logBuffer = new LogBuffer()
+      if (!(state.process?.active && state.process.kind === 'shaders')) {
+        setLogsProgressCleared(true)
+        updateLogsProgress()
+      }
       refreshLogs()
       break
     case 'compat-refresh':

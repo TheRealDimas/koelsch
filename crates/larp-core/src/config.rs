@@ -25,8 +25,15 @@ impl Config {
     /// Loads configuration from the environment.
     pub fn load() -> Result<Self> {
         let env_path = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let cache_dir = env_path("LARP_CACHE_DIR").map_or_else(|| default_dir("cache"), Ok)?;
-        let data_dir = env_path("LARP_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
+        let home = env_path("KOELSCH_HOME");
+        let cache_dir = env_path("KOELSCH_CACHE_DIR")
+            .or_else(|| env_path("LARP_CACHE_DIR"))
+            .or_else(|| home.as_ref().map(|root| root.join("cache")))
+            .map_or_else(|| default_dir("cache"), Ok)?;
+        let data_dir = env_path("KOELSCH_DATA_DIR")
+            .or_else(|| env_path("LARP_DATA_DIR"))
+            .or_else(|| home.as_ref().map(|root| root.join("data")))
+            .map_or_else(|| default_dir("data"), Ok)?;
         Ok(Config { game_dir: env_path("LARP_GAME_DIR"), cache_dir, data_dir })
     }
 
@@ -48,17 +55,23 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `<name>` beside the running executable when that folder already exists
-/// (a portable install keeps `data` and `cache` there), else
-/// `%LOCALAPPDATA%/larp/<name>` (elsewhere the XDG or home cache).
+/// `<name>` under KOELSCH_HOME when that variable is set, or beside the
+/// running executable in portable mode (`portable.txt` or a local `data/`
+/// folder), else `%LOCALAPPDATA%/KOELSCH/<name>` (elsewhere the XDG or home
+/// data directory under `KOELSCH`). KOELSCH never chooses a legacy VODKA or
+/// `larp` directory.
 fn default_dir(name: &str) -> Result<PathBuf> {
+    if let Some(home) = std::env::var_os("KOELSCH_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(home).join(name));
+    }
     let exe = std::env::current_exe().ok();
-    if let Some(dir) = exe
-        .as_deref()
-        .and_then(Path::parent)
-        .and_then(|dir| portable_dir(dir, name))
-    {
-        return Ok(dir);
+    if let Some(dir) = exe.as_deref().and_then(Path::parent) {
+        let portable = dir.join("portable.txt").is_file()
+            || dir.join("koelsch-portable.txt").is_file()
+            || dir.join("data").is_dir();
+        if portable && ensure_outside_repo(dir).is_ok() {
+            return Ok(dir.join(name));
+        }
     }
     default_dir_from(name, |key| std::env::var_os(key))
 }
@@ -66,12 +79,16 @@ fn default_dir(name: &str) -> Result<PathBuf> {
 fn default_dir_from(name: &str, var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf> {
     // An empty base would put user data in the current working directory.
     let var = |key| var(key).filter(|value| !value.is_empty());
+    if let Some(home) = var("KOELSCH_HOME") {
+        return Ok(PathBuf::from(home).join(name));
+    }
     let base = var("LOCALAPPDATA")
+        .or_else(|| var("XDG_DATA_HOME"))
         .or_else(|| var("XDG_CACHE_HOME"))
         .map(PathBuf::from)
-        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .context("cannot determine a user directory; set LARP_CACHE_DIR and LARP_DATA_DIR")?;
-    Ok(base.join("larp").join(name))
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local").join("share")))
+        .context("cannot determine a user directory; set KOELSCH_HOME, LARP_CACHE_DIR and LARP_DATA_DIR")?;
+    Ok(base.join("KOELSCH").join(name))
 }
 
 /// `<dir>/<name>` when it is an existing folder outside the source tree.
@@ -105,17 +122,18 @@ mod tests {
         ];
         assert_eq!(
             dir(&all).unwrap(),
-            Path::new("/local").join("larp").join("cache")
+            Path::new("/local").join("KOELSCH").join("cache")
         );
         assert_eq!(
             dir(&all[..2]).unwrap(),
-            Path::new("/xdg").join("larp").join("cache")
+            Path::new("/xdg").join("KOELSCH").join("cache")
         );
         assert_eq!(
             dir(&all[..1]).unwrap(),
             Path::new("/home/u")
-                .join(".cache")
-                .join("larp")
+                .join(".local")
+                .join("share")
+                .join("KOELSCH")
                 .join("cache")
         );
         assert_eq!(dir(&[]), None);
@@ -133,8 +151,9 @@ mod tests {
             ])
             .unwrap(),
             Path::new("/home/u")
-                .join(".cache")
-                .join("larp")
+                .join(".local")
+                .join("share")
+                .join("KOELSCH")
                 .join("cache")
         );
         assert_eq!(dir(&[("XDG_CACHE_HOME", "")]), None);

@@ -341,7 +341,17 @@ pub fn warm(
         let plan = larp_gpu::texture_prewarm::plan(sample)
             .context("combined Core + Detailed Texture Pool has no usable VRAM budget")?;
         // Keep the legacy core manifest in sync for old core entries.
-        larp_gpu::texture_prewarm::write_manifest(&cfg.cache_dir, sample)?;
+        let core_manifest = larp_gpu::texture_prewarm::write_manifest(&cfg.cache_dir, sample)?;
+        let mut core_categories = [0u32; 5];
+        let mut core_category_bytes = [0u64; 5];
+        let mut core_bytes = 0u64;
+        for entry in &core_manifest.entries {
+            let slot = entry.category.index();
+            core_categories[slot] = core_categories[slot].saturating_add(1);
+            core_category_bytes[slot] = core_category_bytes[slot].saturating_add(entry.bytes);
+            core_bytes = core_bytes.saturating_add(entry.bytes);
+        }
+        let core_entries = core_manifest.entries.len() as u32;
         let mut scan_paths = paths.clone();
         if scan_paths.is_empty() {
             if let Some(game_dir) = cfg.game_dir.clone() {
@@ -362,8 +372,20 @@ pub fn warm(
                     || last_emit.elapsed() >= Duration::from_millis(200)
                 {
                     last_emit = Instant::now();
+                    let mut merged = progress.clone();
+                    merged.processed = merged.processed.saturating_add(core_entries);
+                    merged.total = merged.total.saturating_add(core_entries);
+                    merged.cache_bytes = merged.cache_bytes.saturating_add(core_bytes);
+                    for (index, category) in merged.categories.iter_mut().enumerate() {
+                        category.processed = category.processed.saturating_add(core_categories[index]);
+                        category.total = category.total.saturating_add(core_categories[index]);
+                        category.cache_bytes = category.cache_bytes.saturating_add(core_category_bytes[index]);
+                        category.ready = category.total > 0
+                            && category.failed == 0
+                            && category.processed == category.total;
+                    }
                     emit_texture_progress(
-                        progress,
+                        &merged,
                         &mut last_categories,
                         cap_bytes,
                         ram_cache,
@@ -373,14 +395,20 @@ pub fn warm(
             },
         )?;
         let entries = summary.manifest.entries.len();
-        let categories = summary.manifest.category_entries();
+        let categories: [u32; 5] = std::array::from_fn(|index| {
+            summary.categories[index].saturating_add(core_categories[index])
+        });
+        let cache_bytes = summary.cache_bytes.saturating_add(core_bytes);
+        let processed = summary.processed.saturating_add(core_entries);
         println!(
-            "texture manifest {} entries={} processed={} failed={} cache_bytes={} archives={} categories={},{},{},{},{}",
+            "texture manifest {} entries={} core_entries={} processed={} failed={} cache_bytes={} core_bytes={} archives={} categories={},{},{},{},{}",
             larp_gpu::texture_prewarm::detailed::DetailedManifest::manifest_path(&cfg.cache_dir).display(),
             entries,
-            summary.processed,
+            core_entries,
+            processed,
             summary.failed,
-            summary.cache_bytes,
+            cache_bytes,
+            core_bytes,
             summary.manifest.source_archives,
             categories[0],
             categories[1],
@@ -398,7 +426,7 @@ pub fn warm(
             ram_stage_mb = plan.ram_cache_bytes >> 20,
         );
         flush();
-        stage_done(3, summary.processed as usize, summary.processed as usize, summary.failed as usize);
+        stage_done(3, processed as usize, processed as usize, summary.failed as usize);
     } else {
         stage_skipped(3, "not-requested");
         stage_done(3, 0, 0, 0);

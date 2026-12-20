@@ -46,8 +46,9 @@ pub enum Switch {
     /// `nvidia_rtx_io`: probe DirectStorage and enable GPU decompression at
     /// startup.
     RtxIo,
-    /// `nvidia_direct_queue_pso`: direct pipeline creation without cached
-    /// PSO blobs.
+    /// `nvidia_direct_queue_pso`: direct/padded queue behavior on NVIDIA
+    /// cards; cached PSO blobs stay enabled so prewarmed pipelines load at
+    /// once.
     DirectQueuePso,
     /// `nvidia_fast_clear_depth_bounds`: NVAPI depth-bounds values alongside
     /// D3D12 fast clears.

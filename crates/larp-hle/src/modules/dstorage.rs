@@ -1119,16 +1119,18 @@ impl Lanes {
     }
 
     /// Moves a queue's enqueued commands to the workers (on the title's
-    /// Submit, or because the queue fills).
-    fn submit(&mut self, id: u64) {
+    /// Submit, or because the queue fills). Returns whether any lane has
+    /// reads waiting, including the ones just added. Status entries are
+    /// completed here or by a finishing read.
+    fn submit(&mut self, id: u64) -> bool {
         let Some(lane_class) = self.lanes.get(&id).map(|l| l.class) else {
-            return;
+            return self.reads_waiting();
         };
         // Use the same effective class as `start_read` so compressed reads in
         // a lower lane account their time in the High class they compete in.
         let incoming_class = {
             let Some(lane) = self.lanes.get(&id) else {
-                return;
+                return self.reads_waiting();
             };
             let pending = lane.reads.front().map(|(_, r, ..)| effective_class(r, lane_class));
             let guard = lane.unsubmitted.lock().unwrap_or_else(|e| e.into_inner());
@@ -1147,7 +1149,7 @@ impl Lanes {
             self.clock[incoming_class] = self.clock[incoming_class].max(self.now);
         }
         let Some(lane) = self.lanes.get_mut(&id) else {
-            return;
+            return self.reads_waiting();
         };
         if lane.reads.is_empty() {
             lane.clock = lane.clock.max(self.lane_now[incoming_class]);
@@ -1177,7 +1179,15 @@ impl Lanes {
         batch.limit = lane.room();
         drop(batch);
         lane.flush();
-        stats::depth(self.publish_pressure().0);
+        let (waiting, _) = self.publish_pressure();
+        stats::depth(waiting);
+        waiting != 0
+    }
+
+    /// Whether any lane has a submitted read no worker has started: work a
+    /// woken worker could take (or, short of staging, record as starved).
+    fn reads_waiting(&self) -> bool {
+        self.lanes.values().any(|l| !l.reads.is_empty())
     }
 
     // The scheduler lock already serializes lane fronts. Publish only scalars,
@@ -1636,12 +1646,33 @@ extern "system" fn submit(this: QueueRef) {
     let Some(scheduler) = scheduler() else {
         return;
     };
-    let mut lanes = scheduler.lock();
-    lanes.submit(id);
-    // Workers recheck the lane predicate under this lock. Release it first
-    // so a woken worker can start a read without contending with Submit.
-    drop(lanes);
-    scheduler.work.notify_all();
+    scheduler.submit_explicit(id);
+}
+
+impl Scheduler {
+    /// The title's own Submit: the batch goes to the workers through
+    /// [`Lanes::submit`] (flush, clocks and pressure as for any submit),
+    /// and the workers are woken unless the batch added no read and no
+    /// read waits on any lane. Returns whether it woke them.
+    ///
+    /// Skipping that empty wake is adapted from recompdev/tequila v0.3.0
+    /// (49973e7, GPL-3.0), after larp-more-better (GPL-3.0-or-later),
+    /// narrowed to the explicit Submit: a full queue's automatic submit
+    /// always wakes. A status-only batch has nothing for a worker to start:
+    /// its entries are written by [`Lane::flush`] here or by the finish of
+    /// an earlier read, which has its own wakes. A backlog keeps the
+    /// broadcast.
+    fn submit_explicit(&self, id: u64) -> bool {
+        let mut lanes = self.lock();
+        let wake = lanes.submit(id);
+        // Workers recheck the lane predicate under this lock. Release it first
+        // so a woken worker can start a read without contending with Submit.
+        drop(lanes);
+        if wake {
+            self.work.notify_all();
+        }
+        wake
+    }
 }
 
 /// Ends the queue whatever its reference count: what was not started never
@@ -1718,6 +1749,22 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         if matches!(into, None | Some(Destination::Refused)) {
             return Err(fail(E_INVALIDARG, "copying"));
         }
+        // A mip hold pins private, unguarded memory until landed(). A
+        // failed read may write a prefix, but landed(false) discards the
+        // entire buffer. Keep range validation and the exact-read retries.
+        if options & MEMORY_SOURCE == 0 && matches!(into, Some(Destination::Buffer(_))) {
+            check_file_range(request)?;
+            return stats::timed(Phase::Write, || {
+                into_destination(request, into, size, |out| {
+                    if !out.is_empty() {
+                        read_into(request, out)?;
+                    }
+                    Ok(size)
+                })
+            })
+            .map(|()| Served::Plain)
+            .map_err(|hr| fail(hr, "copying"));
+        }
         // A file read into a title address is the kernel's write, and the
         // kernel does not fault into the GPU side's guard: a block guarded
         // again between `kernel_write_begins` and the read (the guard over all
@@ -1780,6 +1827,17 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
     let source = unpacked_source(request, bc)?;
     if let Some(miss) = miss {
         let entry = miss.serve(request, source)?;
+        if let inflate_cache::Entry::Decoded(bytes) = &entry {
+            // The RAM cache already owns the verified prefix. Give the
+            // disk writer a share only after the destination succeeded.
+            let result = write_decoded(request, into, None, |out| entry.fill(request, out))?;
+            if let Some(store) = wanted
+                && let Some(kept) = stats::timed(Phase::Store, || store.keep_shared(bytes))
+            {
+                store.put(kept);
+            }
+            return Ok(result);
+        }
         return write_decoded(request, into, wanted, |out| entry.fill(request, out));
     }
     write_decoded(request, into, wanted, |out| unpack(request, bc, tables, &source, out))
@@ -1999,15 +2057,11 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
 }
 
-/// Reads `request.source`'s file for `source_size` bytes at `offset`.
-///
-/// The range is checked against the file's length first: a request past the
-/// end fails with [`END_OF_FILE`] instead of allocating the size it asked for
-/// (a title ask can be `u32::MAX`, 4 GiB) on the way to failing.
-fn read_file_bytes(request: &Request) -> Result<Scratch, HRESULT> {
-    let size = request.source_size as usize;
-    if size == 0 {
-        return Scratch::read(0).map_err(|_| E_OUTOFMEMORY);
+/// Reject past-EOF and overflowing ranges before writing mip memory or
+/// allocating scratch (a title request can be as large as u32::MAX).
+fn check_file_range(request: &Request) -> Result<(), HRESULT> {
+    if request.source_size == 0 {
+        return Ok(());
     }
     // SAFETY: a file object we created; the title keeps it open.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
@@ -2025,6 +2079,16 @@ fn read_file_bytes(request: &Request) -> Result<Scratch, HRESULT> {
         .is_none_or(|end| end > file_len)
     {
         return Err(fail_with_read(request, END_OF_FILE, "source range past EOF", Some(0)));
+    }
+    Ok(())
+}
+
+/// Reads `request.source`'s file for `source_size` bytes at `offset`.
+fn read_file_bytes(request: &Request) -> Result<Scratch, HRESULT> {
+    check_file_range(request)?;
+    let size = request.source_size as usize;
+    if size == 0 {
+        return Scratch::read(0).map_err(|_| E_OUTOFMEMORY);
     }
     let mut bytes = Scratch::read(size)
         .map_err(|_| fail_with_read(request, E_OUTOFMEMORY, "allocating source", Some(0)))?;

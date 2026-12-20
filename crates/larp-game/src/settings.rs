@@ -1247,8 +1247,8 @@ pub const SETTINGS: &[Setting] = &[
         "nvidia_direct_queue_pso",
         NvidiaSwitch::DirectQueuePso,
         "Direct Queue & PSO Cache",
-        "Bypasses cached PSO blobs and creates pipelines directly on NVIDIA cards at the next start.",
-        When::Start("pipeline state objects are made at the next start"),
+        "Keeps direct/padded queue behavior on NVIDIA cards and uses cached pipeline blobs, so prewarmed pipelines load at startup.",
+        When::Start("pipeline state objects load at the next start"),
         Some("LARP_DIRECT_QUEUE_PSO"),
     ),
     nvidia_rtx(

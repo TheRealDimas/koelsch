@@ -10,6 +10,8 @@ import {
   type Config,
   type Definition,
   type Hardware,
+  type HomeTree,
+  type HomeTreeCounts,
   type LibrarySort,
   type LiveTelemetry,
   type LogFilter,
@@ -116,6 +118,9 @@ class LauncherState {
   shaderResult: { interrupted: boolean; notice?: LauncherState['notice'] } | undefined
   mods: ModList | undefined
   modsBusy = false
+  homeTree: HomeTree | undefined
+  cacheCounts: HomeTreeCounts | undefined
+  homeBusy = false
   modsRequest = 0
   titlesCatalog?: TitleCatalog
   titlesError?: string

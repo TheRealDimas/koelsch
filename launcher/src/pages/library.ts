@@ -147,12 +147,12 @@ function cardHtml(copy: GameCopy, active: boolean, locked: boolean): string {
   </article>`
 }
 
-function emptyShelfHtml(): string {
-  return `<div class="copy-empty">
+function addCopyHtml(locked: boolean): string {
+  return `<button type="button" class="copy-empty" data-library-action="add"${locked ? ' disabled' : ''}>
     <span class="copy-empty-plus" aria-hidden="true">+</span>
     <strong class="copy-empty-title">${tx('Add copy')}</strong>
     <span class="copy-empty-hint">${tx('Choose another folder with a copy of the game.')}</span>
-  </div>`
+  </button>`
 }
 
 export function renderLibrary(): string {
@@ -162,7 +162,7 @@ export function renderLibrary(): string {
   const sort = state.librarySort
   const sortButton = (value: 'recent' | 'name', label: string): string => `<button type="button" class="seg-btn" role="radio"
     id="library-sort-${value}" data-library-sort="${value}" aria-checked="${sort === value}" tabindex="${sort === value ? 0 : -1}">${tx(label)}</button>`
-  const cards = sortedCopies().map(copy => cardHtml(copy, pathKey(copy.path) === activeKey, locked)).join('') || emptyShelfHtml()
+  const cards = sortedCopies().map(copy => cardHtml(copy, pathKey(copy.path) === activeKey, locked)).join('') + addCopyHtml(locked)
   return `<section class="quick-card library-shelf" aria-labelledby="library-title">
     <div class="section-head library-head">
       <div class="library-heading">

@@ -78,10 +78,13 @@ else
 fi
 
 preflight
-export LARP_DATA_DIR LARP_CACHE_DIR LARP_SHADER_REPLACE
+export LARP_DATA_DIR LARP_CACHE_DIR LARP_SHADER_REPLACE KOELSCH_HOME KOELSCH_CACHE_DIR KOELSCH_DATA_DIR
 LARP_DATA_DIR=$(wine_path "$data")
 LARP_CACHE_DIR=$(wine_path "$cache")
 LARP_SHADER_REPLACE=$(wine_path "$shaders")
+KOELSCH_HOME=$(wine_path "$koelsch_home")
+KOELSCH_CACHE_DIR=$LARP_CACHE_DIR
+KOELSCH_DATA_DIR=$LARP_DATA_DIR
 # Some Proton builds lose the Windows process's stderr. An explicitly
 # empty override disables the extra log, including under Proton.
 if [[ $runner == proton ]]; then
@@ -140,8 +143,8 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}d3dcompiler_47=n
 # which loses stdout and the process exit status.
 cmd=("$command_path" "$(wine_path "$bin/koelsch.exe")" "${args[@]}")
 if ((print_env)); then
-    printf 'Runner=%s\nWINEPREFIX=%s\nLARP_DATA_DIR=%s\nLARP_CACHE_DIR=%s\nLARP_SHADER_REPLACE=%s\n' \
-        "$runner" "$WINEPREFIX" "$LARP_DATA_DIR" "$LARP_CACHE_DIR" "$LARP_SHADER_REPLACE"
+    printf 'Runner=%s\nWINEPREFIX=%s\nLARP_DATA_DIR=%s\nLARP_CACHE_DIR=%s\nLARP_SHADER_REPLACE=%s\nKOELSCH_HOME=%s\nKOELSCH_CACHE_DIR=%s\nKOELSCH_DATA_DIR=%s\n' \
+        "$runner" "$WINEPREFIX" "$LARP_DATA_DIR" "$LARP_CACHE_DIR" "$LARP_SHADER_REPLACE" "$KOELSCH_HOME" "$KOELSCH_CACHE_DIR" "$KOELSCH_DATA_DIR"
     if [[ $runner == proton ]]; then printf 'PROTONPATH=%s\n' "$PROTONPATH"; fi
     if [[ -n ${LARP_LOG_FILE:-} ]]; then printf 'LARP_LOG_FILE=%s\n' "$LARP_LOG_FILE"; fi
     if [[ -n ${LARP_FSR_PATH:-} ]]; then printf 'LARP_FSR_PATH=%s\n' "$LARP_FSR_PATH"; fi

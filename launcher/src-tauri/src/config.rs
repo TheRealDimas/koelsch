@@ -519,6 +519,7 @@ impl Config {
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = crate::platform::migrate_core(&mut config.paths, beside.as_deref());
+                dirty |= crate::home::redirect_legacy_paths(base, &mut config.paths);
                 let workers = config.launch.subrender_workers;
                 if workers != 0 && !(5..=8).contains(&workers) {
                     config.launch.subrender_workers = workers.clamp(5, 8);
@@ -596,6 +597,7 @@ impl Config {
     pub fn save(&self, base: &Path) -> Result<()> {
         self.validate()?;
         let mut normalized = self.clone();
+        crate::home::redirect_legacy_paths(base, &mut normalized.paths);
         normalized.sync_library();
         normalized.validate()?;
         #[cfg(target_os = "linux")]

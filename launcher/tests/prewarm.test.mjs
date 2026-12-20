@@ -161,3 +161,18 @@ test('stage progress shows exact counters, active phase and skipped textures', (
     { stages: [stage1, stage2, failedStage], activeStage: null, prewarmLevel: 'complete-core', finalState: 'finished' })
   assert.doesNotMatch(s5.renderPrewarm(), /prewarm-ready-badge/)
 })
+
+test('persisted complete-core readiness requires core and detailed texture manifests', () => {
+  const s = fixture([{ path: 'game', title: 'Game', shaders: 'never', prepareMode: 'full' }])
+  s.config.prewarmLevel = 'complete-core'
+  s.cacheCounts = { translatedShaders: 100, pipelineRecords: 200, coreTextures: 0, detailedTextures: 0, completeTextures: 0 }
+  assert.equal(s.copyNeedsPrewarm(s.config.library[0]), true)
+  s.cacheCounts = { translatedShaders: 100, pipelineRecords: 200, coreTextures: 1, detailedTextures: 0, completeTextures: 1 }
+  assert.equal(s.copyNeedsPrewarm(s.config.library[0]), true)
+  s.cacheCounts = { translatedShaders: 100, pipelineRecords: 200, coreTextures: 0, detailedTextures: 2, completeTextures: 2 }
+  assert.equal(s.copyNeedsPrewarm(s.config.library[0]), true)
+  s.cacheCounts = { translatedShaders: 100, pipelineRecords: 200, coreTextures: 1, detailedTextures: 2, completeTextures: 3 }
+  assert.equal(s.copyNeedsPrewarm(s.config.library[0]), false)
+  assert.equal(s.statusFor(s.config.library[0]).label, 'Ready')
+  assert.match(s.statusFor(s.config.library[0]).detail, /Textures 3/)
+})

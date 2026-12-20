@@ -176,6 +176,7 @@ async function savePath(key: keyof Paths | 'mfgUnlocker', value: string, edit?: 
       await saveConfig(label, { key, value, gameFile })
       if (key === 'gameDir') invalidateBindings()
     } else await saveConfig(label)
+    state.homeTree = undefined
     saved = true
     if (edit && (edit !== state.cacheEdit || revision !== state.updateRevision)) return false
 

@@ -278,6 +278,32 @@
   min-width: 76px;
 }
 
+/* Synced progress panel on the Logs page. */
+.logs-progress {
+  flex: none;
+  margin: 0;
+}
+
+.logs-progress[hidden],
+.logs-progress [hidden] {
+  display: none;
+}
+
+.logs-progress-counts {
+  min-width: 0;
+}
+
+.logs-progress-counters {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+}
+
+@media (max-width: 640px) {
+  .logs-progress-counters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .prewarm-level .seg-btn,
 .prewarm-mode .seg-btn {
   min-height: 26px;

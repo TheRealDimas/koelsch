@@ -28,6 +28,10 @@ pub fn initial(base: &Path) -> Config {
     let cwd = env::current_dir().ok();
     let launcher = env::current_exe().ok();
     let beside = launcher.as_deref().and_then(Path::parent);
+    let portable_beside = beside.filter(|dir| crate::portable_directory(dir));
+    let root = from_env(crate::home::HOME_ENV)
+        .or_else(|| portable_beside.map(Path::to_owned))
+        .unwrap_or_else(|| base.to_owned());
     let game_dir = from_env("LARP_GAME_DIR")
         .or_else(|| {
             [cwd.as_deref(), beside, beside.and_then(Path::parent)]
@@ -41,7 +45,7 @@ pub fn initial(base: &Path) -> Config {
                 .map(Path::to_owned)
         })
         .unwrap_or_default();
-    let larp_exe = [beside, cwd.as_deref(), Some(game_dir.as_path())]
+    let larp_exe = [beside, Some(root.as_path()), cwd.as_deref(), Some(game_dir.as_path())]
         .into_iter()
         .flatten()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -49,6 +53,7 @@ pub fn initial(base: &Path) -> Config {
             [
                 dir.join("koelsch.exe"),
                 dir.join("bin").join("koelsch.exe"),
+                dir.join("runtimes").join("koelsch.exe"),
                 dir.join("vodka.exe"),
                 dir.join("bin").join("vodka.exe"),
                 dir.join("larp.exe"),
@@ -65,14 +70,15 @@ pub fn initial(base: &Path) -> Config {
             PathBuf::new()
         }
     });
-    let data_dir = from_env("LARP_DATA_DIR")
-        .or_else(|| existing_subdir(&game_dir, "data"))
-        .or_else(|| beside.and_then(|dir| existing_subdir(dir, "data")))
-        .unwrap_or_else(|| base.join("data"));
-    // A portable install keeps its cache beside the launcher (#709).
-    let cache_dir = from_env("LARP_CACHE_DIR")
-        .or_else(|| beside.and_then(|dir| existing_subdir(dir, "cache")))
-        .unwrap_or_else(|| base.join("cache"));
+    // Every persistent folder belongs to KOELSCH_HOME. User overrides are
+    // explicit environment variables or saved choices, never a stray folder
+    // beside the game.
+    let data_dir = from_env(crate::home::DATA_ENV)
+        .or_else(|| from_env("LARP_DATA_DIR"))
+        .unwrap_or_else(|| root.join("data"));
+    let cache_dir = from_env(crate::home::CACHE_ENV)
+        .or_else(|| from_env("LARP_CACHE_DIR"))
+        .unwrap_or_else(|| root.join("cache"));
     Config {
         paths: Paths {
             game_dir,
@@ -86,6 +92,7 @@ pub fn initial(base: &Path) -> Config {
         ..Config::default()
     }
 }
+
 /// `<dir>/<name>` when `dir` is absolute and already holds that folder:
 /// the `data` and `cache` folders of a packaged or portable install.
 pub(crate) fn existing_subdir(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -97,6 +104,11 @@ pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
     use std::fs;
     let mut candidates: Vec<(PathBuf, String)> = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        candidates.push((local.join("KOELSCH").join("data"), "KOELSCH".into()));
+        candidates.push((local.join("VODKA").join("data"), "Previous VODKA install".into()));
+        if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            candidates.push((roaming.join("app.skuza.vodka").join("data"), "Previous VODKA install (Roaming)".into()));
+        }
         candidates.push((local.join("larp").join("data"), "LarpCity (AppData)".into()));
         for entry in fs::read_dir(&local).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -124,43 +136,43 @@ pub(crate) fn base_dir(
     launcher: &Path,
     fallback: impl FnOnce() -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
-    use crate::{portable_directory, use_legacy_directory};
-    let legacy = Path::new("F:/UserData/larp-launcher");
-    let portable = launcher.parent().map(Path::to_owned)
-        .filter(|dir| portable_directory(dir));
-    let base = if let Some(dir) = portable {
-        dir
-    } else if use_legacy_directory(legacy, cfg!(debug_assertions)) {
-        legacy.to_owned()
-    } else {
-        let default = fallback()?;
-        match default.parent().map(|dir| dir.join("app.skuza.vodka")) {
-            Some(old) => prefer_legacy_config(default, &old),
-            None => default,
-        }
-    };
-    Ok(base)
+    let fallback_dir = fallback().ok();
+    let root = crate::home::resolve_root(launcher, || {
+        fallback_dir
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Cannot determine KOELSCH_HOME"))
+    })?;
+    let legacy = crate::home::legacy_config_dirs(fallback_dir.as_deref());
+    crate::home::adopt_legacy_config(&root, &legacy);
+    Ok(root)
 }
 
 /// Keep settings from the previous Tauri identifier directory. Copy the old
-/// file into the new directory when possible, otherwise keep using the old one.
+/// file into the new directory when possible; the legacy directory is never
+/// returned as the active base, so KOELSCH never writes to it again.
 pub(crate) fn prefer_legacy_config(default: PathBuf, legacy: &Path) -> PathBuf {
     let name = "launcher-config.json";
     let old = legacy.join(name);
-    if default.join(name).is_file() || !old.is_file() {
-        return default;
+    if !default.join(name).is_file()
+        && old.is_file()
+        && std::fs::create_dir_all(&default).is_ok()
+    {
+        let _ = std::fs::copy(&old, default.join(name));
     }
-    if std::fs::create_dir_all(&default).is_ok() && std::fs::copy(&old, default.join(name)).is_ok() {
-        return default;
-    }
-    legacy.to_owned()
+    default
 }
 
 pub(crate) fn shader_dir(root: &Path) -> Option<PathBuf> {
     let source_shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
-    [root.join("shader-replace"), source_shaders]
-        .into_iter()
-        .find(|p| p.is_dir())
+    let mut candidates = vec![root.join("shader-replace")];
+    if let Some(parent) = root.parent() {
+        candidates.push(parent.join("shader-replace"));
+    }
+    if let Some(home) = std::env::var_os(crate::home::HOME_ENV).filter(|v| !v.is_empty()) {
+        candidates.insert(0, PathBuf::from(home).join("shader-replace"));
+    }
+    candidates.push(source_shaders);
+    candidates.into_iter().find(|p| p.is_dir())
 }
 
 pub(crate) use crate::config::validate_path as check_path;

@@ -12,6 +12,22 @@ function modsLocked(): boolean {
   return state.modsBusy || isBusyProcess() || state.stopping || state.runtimeBusy || state.updateInstalling
 }
 
+function renderModsSection(): string {
+  return renderMods(state.mods, state.config.paths.modsDir, state.config.launch.disableNativeMods, modsLocked())
+}
+
+function redrawMods(): void {
+  if (state.tab !== 'Mods') return
+  const current = document.querySelector<HTMLElement>('.mods-page')
+  if (!current) { views.renderPane(); return }
+  // Update the mods section only so the Add title form and its focus survive.
+  const active = document.activeElement as HTMLElement | null
+  const focusId = active && current.contains(active) ? active.id : ''
+  current.outerHTML = renderModsSection()
+  if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true })
+  views.updateChrome()
+}
+
 async function refreshMods(): Promise<void> {
   const id = ++state.modsRequest
   const root = state.config.paths.larpExe
@@ -20,18 +36,18 @@ async function refreshMods(): Promise<void> {
     const next = await invoke<ModList>('list_mods', { config: state.config })
     if (id !== state.modsRequest || root !== state.config.paths.larpExe || extra !== state.config.paths.modsDir) return
     state.mods = next
-    if (state.tab === 'Mods') views.renderPane()
+    redrawMods()
   } catch (error) {
     if (id === state.modsRequest && state.tab === 'Mods') setNotice(error, true)
   }
 }
 
 async function changeMods(action: () => Promise<unknown>): Promise<void> {
-  if (modsLocked()) { views.renderPane(); return }
+  if (modsLocked()) { redrawMods(); return }
   state.modsBusy = true
   ++state.modsRequest
   const focusId = document.activeElement?.id
-  if (state.tab === 'Mods') views.renderPane()
+  redrawMods()
   try {
     await action()
   } catch (error) {
@@ -74,7 +90,7 @@ async function chooseModFolder(clear: boolean): Promise<void> {
 }
 
 function renderModsPage(): string {
-  return renderMods(state.mods, state.config.paths.modsDir, state.config.launch.disableNativeMods, modsLocked()) + renderTitleExtensions()
+  return renderModsSection() + renderTitleExtensions()
 }
 
 const modsPage: Page = {
@@ -97,4 +113,4 @@ async function runModAction(name: string, triggerBtn?: HTMLButtonElement): Promi
   }
 }
 
-export { changeMods, modsPage, refreshMods, runModAction, setMod }
+export { changeMods, modsPage, redrawMods, refreshMods, runModAction, setMod }

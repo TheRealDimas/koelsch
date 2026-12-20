@@ -215,11 +215,10 @@ pub fn validate_extra_dir(config: &Config, path: &Path) -> Result<PathBuf> {
     let resolved = path.canonicalize()?;
     let paths = &config.paths;
     let runner_dir = paths.larp_exe.parent().filter(|p| p.is_absolute());
-    let is_default = runner_dir.is_some_and(|dir| {
-        let default = dir.join("mods");
-        check_dir(&default).is_ok_and(|exists| exists)
-            && default.canonicalize().is_ok_and(|p| p == resolved)
-    });
+    let default = crate::home::root_from_config(config).join("mods");
+    let is_default = default.is_absolute()
+        && check_dir(&default).is_ok_and(|exists| exists)
+        && default.canonicalize().is_ok_and(|p| p == resolved);
     let inside =
         |p: &Path| p.is_absolute() && p.canonicalize().is_ok_and(|p| resolved.starts_with(p));
     for var in [
@@ -322,35 +321,58 @@ fn native_kind(name: &str) -> Option<&'static str> {
 fn scan(dir: &Path, vise_ext: Option<&str>) -> Result<Vec<ViseItem>> {
     let mut items = Vec::new();
     let mut counts = HashMap::new();
-    for parked in [false, true] {
-        if parked && vise_ext.is_none() {
-            break;
+    fn visit(
+        dir: &Path,
+        parked_parent: bool,
+        vise_ext: Option<&str>,
+        depth: usize,
+        items: &mut Vec<ViseItem>,
+        counts: &mut HashMap<String, usize>,
+    ) -> Result<()> {
+        if depth > 32 {
+            return Ok(());
         }
-        let folder = if parked {
-            dir.join(".disabled")
-        } else {
-            dir.to_owned()
-        };
-        if !check_dir(&folder)? {
-            continue;
+        if !check_dir(dir)? {
+            return Ok(());
         }
-        for entry in fs::read_dir(&folder)? {
-            let entry = entry?;
+        let mut entries: Vec<_> = fs::read_dir(dir)?.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
             let Ok(file) = entry.file_name().into_string() else {
                 continue;
             };
+            let meta = match metadata(&path)? {
+                Some(meta) => meta,
+                None => continue,
+            };
+            let parked = parked_parent || file.eq_ignore_ascii_case(".disabled");
+            if meta.is_dir() {
+                // VISE keeps parked plugins under .disabled and ignores other
+                // subfolders; native mods are scanned through every nested
+                // subfolder so packages with their own folders are counted.
+                if vise_ext.is_none() {
+                    visit(&path, parked, None, depth + 1, items, counts)?;
+                } else if file.eq_ignore_ascii_case(".disabled") {
+                    visit(&path, true, vise_ext, depth + 1, items, counts)?;
+                }
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            if parked && vise_ext.is_none() {
+                // A nested .disabled folder only holds parked VISE files.
+                if file.eq_ignore_ascii_case(".disabled") {
+                    continue;
+                }
+            }
             let (name, active) = loaded_name(&file);
             let supported = match vise_ext {
                 Some(ext) => ext_is(name, ext),
                 None => native_kind(name).is_some(),
             };
             if (parked && !active) || !supported || !safe_name(name) {
-                continue;
-            }
-            let path = entry.path();
-            let meta =
-                metadata(&path)?.context("Mod disappeared during scan. Refresh the list.")?;
-            if !meta.is_file() {
                 continue;
             }
             *counts.entry(name.to_lowercase()).or_insert(0_usize) += 1;
@@ -362,7 +384,11 @@ fn scan(dir: &Path, vise_ext: Option<&str>) -> Result<Vec<ViseItem>> {
                 conflict: false,
             });
         }
+        Ok(())
     }
+    // Preserve `.disabled` VISE scanning: files below a .disabled directory
+    // are disabled while every other nested directory is scanned.
+    visit(dir, false, vise_ext, 0, &mut items, &mut counts)?;
     for item in &mut items {
         item.conflict = counts[&item.name.to_lowercase()] > 1;
     }
@@ -387,8 +413,8 @@ fn native_folders(
         Ok(None) => (),
     }
     if !config.paths.larp_exe.as_os_str().is_empty() {
-        let default = runner(config).and_then(|dir| {
-            let path = dir.join("mods");
+        let default = runner(config).and_then(|_| {
+            let path = crate::home::root_from_config(config).join("mods");
             let exists = check_dir(&path)?;
             Ok(ModFolder {
                 path,
@@ -807,7 +833,8 @@ pub fn open_target(config: &Config, kind: &str) -> Result<PathBuf> {
             if let Some(id) = active_custom_title(config) {
                 crate::titles::mods_dir(&config.paths.data_dir, &id)
             } else {
-                runner(config)?.join("mods")
+                runner(config)?;
+                crate::home::root_from_config(config).join("mods")
             }
         }
         "extra" => {

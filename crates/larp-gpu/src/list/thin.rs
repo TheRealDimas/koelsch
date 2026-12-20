@@ -1239,6 +1239,12 @@ fn trace_us() -> u64 {
 /// `Pool::Bind` / allocator VRAM.
 const BACKS_MOST: usize = 48;
 
+/// Shells that hold nothing at all (no host list, a cleared draw state) are
+/// kept past [`BACKS_MOST`]: gameplay records well over a hundred lists a
+/// frame, and each one thrown away is a draw state built again on a
+/// translator. They pin neither card memory nor title resources.
+const BACKS_PRISTINE_MOST: usize = 160;
+
 /// Lists of ours no recording uses, split by host command list type:
 /// `[0]` direct, `[1]` compute (`kind == 2`).
 static BACKS: [Mutex<Vec<usize>>; 2] = [Mutex::new(Vec::new()), Mutex::new(Vec::new())];
@@ -1682,11 +1688,11 @@ impl Recording {
                 // Left in the middle.
                 super::close(inner.back as This);
             }
-            super::release_back(inner.back as This);
+            let most = if super::release_back(inner.back as This) { BACKS_PRISTINE_MOST } else { BACKS_MOST };
             let pool = usize::from(compute_for(self.kind));
             let keep = {
                 let mut backs = held(&pools[pool]);
-                (backs.len() < BACKS_MOST).then(|| backs.push(inner.back)).is_some()
+                (backs.len() < most).then(|| backs.push(inner.back)).is_some()
             };
             if !keep {
                 // SAFETY: `back_list` made it with `Box::into_raw`; nobody uses it.
@@ -4725,6 +4731,40 @@ mod upload_tests {
         assert!(super::BACKS_MOST * 2 <= 96);
     }
 
+    #[test]
+    fn only_shells_that_hold_nothing_are_kept_past_the_limit() {
+        let pools = Default::default();
+        let retire = |back: Box<List>| {
+            let mut recording = super::Recording::new(0);
+            let inner = recording.inner.get_mut().unwrap();
+            inner.closed = true;
+            inner.back = Box::into_raw(back) as usize;
+            recording.retire_back(&pools);
+        };
+        let kept = || super::held(&pools[usize::from(compute_for(0))]).len();
+        for _ in 0..super::BACKS_MOST + 20 {
+            let mut back = back_list_boxed(0);
+            // Its state was used, or its tables given back.
+            back.recorded.get_mut().unwrap().tables_done();
+            retire(back);
+        }
+        assert_eq!(kept(), super::BACKS_MOST);
+        for _ in 0..super::BACKS_PRISTINE_MOST {
+            let mut back = back_list_boxed(0);
+            // A submission took the recording and left a cleared state.
+            let list = back.recorded.get_mut().unwrap();
+            list.pristine = false;
+            list.taken = true;
+            drop(list.take_payload());
+            retire(back);
+        }
+        assert_eq!(kept(), super::BACKS_PRISTINE_MOST);
+        for addr in super::held(&pools[usize::from(compute_for(0))]).drain(..) {
+            // SAFETY: the isolated pool owns each returned shell exactly once.
+            unsafe { drop(Box::from_raw(addr as *mut List)) }
+        }
+    }
+
     fn drop_and_reclaim_back(back: Box<List>) -> Box<List> {
         let mut recording = super::Recording::new(0);
         let addr = Box::into_raw(back) as usize;
@@ -4773,13 +4813,15 @@ mod upload_tests {
         use windows::core::Interface;
         let pools = Default::default();
         let host = crate::host::host().expect("D3D12 host");
-        let mut native = host.new_closed_list_for(false).unwrap();
+        let mut native = Box::new(host.new_closed_list_for(false).unwrap());
         let identity = native.list.as_raw();
         for _ in 0..200 {
             let mut recording = super::Recording::new(0);
             let mut back = back_list_boxed(0);
             native.open();
-            back.recorded.get_mut().unwrap().host = Some(HostLease::new(native));
+            let list = back.recorded.get_mut().unwrap();
+            list.host = Some(HostLease::new(native));
+            list.pristine = false;
             recording.inner.get_mut().unwrap().back = Box::into_raw(back) as usize;
             recording.abandoned.store(true, super::Relaxed);
             recording.retire_back(&pools);
@@ -4819,7 +4861,7 @@ mod upload_tests {
             let address = bytes.as_ptr() as u64;
             let shadow = crate::shadow::find(address, 4).unwrap();
             let mut back = closed_list();
-            let host = HostLease::new(device.new_list().unwrap());
+            let host = HostLease::new(Box::new(device.new_list().unwrap()));
             let slab = host.card_constants_at(&shadow, address, 4).unwrap();
             assert!(!host.released());
             back.recorded.get_mut().unwrap().host = Some(host);

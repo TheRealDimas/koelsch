@@ -410,7 +410,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'nvidiaDirectQueuePso',
     label: 'NVAPI Direct Queue & PSO Cache Overrides',
-    description: 'Forces padded copy/direct transfers and bypasses driver shader stutters.',
+    description: 'Applies padded copy/direct queue transfers while keeping cached shader and PSO blobs reusable.',
     control: 'toggle',
     tab: 'nvidia',
   },

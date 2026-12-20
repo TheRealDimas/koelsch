@@ -1,7 +1,7 @@
 import { state } from './state'
 
-// The backend validates folders, but does not inspect a cache at startup.
-// Only a completed, non-legacy run for these inputs can establish readiness.
+// Readiness comes from the completed current run or from persisted shader and
+// pipeline cache records read by the launcher at startup.
 function preparationPaths(): string {
   const { gameDir, larpExe, dataDir, cacheDir, shaderReplace } = state.config.paths
   return JSON.stringify([gameDir, larpExe, dataDir, cacheDir, shaderReplace])
@@ -18,7 +18,9 @@ let preparedInputs: string | undefined
 let launchAfter = false
 
 function shadersReady(): boolean {
-  return !!preparedInputs && preparedInputs === preparationInputs()
+  if (!!preparedInputs && preparedInputs === preparationInputs()) return true
+  const counts = state.cacheCounts ?? state.boot?.cacheCounts
+  return (counts?.translatedShaders ?? 0) > 0 && (counts?.pipelineRecords ?? 0) > 0
 }
 
 function activeReadyPipelines(): number | null {
@@ -28,7 +30,10 @@ function activeReadyPipelines(): number | null {
   }
   const game = normalize(state.config.paths.gameDir)
   const copy = (state.config.library ?? []).find(item => normalize(item.path ?? '') === game)
-  return copy?.shaders === 'ready' ? copy.pipelines ?? 0 : null
+  if (copy?.shaders === 'ready') return copy.pipelines ?? 0
+  const counts = state.cacheCounts ?? state.boot?.cacheCounts
+  if ((counts?.translatedShaders ?? 0) > 0 && (counts?.pipelineRecords ?? 0) > 0) return counts?.pipelineRecords ?? 0
+  return null
 }
 
 /** Pipelines from the current preparation or the active stored copy, if ready. */

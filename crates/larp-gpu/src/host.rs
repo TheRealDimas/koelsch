@@ -10253,7 +10253,7 @@ impl Host {
     }
 
     fn open_prelude(&self, queue: usize, prelude: &mut Vec<PreludeWork<CardFill>>) -> SubmissionTail<'static> {
-        let compute = queue == crate::queues::COMPUTE && crate::queues::async_compute();
+        let compute = queue == crate::queues::COMPUTE && crate::queues::compute_on_own_queue();
         let Some(small) = self.small_list_for(compute) else {
             fail(format_args!("no host list for the submission prelude"));
         };
@@ -14752,10 +14752,24 @@ impl HostList {
     /// submission finished (a host list is submitted again only after
     /// that), and with the list closed.
     pub(crate) fn reset(&self) {
+        self.reset_for_recording(false);
+    }
+
+    /// `spare` is valid only straight from the idle pool (release joined the
+    /// close and cleared the recording) or fresh closed construction. A closed
+    /// list without an allocator alone is insufficient: repeats can be marked.
+    pub(crate) fn reset_for_recording(&self, spare: bool) {
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
-        self.finish_pending_close();
-        self.clear();
+        if spare {
+            debug_assert!(self.released());
+            debug_assert_eq!(self.repeat.load(Ordering::Relaxed), 0);
+            debug_assert_eq!(self.dirty.load(Ordering::Relaxed), 0);
+            self._alive.used();
+        } else {
+            self.finish_pending_close();
+            self.clear();
+        }
         self.open();
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);

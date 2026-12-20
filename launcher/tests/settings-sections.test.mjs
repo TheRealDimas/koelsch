@@ -78,7 +78,7 @@ test('NVIDIA RTX lists all 15 feature switches with their explanations', () => {
     ['nvidiaMegaGeometry', 'RTX Mega Geometry', 'Updates complex ray-tracing meshes incrementally instead of rebuilding them every frame.'],
     ['nvidiaOmmDmm', 'Opacity Micromaps (OMM) & Displaced Micro-Meshes (DMM)', 'Speeds up ray-traced foliage, fences, and fine geometry.'],
     ['nvidiaSer', 'Shader Execution Reordering (SER)', 'Regroups divergent ray-tracing and RDNA2-translated shader threads for smoother frame times.'],
-    ['nvidiaDirectQueuePso', 'NVAPI Direct Queue & PSO Cache Overrides', 'Forces padded copy/direct transfers and bypasses driver shader stutters.'],
+    ['nvidiaDirectQueuePso', 'NVAPI Direct Queue & PSO Cache Overrides', 'Applies padded copy/direct queue transfers while keeping cached shader and PSO blobs reusable.'],
     ['nvidiaDrsAutoTuning', 'NVAPI Driver Settings (DRS) Auto-Tuning', 'Automatically configures optimal shader cache and low-latency driver profiles on launch.'],
     ['nvidiaFastClearDepthBounds', 'NVAPI Fast-Clear & Depth Bounds Extensions', 'Skips shading pixels outside light volumes for faster night and neon scenes.'],
     ['nvidiaAsyncPriority', 'NVAPI Async Compute & Copy Queue Priority', 'Prevents background compute tasks from stalling frame presentation or causing cloth flicker.'],

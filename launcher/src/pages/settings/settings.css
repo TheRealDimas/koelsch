@@ -212,6 +212,10 @@ html[dir="rtl"] #pane .settings-tools .search-wrap kbd { direction: inherit; }
   padding: 1px 7px;
 }
 .folder-manager-empty { margin: 0; font-size: 12px; color: var(--fg-muted); line-height: 1.4; }
+.home-tree-mode { font-size: 10.5px; font-weight: 650; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1px 7px; }
+.home-tree-root-row { background: color-mix(in srgb, var(--surface) 75%, transparent); }
+.home-tree-row .folder-manager-meta span { overflow-wrap: anywhere; }
+.home-tree-summary { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: var(--fg-muted); }
 @media (max-width: 560px) {
   .folder-manager-item-actions { inline-size: 100%; justify-content: flex-end; }
 }

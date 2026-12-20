@@ -49,14 +49,12 @@ pub(crate) fn release_shader_name(name: &str) -> bool {
 /// mixed into VODKA's `shader-replace/`).
 pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
     let mut audit = ShaderPackAudit::default();
-    let Ok(entries) = fs::read_dir(dir) else {
+    // Walk every subdirectory (for example `nvidia-od/`) so foreign or
+    // shipped .dxil files are counted wherever they live in the pack.
+    let files = crate::home::files(dir);
+    if !dir.is_dir() {
         return audit;
-    };
-    let files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
+    }
     // Dev checkouts pointing directly at `shaders/replace` contain `.hlsl` sources.
     if files.iter().any(|p| {
         p.extension()
@@ -72,7 +70,14 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
             continue;
         };
         let lower = name.to_ascii_lowercase();
-        if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok() {
+        let relative = path
+            .strip_prefix(dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let is_shadow = relative == SHADOW_OD.to_ascii_lowercase();
+        if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok() || is_shadow {
             audit.shipped_files += 1;
             audit.missing.remove(name);
         } else if lower == ".shader-pack-version" || release_shader_name(&lower) {

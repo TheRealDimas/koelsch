@@ -3,6 +3,7 @@
 mod bindings;
 mod budget;
 mod config;
+mod home;
 mod cpu;
 mod diagnostics;
 mod first_run;
@@ -92,6 +93,7 @@ struct Bootstrap {
     definitions: Vec<settings::Definition>,
     notice: Option<String>,
     startup_status: Option<serde_json::Value>,
+    cache_counts: home::ScanCounts,
 }
 
 #[tauri::command]
@@ -123,6 +125,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
         Ok(config) => (config, None),
         Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
     };
+    let cache_counts = home::cache_counts(&config.paths.cache_dir);
     Ok(Bootstrap {
         platform: platform::capabilities(&state.base, &config),
         first_run: first_run && notice.is_none(),
@@ -135,6 +138,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
         definitions: settings::definitions(),
         notice,
         startup_status: state.session.lock().unwrap().take_status(),
+        cache_counts,
     })
 }
 
@@ -694,9 +698,15 @@ fn stop_process(state: State<'_, Launcher>) -> Reply<()> {
 }
 
 #[tauri::command]
-async fn runtime_status(larp_exe: PathBuf) -> Reply<Vec<runtimes::Status>> {
+async fn runtime_status(
+    state: State<'_, Launcher>,
+    larp_exe: PathBuf,
+) -> Reply<Vec<runtimes::Status>> {
+    let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-        let root = platform::validate_runtime(&larp_exe).and_then(|_| process::runtime_dir(&larp_exe)).ok();
+        let root = platform::validate_runtime(&larp_exe)
+            .ok()
+            .map(|_| home::runtimes_dir(&state.base));
         runtimes::list(root.as_deref())
     })
     .await
@@ -715,7 +725,9 @@ fn runtime_operation(
         !state.runner.busy(),
         "Stop the current LARP operation before installing runtimes"
     );
-    let root = process::runtime_dir(exe)?;
+    platform::validate_runtime(exe)?;
+    let root = home::runtimes_dir(&state.base);
+    fs::create_dir_all(&root)?;
     let _installation = instance::lock_install(&root)?;
     action(&root)?;
     Ok(runtimes::list(Some(&root)))
@@ -801,10 +813,70 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
 ];
 
-/// The folder `koelsch.exe` runs from (its runtimes, the MFG ini), or the
-/// launcher's own folder when koelsch.exe is not chosen yet.
-fn runtime_root(state: &Launcher, config: &Config) -> PathBuf {
-    process::runtime_dir(&config.paths.larp_exe).unwrap_or_else(|_| state.base.clone())
+/// The runtime folder under KOELSCH_HOME (its DLSS/FSR/D3D12 packages and
+/// the MFG ini).
+fn runtime_root(state: &Launcher, _config: &Config) -> PathBuf {
+    home::runtimes_dir(&state.base)
+}
+
+fn home_tree_for(state: &Launcher, config: &Config) -> home::HomeTree {
+    let runtime = home::runtimes_dir(&state.base);
+    home::tree_from(config, &state.base, &runtime)
+}
+
+#[tauri::command]
+async fn cache_counts(config: Config) -> Reply<home::ScanCounts> {
+    async_runtime::spawn_blocking(move || Ok(home::cache_counts(&config.paths.cache_dir)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn home_tree(state: State<'_, Launcher>, config: Config) -> Reply<home::HomeTree> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || Ok(home_tree_for(&state, &config)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn rescan_home(state: State<'_, Launcher>, config: Config) -> Reply<home::HomeTree> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let mut tree = home_tree_for(&state, &config);
+        reply(home::rescan(&mut tree))?;
+        Ok(tree)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn open_home_folder(
+    state: State<'_, Launcher>,
+    config: Config,
+    folder: String,
+) -> Reply<()> {
+    reply((|| {
+        let tree = home_tree_for(&state, &config);
+        let path = match folder.as_str() {
+            "root" => tree.root,
+            "cache" => tree.cache,
+            "shaders" => tree.shaders,
+            "textures" => tree.textures,
+            "pipelines" => tree.pipelines,
+            "data" => tree.data,
+            "saves" => tree.saves,
+            "runtimes" => tree.runtimes,
+            "shaderReplace" | "shader-replace" => tree.shader_replace,
+            "mods" => tree.mods,
+            "crashes" => tree.crashes,
+            "benchmarks" => tree.benchmarks,
+            _ => anyhow::bail!("Unknown KOELSCH folder"),
+        };
+        fs::create_dir_all(&path)?;
+        open_directory(&path)
+    })())
 }
 
 // The NVIDIA check runs the nvprofile command, which can save driver settings.
@@ -1178,6 +1250,7 @@ fn startup_failure(app: &AppHandle, error: anyhow::Error) {
 
 fn setup_launcher(app: &AppHandle) -> Result<()> {
     let base = platform::base_dir(&shortcut::launcher_path(app)?, || Ok(app.path().app_config_dir()?))?;
+    home::migrate_legacy(&base);
     app.manage(Launcher::new(base));
     instance::enter(app)?;
     if platform::UPDATES { updater::cleanup_old_launcher(); }
@@ -1272,6 +1345,10 @@ fn main() {
             open_logs,
             open_cache,
             clear_prewarm_cache,
+            cache_counts,
+            home_tree,
+            rescan_home,
+            open_home_folder,
             list_mods,
             check_mods_dir,
             toggle_mod,
@@ -1325,7 +1402,9 @@ fn release_only_reuses_an_existing_legacy_configuration() {
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("launcher-config.json").is_file()
+    dir.join("portable.txt").is_file()
+        || dir.join("data").is_dir()
+        || dir.join("launcher-config.json").is_file()
         || dir.join("koelsch-portable.txt").is_file()
         || dir.join("vodka-portable.txt").is_file()
 }

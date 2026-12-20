@@ -36,7 +36,8 @@ import { renderFitHint } from '../vram-fit'
 import { firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
 import { refreshLibraryBadges, renderLibrary } from './library'
 import { hydrateLibraryArt } from '../libraryArt'
-import { renderPrewarm, updatePrewarmProgress } from '../prewarm'
+import { renderPrewarm } from '../prewarm'
+import { progressValues, setLogsProgressCleared, updatePrewarmProgress } from '../progress'
 
 function resetLiveMetrics(kind: ProcessKind): void {
   state.telemetry = { startedAt: Date.now(), fps: null, frameMs: null }
@@ -53,8 +54,8 @@ function ingestLogMetrics(line: LogLine): void {
     updateFrameMetrics(state.telemetry, text)
   }
   if (state.process?.active && state.process.kind === 'shaders' && state.shaderStats.ingest(text)) {
+    if (typeof setLogsProgressCleared === 'function') setLogsProgressCleared(false)
     updateShaderDrawer()
-    if (typeof updatePrewarmProgress === 'function') updatePrewarmProgress()
   }
 }
 
@@ -93,10 +94,12 @@ function updateShaderDrawer(): void {
 
   const label = el('shader-counter-label')
   if (label) label.textContent = t(state.shaderStats.label)
-  const done = state.process.done ?? state.shaderStats.done
-  const total = state.process.total ?? state.shaderStats.total
+  // Use the same stage-aware values as the Play and Logs progress panels.
+  const synced = typeof progressValues === 'function' ? progressValues() : null
+  const done = synced ? synced.done : state.process.done ?? state.shaderStats.done
+  const total = synced ? synced.total : state.process.total ?? state.shaderStats.total
   const hasDeterminate = done != null && total != null && total > 0
-  const pct = hasDeterminate ? Math.min(100, Math.round((Math.min(done, total) / total) * 100)) : null
+  const pct = synced ? synced.pct : hasDeterminate ? Math.min(100, Math.round((Math.min(done, total) / total) * 100)) : null
 
   if (msgEl) {
     if (hasDeterminate) {
@@ -110,12 +113,20 @@ function updateShaderDrawer(): void {
   }
 
   if (pctEl) pctEl.textContent = pct != null ? `${pct}%` : '…'
+  const counts = el('shader-counts')
+  if (counts) {
+    counts.textContent = done != null && total != null
+      ? t('{0} / {1}', done.toLocaleString(getLanguage()), total.toLocaleString(getLanguage()))
+      : ''
+  }
   const eta = el('shader-eta')
   if (eta) {
     const elapsed = state.telemetry.startedAt ? Date.now() - state.telemetry.startedAt : 0
-    eta.textContent = hasDeterminate && done > 0 && done < total && elapsed > 0
-      ? t('About {0} left', formatDuration(Math.ceil(elapsed * (total - done) / done / 1000) * 1000))
-      : hasDeterminate && done >= total ? t('Finishing…') : t('Estimating…')
+    const etaMs = synced ? synced.etaMs : hasDeterminate && done > 0 && done < total && elapsed > 0
+      ? elapsed * (total - done) / done : null
+    eta.textContent = pct === 100
+      ? t('Finishing…')
+      : etaMs != null ? t('About {0} left', formatDuration(Math.ceil(etaMs / 1000) * 1000)) : t('Estimating…')
   }
   if (track && fill) {
     if (pct == null) track.removeAttribute('aria-valuenow')

@@ -10,6 +10,7 @@ import { ShaderStats } from './shaderStats'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
 import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
+import { refreshHomeTree } from './pages/settings/folders'
 import { editShortcut, setWindowPreference } from './pages/settings-launcher-rows'
 import {
   commitCapturedKey,
@@ -21,7 +22,7 @@ import {
   refreshBindings,
 } from './pages/keybinds'
 import { appendLogs, refreshLogs, setAutoScroll, showProcessResult } from './pages/logs'
-import { changeMods, refreshMods, setMod } from './pages/mods'
+import { changeMods, redrawMods, refreshMods, setMod } from './pages/mods'
 import {
   ingestLogMetrics,
   resetLiveMetrics,
@@ -33,7 +34,8 @@ import { activeConsoleProfile, applyConsoleProfile, applyHandheldProfile, applyP
 import { applyHandheldUi, initHandheld, updateHandheldPill, handheldOnBattery } from './handheld'
 import { clearTrimUndo } from './vram-fit'
 import { focusActiveCopy, pathKey } from './pages/library'
-import { copyNeedsPrewarm, prewarmLevel, prewarmMode, updatePrewarmProgress } from './prewarm'
+import { copyNeedsPrewarm, prewarmLevel, prewarmMode } from './prewarm'
+import { updatePrewarmProgress } from './progress'
 import { refreshSaveSources } from './pages/saves'
 import {
   selectSettingsSection,
@@ -91,6 +93,7 @@ import {
   type Bootstrap,
   type Config,
   type Hardware,
+  type HomeTreeCounts,
   type LaunchOptions,
   type LogFilter,
   type Paths,
@@ -455,6 +458,9 @@ async function finishPrewarm(): Promise<void> {
     state.prewarmPaused = false
   }
   if (!recordFailed) {
+    try {
+      state.cacheCounts = await invoke<HomeTreeCounts>('cache_counts', { config: state.config })
+    } catch {}
     if (cancelled) {
       state.prewarmQueue = []
       setNotice(t('Operation canceled'))
@@ -545,6 +551,20 @@ function wireEvents(): void {
       } else if (button.dataset.libraryAction) {
         state.capturingBind = null
         await runLibraryAction(button.dataset.libraryAction, button.dataset.path ?? '')
+      } else if (button.dataset.homeAction) {
+        state.capturingBind = null
+        if (button.dataset.homeAction === 'rescan') {
+          const ok = await refreshHomeTree(true)
+          if (!ok) setNotice('Could not rescan the KOELSCH directory tree.', true)
+          else setNotice('Rescanned KOELSCH directory tree.')
+        } else if (button.dataset.homeAction === 'open') {
+          try {
+            await invoke<void>('open_home_folder', { config: state.config, folder: button.dataset.homeFolder ?? 'root' })
+          } catch (error) {
+            setNotice(String(error), true)
+          }
+        }
+        if (state.tab === 'Settings' && state.settingsTab === 'folders') drawSettingsTabContent()
       } else if (button.dataset.librarySort) {
         state.librarySort = button.dataset.librarySort === 'name' ? 'name' : 'recent'
         renderPane()
@@ -955,7 +975,7 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   state.process = payload
   const prewarmRun = !!state.prewarmPath && state.process.kind === 'shaders'
-  if (state.tab === 'Mods' && wasActive !== state.process.active) renderPane()
+  if (state.tab === 'Mods' && wasActive !== state.process.active) redrawMods()
   if (state.process.active && !wasActive) {
     resetLiveMetrics(state.process.kind)
     if (state.process.kind === 'shaders' && !prewarmRun) beginPreparation()
@@ -985,6 +1005,7 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
     }
   }
   if (state.firstRunPending && wasActive !== state.process.active) firstRunProcessChanged()
+  if (typeof updatePrewarmProgress === 'function') updatePrewarmProgress()
   updateChrome()
   if (prewarmDone) void finishPrewarm()
   if (autoPlay) void launchProcess('play')
@@ -994,6 +1015,7 @@ async function main(): Promise<void> {
   // Quick play can already be running or finishing as the UI opens.
   const deliverStartupStatus = await listenForProcessStatus(handleProcessStatus)
   state.boot = await invoke<Bootstrap>('bootstrap')
+  state.cacheCounts = state.boot.cacheCounts
   state.config = state.boot.config.linux ? structuredClone(state.boot.config) : state.boot.config
   state.config.rememberWindowState ??= true
   state.firstRunPending = state.boot.firstRun

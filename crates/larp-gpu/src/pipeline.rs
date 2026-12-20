@@ -1564,8 +1564,8 @@ pub fn worker_builder() -> std::thread::Builder {
 }
 
 /// Marks an offline preparation worker (`prepare-shaders`, Prewarm, or an
-/// offline translation batch). Its compiled pipeline blobs wait briefly
-/// (100 ms) for room in the writers' queue so they flush to disk instead of
+/// offline translation batch). Its compiled pipeline blobs wait up to five
+/// seconds for room in the writers' queue so they flush to disk instead of
 /// being dropped and compiled again.
 pub fn mark_offline_worker() {
     blobs::waits_briefly_for_room();

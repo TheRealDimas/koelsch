@@ -954,6 +954,20 @@ fn said(call: &'static str, result: i32) {
     }
 }
 
+fn parse_markers_opt(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
+    })
+}
+
+/// Match NVIDIA Streamline's `sl_reflex.h` default and `recompdev/tequila`
+/// 0704de8a7e (GPL-3.0). Using markers for optimization is diagnostic opt-in.
+pub(crate) fn markers_to_optimize() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| parse_markers_opt(std::env::var("LARP_SL_REFLEX_MARKERS_OPT").ok().as_deref()))
+}
+
 /// Reflex's mode through Streamline: 0 off, 1 low latency, 2 with boost.
 /// False if Streamline refused it.
 pub(crate) fn reflex_mode(mode: u32) -> bool {
@@ -962,7 +976,7 @@ pub(crate) fn reflex_mode(mode: u32) -> bool {
         base: Base::new(Guid(0xf03af81a, 0x6d0b, 0x4902, [0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34]), 1),
         mode,
         frame_limit_us: 0,
-        use_markers_to_optimize: true,
+        use_markers_to_optimize: markers_to_optimize(),
         virtual_key: 0,
         id_thread: 0,
     };
@@ -1249,6 +1263,17 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::{dlss_int8_ini, dlss_int8_modes};
+
+    #[test]
+    fn reflex_marker_optimization_requires_explicit_opt_in() {
+        assert!(!super::parse_markers_opt(None));
+        for value in ["0", "false", "off", "", "unknown"] {
+            assert!(!super::parse_markers_opt(Some(value)), "{value:?}");
+        }
+        for value in ["1", "on", "ON", "true", "TRUE", " 1 "] {
+            assert!(super::parse_markers_opt(Some(value)), "{value:?}");
+        }
+    }
 
     #[test]
     fn multiplier_mask_does_not_define_residency() {

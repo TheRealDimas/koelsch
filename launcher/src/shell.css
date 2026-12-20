@@ -1939,6 +1939,18 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
   font-variant-numeric: tabular-nums;
 }
 
+.shader-counts {
+  min-width: 0;
+  margin-inline-end: auto;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 #play-after-label {
   display: flex;
   gap: 8px;

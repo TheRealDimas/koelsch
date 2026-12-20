@@ -14,6 +14,7 @@ import type { LaunchOptions, SettingsTab } from '../types'
 import { esc } from '../ui'
 import { type Page, views } from '../views'
 import { persistBindings } from './keybinds'
+import { refreshHomeTree } from './settings/folders'
 import { renderSection } from './settings/rows'
 import { settingsSections } from './settings/sections'
 import { filterRow, highlighted, searchTerms } from './settings/search'
@@ -265,6 +266,11 @@ function drawSettingsTabContent(): void {
   syncSettingsCounts()
   updateSyncPill()
   if (host.querySelector('[data-process], [data-runtime], [data-action="install-dlss-fg"]')) views.updateChrome()
+  if (state.tab === 'Settings' && state.settingsTab === 'folders' && !state.homeTree && !state.homeBusy) {
+    void refreshHomeTree().then(loaded => {
+      if (loaded && state.tab === 'Settings' && state.settingsTab === 'folders') drawSettingsTabContent()
+    })
+  }
 }
 
 export function selectSettingsSection(section: SettingsTab, selectTab: (tab: 'Settings') => void, path?: string): void {
@@ -275,6 +281,11 @@ export function selectSettingsSection(section: SettingsTab, selectTab: (tab: 'Se
   state.settingsTab = path ? 'folders' : section
   if (state.tab === 'Settings') drawSettingsTabContent()
   else selectTab('Settings')
+  if (state.settingsTab === 'folders' && !state.homeTree && !state.homeBusy) {
+    void refreshHomeTree().then(loaded => {
+      if (loaded && state.tab === 'Settings' && state.settingsTab === 'folders') drawSettingsTabContent()
+    })
+  }
   const canvas = el('canvas')
   if (canvas) canvas.scrollTop = 0
   if (path) focusPath(path)

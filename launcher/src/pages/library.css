@@ -629,17 +629,46 @@
 
 .copy-empty {
   display: flex;
-  grid-column: 1 / -1;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 26px 18px;
-  border: 1px dashed rgb(196 228 200 / 24%);
+  align-self: stretch;
+  min-width: 0;
+  min-height: 100%;
+  padding: 20px 14px;
+  border: 1px dashed rgb(196 228 200 / 28%);
   border-radius: 12px;
   background: linear-gradient(145deg, rgb(26 80 31 / 32%), rgb(8 25 11 / 46%));
   color: #a9b9ad;
+  font: inherit;
   text-align: center;
+  cursor: pointer;
+  appearance: none;
+  transition: transform 170ms var(--ease), border-color 170ms var(--ease), background 170ms var(--ease), box-shadow 170ms var(--ease);
+}
+
+.copy-grid > .copy-empty:only-child {
+  grid-column: 1 / -1;
+  min-height: 170px;
+  padding: 28px 18px;
+}
+
+.copy-empty:hover:not(:disabled) {
+  transform: translateY(-3px);
+  border-color: rgb(206 247 211 / 58%);
+  background: linear-gradient(145deg, rgb(32 104 38 / 46%), rgb(10 34 15 / 56%));
+  box-shadow: 0 14px 24px rgb(0 0 0 / 34%), 0 0 22px rgb(40 180 52 / 14%);
+}
+
+.copy-empty:focus-visible {
+  outline: 2px solid #f0d184;
+  outline-offset: 3px;
+}
+
+.copy-empty:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .copy-empty-plus {
@@ -753,6 +782,14 @@
   }
 
   .copy-card:hover .copy-select.disc-case:not(:disabled) {
+    transform: none;
+  }
+
+  .copy-empty {
+    transition: none;
+  }
+
+  .copy-empty:hover:not(:disabled) {
     transform: none;
   }
 }

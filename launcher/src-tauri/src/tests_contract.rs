@@ -46,11 +46,8 @@ pub(crate) fn isolated(setup: impl FnOnce(&mut Command, &Path), check: impl FnOn
     let mut child = Command::new(exe);
     child.current_dir(root.join("work")).env(FIXTURE, root);
     for (key, _) in env::vars_os() {
-        if key
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("LARP_")
-        {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        if name.starts_with("LARP_") || name.starts_with("KOELSCH_") {
             child.env_remove(key);
         }
     }
@@ -322,7 +319,7 @@ fn initial_paths_distinguish_working_directory_portable_and_base() {
                     game_dir: game.clone(),
                     larp_exe: install.join("koelsch.exe"),
                     bindings: game.join("bindings.ini"),
-                    data_dir: game.join("data"),
+                    data_dir: install.join("data"),
                     cache_dir: install.join("cache"),
                     ..Paths::default()
                 }

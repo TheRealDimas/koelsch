@@ -41,6 +41,7 @@
 //! whose driver has no such database, nor where the driver is not NVIDIA's.
 
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 
 /// NVAPI's driver settings functions, by their numbers for
 /// `nvapi_QueryInterface` (`nvapi_interface.h`).
@@ -60,6 +61,12 @@ const GET_SETTING: u32 = 0x73BF_8338;
 /// `0x8000_0000`, so setting 1024 MiB as a bit would ask for 3 GiB.
 const SETTING: u32 = 0x001A_BC0F;
 const NEEDED: u32 = 0x4000_0000;
+
+/// Standard NVIDIA Shader Cache Size DRS setting used when [`SETTING`] is not
+/// exposed by the installed driver (621.47 answers `NVAPI_SETTING_NOT_FOUND`
+/// / -160). The official header also names the setting `0x00AC8497`
+/// ([`CACHE_SIZE`]), tried next if this id is unknown too.
+const PS_SHADERDISKCACHE_MAX_SIZE: u32 = 0x0026_3603;
 
 /// DRS settings written when `LARP_DRS_AUTO_TUNING=1`: an unlimited shader
 /// cache and Low Latency Mode "On" (one pre-rendered frame, ULL enabled off).
@@ -173,6 +180,15 @@ pub struct Tuned {
     pub now: u32,
 }
 
+/// The fallback used when the driver does not expose the shader heap setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// The standard Shader Cache Size DRS setting was used instead.
+    ShaderCacheSize { id: u32, before: Option<u32>, now: u32 },
+    /// Neither DRS setting was exposed; the user-mode shader cache was cleaned.
+    UserCache { path: String, removed: u64 },
+}
+
 /// What [`write`] found or did.
 pub struct Done {
     /// The program was in no profile and was put into [`PROFILE`].
@@ -182,10 +198,13 @@ pub struct Done {
     pub now: u32,
     /// Auto-tuning settings written with this call.
     pub tuned: Vec<Tuned>,
+    /// Set when [`SETTING`] was unavailable and a fallback was applied.
+    pub fallback: Option<Fallback>,
 }
 
 /// Why [`write`] did not finish: the step, and NVAPI's status where a call
 /// refused (0 otherwise).
+#[derive(Debug)]
 struct Refused {
     why: String,
     status: i32,
@@ -333,6 +352,11 @@ fn raised_heap(before: u32) -> u32 {
 /// heap of at least [`NEEDED`], through `api`; with `auto_tune` also writes
 /// [`TUNING`].
 fn write(api: &Api, auto_tune: bool) -> Result<Done, Refused> {
+    let cache = user_cache_dir();
+    write_with(api, auto_tune, cache.as_deref())
+}
+
+fn write_with(api: &Api, auto_tune: bool, user_cache: Option<&Path>) -> Result<Done, Refused> {
     let path = std::env::current_exe().map_err(|e| format!("the program's path: {e}"))?;
     let file = path.file_name().and_then(|n| n.to_str()).ok_or("the program's file name is not text")?;
     let mut full = path.to_str().and_then(text).ok_or("the program's path does not fit an NVAPI string")?;
@@ -380,26 +404,148 @@ fn write(api: &Api, auto_tune: bool) -> Result<Done, Refused> {
         ok(found, "NvAPI_DRS_FindApplicationByName")?;
     }
 
-    let before = get_dword(api, &session, profile, SETTING)?.unwrap_or(0);
-    let now = raised_heap(before);
-    if now != before {
-        set_dword(api, &session, profile, SETTING, now)?;
-    }
+    let mut changed = added;
+    let (before, now, fallback) = match apply_shader_heap(api, &session, profile)? {
+        Some((before, now)) => {
+            changed |= now != before;
+            (before, now, None)
+        }
+        None => match apply_fallback(api, &session, profile, user_cache)? {
+            AppliedFallback::CacheSize { id, before, now } => {
+                changed |= before != Some(now);
+                (before.unwrap_or(0), now, Some(Fallback::ShaderCacheSize { id, before, now }))
+            }
+            AppliedFallback::UserCache { path, removed } => {
+                (0, 0, Some(Fallback::UserCache { path, removed }))
+            }
+        },
+    };
     let mut tuned = Vec::new();
     if auto_tune {
         for &(id, value) in &TUNING {
             let before = get_dword(api, &session, profile, id)?;
-            if before != Some(value) {
-                set_dword(api, &session, profile, id, value)?;
-                tuned.push(Tuned { id, before, now: value });
+            if before == Some(value) {
+                continue;
+            }
+            match set_dword(api, &session, profile, id, value) {
+                Ok(()) => {
+                    tuned.push(Tuned { id, before, now: value });
+                    changed = true;
+                }
+                Err(e) if e.status == SETTING_NOT_FOUND => {
+                    tracing::debug!(
+                        setting = format_args!("{id:#010x}"),
+                        "NVIDIA driver profile: a DRS auto-tuning setting is not exposed by this driver"
+                    );
+                }
+                Err(e) => return Err(e),
             }
         }
     }
-    if added || now != before || !tuned.is_empty() {
+    if changed {
         // SAFETY: the session.
         ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings")?;
     }
-    Ok(Done { added, before, now, tuned })
+    Ok(Done { added, before, now, tuned, fallback })
+}
+
+/// Applies [`SETTING`], or `None` when the installed driver does not expose
+/// it (`NVAPI_SETTING_NOT_FOUND` from GetSetting or SetSetting).
+fn apply_shader_heap(
+    api: &Api,
+    session: &Session<'_>,
+    profile: Handle,
+) -> Result<Option<(u32, u32)>, Refused> {
+    match get_dword(api, session, profile, SETTING)? {
+        Some(before) => {
+            let now = raised_heap(before);
+            if now == before {
+                return Ok(Some((before, now)));
+            }
+            match set_dword(api, session, profile, SETTING, now) {
+                Ok(()) => Ok(Some((before, now))),
+                Err(e) if e.status == SETTING_NOT_FOUND => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        None => match set_dword(api, session, profile, SETTING, NEEDED) {
+            Ok(()) => Ok(Some((0, NEEDED))),
+            Err(e) if e.status == SETTING_NOT_FOUND => Ok(None),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+enum AppliedFallback {
+    CacheSize { id: u32, before: Option<u32>, now: u32 },
+    UserCache { path: String, removed: u64 },
+}
+
+/// Fallback when the driver no longer exposes the shader heap setting: raise
+/// the standard NVIDIA Shader Cache Size setting, or clean the user-mode
+/// shader cache when neither DRS setting is available.
+fn apply_fallback(
+    api: &Api,
+    session: &Session<'_>,
+    profile: Handle,
+    user_cache: Option<&Path>,
+) -> Result<AppliedFallback, Refused> {
+    for id in [PS_SHADERDISKCACHE_MAX_SIZE, CACHE_SIZE] {
+        if let Some(before) = get_dword(api, session, profile, id)? {
+            if before == UNLIMITED {
+                return Ok(AppliedFallback::CacheSize { id, before: Some(before), now: UNLIMITED });
+            }
+            match set_dword(api, session, profile, id, UNLIMITED) {
+                Ok(()) => return Ok(AppliedFallback::CacheSize { id, before: Some(before), now: UNLIMITED }),
+                Err(e) if e.status == SETTING_NOT_FOUND => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        match set_dword(api, session, profile, id, UNLIMITED) {
+            Ok(()) => return Ok(AppliedFallback::CacheSize { id, before: None, now: UNLIMITED }),
+            Err(e) if e.status == SETTING_NOT_FOUND => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (path, removed) = match user_cache {
+        Some(dir) => (dir.display().to_string(), clean_user_cache_dir(dir)),
+        None => (String::new(), 0),
+    };
+    Ok(AppliedFallback::UserCache { path, removed })
+}
+
+fn user_cache_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).map(|dir| dir.join("NVIDIA").join("DXCache"))
+}
+
+/// Removes the files in the user-mode NVIDIA DX shader cache folder once per
+/// cache folder (a marker beside it records the cleanup), so later launches
+/// keep newly prewarmed shader cache entries. Missing or unreadable folders
+/// are left alone.
+fn clean_user_cache_dir(dir: &Path) -> u64 {
+    let marker = dir.with_file_name(format!(
+        "{}.koelsch-cleaned",
+        dir.file_name().and_then(|name| name.to_str()).unwrap_or("DXCache")
+    ));
+    if marker.exists() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if !kind.is_file() {
+            continue;
+        }
+        if std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        let _ = std::fs::write(&marker, b"koelsch nvprofile cleaned this user shader cache\n");
+    }
+    removed
 }
 
 /// What [`ensure`] found or did.
@@ -436,7 +582,9 @@ fn ensure_with(auto_tune: bool) -> Outcome {
         Err(why) => return Outcome::NotHere(why),
     };
     match write(&api, auto_tune) {
-        Ok(done) if !done.added && done.before == done.now && done.tuned.is_empty() => Outcome::Set(done.now),
+        Ok(done) if done.fallback.is_none() && !done.added && done.before == done.now && done.tuned.is_empty() => {
+            Outcome::Set(done.now)
+        }
         Ok(done) => Outcome::Written(done),
         Err(Refused { why, status }) => Outcome::Refused { why, needs_administrator: status == INVALID_USER_PRIVILEGE },
     }
@@ -486,15 +634,34 @@ pub(crate) fn apply() {
         Outcome::Set(now) => {
             tracing::info!(%setting, value = format_args!("{now:#010x}"), "NVIDIA driver profile: the shader heap setting is set");
         }
-        Outcome::Written(Done { added, before, now, tuned }) => {
-            tracing::info!(
-                %setting,
-                before = format_args!("{before:#010x}"),
-                now = format_args!("{now:#010x}"),
-                program_added_to_profile = added.then_some(PROFILE),
-                "NVIDIA driver profile: the shader heap setting was written for this program; the driver may have read \
-                 the profile before this, the next start has it for certain"
-            );
+        Outcome::Written(Done { added, before, now, tuned, fallback }) => {
+            match fallback {
+                Some(Fallback::ShaderCacheSize { id, before: cache_before, now: cache_now }) => tracing::warn!(
+                    %setting,
+                    cache_setting = format_args!("{id:#010x}"),
+                    cache_before = cache_before.map(|value| format!("{value:#010x}")),
+                    cache_now = format_args!("{cache_now:#010x}"),
+                    program_added_to_profile = added.then_some(PROFILE),
+                    "NVIDIA driver profile: the shader heap setting is not exposed by this driver; the standard \
+                     shader cache size setting was written for this program instead"
+                ),
+                Some(Fallback::UserCache { path, removed }) => tracing::warn!(
+                    %setting,
+                    %path,
+                    removed,
+                    program_added_to_profile = added.then_some(PROFILE),
+                    "NVIDIA driver profile: the shader heap and standard shader cache DRS settings are not exposed \
+                     by this driver; cleaned the user-mode shader cache as a fallback"
+                ),
+                None => tracing::info!(
+                    %setting,
+                    before = format_args!("{before:#010x}"),
+                    now = format_args!("{now:#010x}"),
+                    program_added_to_profile = added.then_some(PROFILE),
+                    "NVIDIA driver profile: the shader heap setting was written for this program; the driver may have read \
+                     the profile before this, the next start has it for certain"
+                ),
+            }
             if !tuned.is_empty() {
                 let list = tuned
                     .iter()
@@ -552,12 +719,27 @@ pub fn command_with(drs_auto_tune: bool) -> i32 {
             }
             0
         }
-        Outcome::Written(Done { added, before, now, tuned }) => {
+        Outcome::Written(Done { added, before, now, tuned, fallback }) => {
             let profile = if added { format!(" in profile \"{PROFILE}\", the program added to it") } else { String::new() };
-            println!(
-                "NVIDIA driver profile: the shader heap setting written for {path}{profile} ({SETTING:#010x}: \
-                 {before:#010x} -> {now:#010x})"
-            );
+            match fallback {
+                Some(Fallback::ShaderCacheSize { id, before: cache_before, now: cache_now }) => {
+                    let cache_before = cache_before.map_or_else(|| "unset".to_owned(), |value| format!("{value:#010x}"));
+                    println!(
+                        "NVIDIA driver profile: shader heap setting {SETTING:#010x} is not exposed by this driver; \
+                         shader cache size setting {id:#010x} set for {path}{profile} ({cache_before} -> {cache_now:#010x})"
+                    );
+                }
+                Some(Fallback::UserCache { path: cache_path, removed }) => {
+                    println!(
+                        "NVIDIA driver profile: shader heap and shader cache DRS settings are not exposed by this \
+                         driver; cleaned {removed} user shader cache files in {cache_path} for {path}{profile}"
+                    );
+                }
+                None => println!(
+                    "NVIDIA driver profile: the shader heap setting written for {path}{profile} ({SETTING:#010x}: \
+                     {before:#010x} -> {now:#010x})"
+                ),
+            }
             for t in tuned {
                 let before = t.before.map_or_else(|| "unset".to_owned(), |v| format!("{v:#010x}"));
                 println!(
@@ -576,5 +758,234 @@ pub fn command_with(drs_auto_tune: bool) -> i32 {
                 1
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Fake {
+        primary: bool,
+        supported: HashSet<u32>,
+        values: HashMap<u32, u32>,
+        saved: bool,
+        sets: Vec<(u32, u32)>,
+    }
+
+    static STATE: Mutex<Option<Fake>> = Mutex::new(None);
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn reset(fake: Fake) {
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(fake);
+    }
+
+    fn take() -> Fake {
+        STATE.lock().unwrap_or_else(|e| e.into_inner()).take().expect("fake state")
+    }
+
+    fn supported(ids: &[u32]) -> Fake {
+        Fake { supported: ids.iter().copied().collect(), ..Fake::default() }
+    }
+
+    unsafe extern "C" fn fake_create_session(handle: *mut Handle) -> i32 {
+        unsafe { *handle = 1 as Handle };
+        0
+    }
+    unsafe extern "C" fn fake_destroy_session(_: Handle) -> i32 {
+        0
+    }
+    unsafe extern "C" fn fake_load_settings(_: Handle) -> i32 {
+        0
+    }
+    unsafe extern "C" fn fake_save_settings(_: Handle) -> i32 {
+        if let Some(fake) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            fake.saved = true;
+        }
+        0
+    }
+    unsafe extern "C" fn fake_create_profile(_: Handle, _: *mut Profile, out: *mut Handle) -> i32 {
+        unsafe { *out = 2 as Handle };
+        0
+    }
+    unsafe extern "C" fn fake_find_profile_by_name(_: Handle, _: *mut u16, out: *mut Handle) -> i32 {
+        unsafe { *out = 2 as Handle };
+        0
+    }
+    unsafe extern "C" fn fake_create_application(_: Handle, _: Handle, _: *mut Application) -> i32 {
+        0
+    }
+    unsafe extern "C" fn fake_find_application_by_name(
+        _: Handle,
+        _: *mut u16,
+        out: *mut Handle,
+        _: *mut Application,
+    ) -> i32 {
+        unsafe { *out = 2 as Handle };
+        0
+    }
+    unsafe extern "C" fn fake_set_setting(_: Handle, _: Handle, setting: *mut Setting) -> i32 {
+        let setting = unsafe { &*setting };
+        let (id, value) = (setting.id, setting.current.dword);
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(fake) = guard.as_mut() else { return SETTING_NOT_FOUND };
+        fake.sets.push((id, value));
+        if id == SETTING {
+            return if fake.primary { 0 } else { SETTING_NOT_FOUND };
+        }
+        if fake.supported.contains(&id) { 0 } else { SETTING_NOT_FOUND }
+    }
+    unsafe extern "C" fn fake_get_setting(_: Handle, _: Handle, id: u32, out: *mut Setting) -> i32 {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(fake) = guard.as_mut() else { return SETTING_NOT_FOUND };
+        let exposed = if id == SETTING { fake.primary } else { fake.supported.contains(&id) };
+        if !exposed {
+            return SETTING_NOT_FOUND;
+        }
+        let value = fake.values.get(&id).copied().unwrap_or(0);
+        let out = unsafe { &mut *out };
+        out.kind = 0;
+        out.current.dword = value;
+        0
+    }
+
+    fn api() -> Api {
+        Api {
+            create_session: fake_create_session,
+            destroy_session: fake_destroy_session,
+            load_settings: fake_load_settings,
+            save_settings: fake_save_settings,
+            create_profile: fake_create_profile,
+            find_profile_by_name: fake_find_profile_by_name,
+            create_application: fake_create_application,
+            find_application_by_name: fake_find_application_by_name,
+            set_setting: fake_set_setting,
+            get_setting: fake_get_setting,
+        }
+    }
+
+    #[test]
+    fn fallback_id_is_the_standard_shader_cache_size_setting() {
+        assert_eq!(PS_SHADERDISKCACHE_MAX_SIZE, 0x0026_3603);
+        assert_eq!(UNLIMITED, u32::MAX);
+    }
+
+    #[test]
+    fn missing_shader_heap_falls_back_to_standard_shader_cache_size() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset(supported(&[PS_SHADERDISKCACHE_MAX_SIZE]));
+        let done = write_with(&api(), false, None).unwrap();
+        assert_eq!(
+            done.fallback,
+            Some(Fallback::ShaderCacheSize {
+                id: PS_SHADERDISKCACHE_MAX_SIZE,
+                before: Some(0),
+                now: UNLIMITED,
+            })
+        );
+        assert_eq!((done.before, done.now), (0, UNLIMITED));
+        let fake = take();
+        assert!(fake.saved);
+        assert!(fake.sets.contains(&(SETTING, NEEDED)), "the heap setting is tried first");
+        assert!(fake.sets.contains(&(PS_SHADERDISKCACHE_MAX_SIZE, UNLIMITED)));
+    }
+
+    #[test]
+    fn missing_alias_falls_back_to_the_official_cache_size_id() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset(supported(&[CACHE_SIZE]));
+        let done = write_with(&api(), false, None).unwrap();
+        assert_eq!(
+            done.fallback,
+            Some(Fallback::ShaderCacheSize { id: CACHE_SIZE, before: Some(0), now: UNLIMITED })
+        );
+        let fake = take();
+        assert!(fake.saved);
+        assert!(fake.sets.contains(&(CACHE_SIZE, UNLIMITED)));
+    }
+
+    #[test]
+    fn missing_drs_settings_clean_the_user_shader_cache() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset(Fake::default());
+        let root = std::env::temp_dir().join(format!("larp-nvprofile-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("keep")).unwrap();
+        std::fs::write(root.join("one.nvph"), b"one").unwrap();
+        std::fs::write(root.join("two.bin"), b"two").unwrap();
+        std::fs::write(root.join("keep").join("nested.nvph"), b"nested").unwrap();
+        let done = write_with(&api(), false, Some(&root)).unwrap();
+        assert_eq!(
+            done.fallback,
+            Some(Fallback::UserCache { path: root.display().to_string(), removed: 2 })
+        );
+        assert!(!root.join("one.nvph").exists());
+        assert!(!root.join("two.bin").exists());
+        assert!(root.join("keep").join("nested.nvph").is_file(), "subfolders are left alone");
+        let fake = take();
+        assert!(!fake.saved, "nothing was written to the driver profile");
+        // A later launch keeps newly prewarmed entries: the cleanup is one-time.
+        std::fs::write(root.join("three.nvph"), b"three").unwrap();
+        let again = write_with(&api(), false, Some(&root)).unwrap();
+        assert_eq!(
+            again.fallback,
+            Some(Fallback::UserCache { path: root.display().to_string(), removed: 0 })
+        );
+        assert!(root.join("three.nvph").is_file(), "the cache is not wiped on every launch");
+        let marker = root.with_file_name(format!(
+            "{}.koelsch-cleaned",
+            root.file_name().unwrap().to_str().unwrap()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn existing_shader_heap_is_still_used_when_exposed() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset(Fake { primary: true, ..Fake::default() });
+        let done = write_with(&api(), false, None).unwrap();
+        assert_eq!(done.fallback, None);
+        assert_eq!((done.before, done.now), (0, NEEDED));
+        let fake = take();
+        assert!(fake.saved);
+        assert_eq!(fake.sets, [(SETTING, NEEDED)]);
+
+        reset(Fake {
+            primary: true,
+            values: HashMap::from([(SETTING, 0x8000_0000)]),
+            ..Fake::default()
+        });
+        let done = write_with(&api(), false, None).unwrap();
+        assert_eq!(done.fallback, None);
+        assert_eq!((done.before, done.now), (0x8000_0000, 0x8000_0000));
+        let fake = take();
+        assert!(!fake.saved);
+        assert!(fake.sets.is_empty());
+    }
+
+    #[test]
+    fn fallback_cache_size_already_unlimited_is_not_rewritten() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset(Fake {
+            supported: HashSet::from([PS_SHADERDISKCACHE_MAX_SIZE]),
+            values: HashMap::from([(PS_SHADERDISKCACHE_MAX_SIZE, UNLIMITED)]),
+            ..Fake::default()
+        });
+        let done = write_with(&api(), false, None).unwrap();
+        assert_eq!(
+            done.fallback,
+            Some(Fallback::ShaderCacheSize {
+                id: PS_SHADERDISKCACHE_MAX_SIZE,
+                before: Some(UNLIMITED),
+                now: UNLIMITED,
+            })
+        );
+        let fake = take();
+        assert!(!fake.saved);
+        assert!(!fake.sets.contains(&(PS_SHADERDISKCACHE_MAX_SIZE, UNLIMITED)));
     }
 }

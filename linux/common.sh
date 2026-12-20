@@ -145,19 +145,17 @@ runner_paths() {
     [[ ${HOME:-} == /* ]] || die 'Set HOME to an absolute Linux path.'
     [[ ${XDG_DATA_HOME:-} == /* ]] || XDG_DATA_HOME=$HOME/.local/share
     [[ ${XDG_CACHE_HOME:-} == /* ]] || XDG_CACHE_HOME=$HOME/.cache
-    if [[ ! -e $XDG_DATA_HOME/koelsch && -e $XDG_DATA_HOME/vodka ]]; then
-        base=$XDG_DATA_HOME/vodka
+    if [[ -n ${KOELSCH_HOME:-} ]]; then
+        koelsch_home=$KOELSCH_HOME
+    elif [[ -f $root/portable.txt || -d $root/data ]]; then
+        koelsch_home=$root
     else
-        base=$XDG_DATA_HOME/koelsch
+        koelsch_home=$XDG_DATA_HOME/koelsch
     fi
-    local cache_root=${XDG_CACHE_HOME:-$HOME/.cache}
-    if [[ ! -e $cache_root/koelsch && -e $cache_root/vodka ]]; then
-        cache_default=$cache_root/vodka
-    else
-        cache_default=$cache_root/koelsch
-    fi
-    data=$(state_path "${LARP_LINUX_DATA:-${LARP_DATA_DIR:-$base/data}}")
-    cache=$(state_path "${LARP_LINUX_CACHE:-${LARP_CACHE_DIR:-$cache_default}}")
+    base=$koelsch_home
+    cache_default=$base/cache
+    data=$(state_path "${KOELSCH_DATA_DIR:-${LARP_LINUX_DATA:-${LARP_DATA_DIR:-$base/data}}}")
+    cache=$(state_path "${KOELSCH_CACHE_DIR:-${LARP_LINUX_CACHE:-${LARP_CACHE_DIR:-$cache_default}}}")
     runner=${VODKA_RUNNER:-proton}
     WINEPREFIX=$(state_path "${WINEPREFIX:-$base/$runner}")
     export WINEPREFIX

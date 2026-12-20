@@ -125,7 +125,12 @@ struct List {
 struct Recorded {
     uploads: Vec<Vec<u8>>,
     host: Option<Arc<HostLease>>,
-    state: crate::draw::State,
+    /// Boxed: a submission takes it, and the bound views and roots it holds
+    /// inline are kilobytes that would be copied at every hand-over.
+    state: Box<crate::draw::State>,
+    /// `state` came cleared from [`spare_state`] and nothing has used it
+    /// since: the next reset only has to bind its pipeline.
+    pristine: bool,
     earlier: Vec<Part>,
     gate: Vec<ValueWait>,
     compute: bool,
@@ -133,6 +138,14 @@ struct Recorded {
     taken: bool,
     worked: bool,
     syncs: u32,
+}
+
+impl Recorded {
+    /// [`crate::draw::State::tables_done`], which marks the state used.
+    fn tables_done(&mut self) {
+        self.pristine = false;
+        self.state.tables_done();
+    }
 }
 
 /// SAFETY: only the exclusive recorder or translator may use this projection.
@@ -173,6 +186,7 @@ const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 #[inline]
 fn with_back_state(back: &mut Recorded, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
     let Some(list) = back.host.as_ref() else { return };
+    debug_assert!(!back.pristine, "a host is given only by a reset, which takes the mark");
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
     f(list, &mut back.state);
@@ -203,7 +217,7 @@ pub(crate) fn tables_done(lists: &[This]) {
         }
         let mut list = locked_recording(this);
         if !waits_in(&list) {
-            list.state.tables_done();
+            list.tables_done();
         }
     }
 }
@@ -264,9 +278,10 @@ pub(crate) fn host_lists_of(this: This) -> smallvec::SmallVec<[Borrowed; 2]> {
     list.earlier.iter().map(|p| &p.host).chain(list.host.as_ref()).cloned().map(Borrowed).collect()
 }
 
-/// The last owner of a thin recording is returning its closed back to the pool.
-pub(super) fn release_back(this: This) {
-    let (earlier, uploads, gate, host);
+/// The last owner of a thin recording is returning its closed back to the
+/// pool. Whether the shell now holds nothing: no host, and a cleared state.
+pub(super) fn release_back(this: This) -> bool {
+    let (earlier, uploads, gate, host, pristine);
     {
         let mut list = locked_recording(this);
         earlier = std::mem::take(&mut list.earlier);
@@ -276,9 +291,10 @@ pub(super) fn release_back(this: This) {
         // an abandoned or synchronously completed recording. Its cut parts
         // were settled and closed at each cut, the tail at title close.
         if !list.taken {
-            list.state.tables_done();
+            list.tables_done();
         }
         host = list.host.take();
+        pristine = list.pristine;
         if !list.taken && list.closed && list.state.heap_pass_owed == 0 {
             for lease in earlier.iter().map(|part| &part.host).chain(host.iter()) {
                 lease.reclaimable.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -288,6 +304,7 @@ pub(super) fn release_back(this: This) {
     // Only the final borrower may join a parked close and release allocators.
     // Do that off-lock, even when the shell will fit in BACKS.
     drop((gate, uploads, earlier, host));
+    pristine
 }
 
 pub(crate) fn has_setup_sync(this: This) -> bool {
@@ -329,7 +346,7 @@ pub(crate) struct Detached {
     _uploads: Vec<Vec<u8>>,
     /// The recording's draw state; none with an earlier part of a list cut
     /// at waits (the state goes with the list's last part).
-    _state: Option<crate::draw::State>,
+    _state: Option<Box<crate::draw::State>>,
 }
 
 impl Detached {
@@ -349,7 +366,7 @@ pub(crate) fn mark_sent(lists: &[Detached], order: &[usize]) {
 }
 
 /// A released list, retained upload bytes and oversized indirect bytes.
-struct Idle(crate::host::HostList, u64, u64);
+struct Idle(Box<crate::host::HostList>, u64, u64);
 
 const INDIRECT_HOT_MIN: u64 = 64 << 10;
 static IDLE_INDIRECT_BYTES: [std::sync::atomic::AtomicU64; 2] =
@@ -421,17 +438,30 @@ const SPARE_STATES_MOST: usize = 128;
 /// title's lists whose state goes with their submission ([`detach`]): a
 /// state taken new there grew its vectors and maps again in every
 /// recording. At most [`SPARE_STATES_MOST`] of them.
-static SPARE_STATES: std::sync::Mutex<Vec<crate::draw::State>> = std::sync::Mutex::new(Vec::new());
+static SPARE_STATES: std::sync::Mutex<Vec<Box<crate::draw::State>>> = std::sync::Mutex::new(Vec::new());
 
 /// A cleared draw state ([`SPARE_STATES`]), or a new one.
-fn spare_state() -> crate::draw::State {
+fn spare_state() -> Box<crate::draw::State> {
     let spare = SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()).pop();
-    spare.unwrap_or_default()
+    spare.unwrap_or_else(|| {
+        // A default state is not yet a cleared one (`pending_replay`).
+        let mut state = Box::<crate::draw::State>::default();
+        state.clear();
+        state
+    })
+}
+
+/// Keeps a state already cleared for [`spare_state`], up to the pool's limit.
+fn keep_spare_state(state: Box<crate::draw::State>) {
+    let mut spare = SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner());
+    if spare.len() < SPARE_STATES_MOST {
+        spare.push(state);
+    }
 }
 
 /// A host list that has run and was given back ([`IDLE`]), if one of the
 /// type asked for (`compute`, as `HostList::compute`) is kept.
-fn idle_list(compute: bool) -> Option<crate::host::HostList> {
+fn idle_list(compute: bool) -> Option<Box<crate::host::HostList>> {
     let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
     let pool = usize::from(compute);
     let Idle(list, bytes, excess) = idle.lists[pool].pop()?;
@@ -455,20 +485,20 @@ fn compute_for(kind: u32) -> bool {
 /// A host list open for recording on one of this thread's allocators (for
 /// the part after a cut), of the type asked for (`compute`, as the part
 /// before it): one that has run, or a new one.
-fn fresh_list(compute: bool) -> Option<crate::host::HostList> {
+fn fresh_list(compute: bool) -> Option<Box<crate::host::HostList>> {
     match idle_list(compute) {
         Some(list) => {
             list.open();
             Some(list)
         }
-        None => crate::host::host().and_then(|h| h.new_list_for(compute).ok()),
+        None => crate::host::host().and_then(|h| h.new_list_for(compute).ok()).map(Box::new),
     }
 }
 
 /// Closed, on no allocator. Only a reset or a repeated submission needs one.
-fn spare_list(compute: bool) -> Option<crate::host::HostList> {
+fn spare_list(compute: bool) -> Option<Box<crate::host::HostList>> {
     idle_list(compute)
-        .or_else(|| crate::host::host().and_then(|h| h.new_closed_list_for(compute).ok()))
+        .or_else(|| crate::host::host().and_then(|h| h.new_closed_list_for(compute).ok()).map(Box::new))
 }
 
 /// The host sides of lists whose submission has run (submissions are
@@ -482,10 +512,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         // (the state cleared as dropping it did, and kept for another).
         if let Some(mut state) = _state {
             state.clear();
-            let mut spare = SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner());
-            if spare.len() < SPARE_STATES_MOST {
-                spare.push(state);
-            }
+            keep_spare_state(state);
         }
         drop(_uploads);
         if !ran.contains(&i) {
@@ -500,7 +527,9 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
 /// Recycle only after both the queue and any borrowers of this closed list
 /// have finished. The final Arc may go away on either side of a reset.
 struct HostLease {
-    host: Option<crate::host::HostList>,
+    /// Boxed for its whole life: a host list is kilobytes, and a hundred or
+    /// more a frame go from the idle pool to a lease and back.
+    host: Option<Box<crate::host::HostList>>,
     sent: std::sync::atomic::AtomicBool,
     ran: std::sync::atomic::AtomicBool,
     // Only set on a closed repeat placeholder or a settled back being
@@ -509,7 +538,7 @@ struct HostLease {
 }
 
 impl HostLease {
-    fn new(host: crate::host::HostList) -> Arc<Self> {
+    fn new(host: Box<crate::host::HostList>) -> Arc<Self> {
         Arc::new(Self { host: Some(host), sent: false.into(), ran: false.into(), reclaimable: false.into() })
     }
 
@@ -524,7 +553,7 @@ impl std::ops::Deref for HostLease {
     type Target = crate::host::HostList;
 
     fn deref(&self) -> &Self::Target {
-        self.host.as_ref().expect("host taken only at drop")
+        self.host.as_deref().expect("host taken only at drop")
     }
 }
 
@@ -893,12 +922,13 @@ impl Recorded {
         Some((host, std::mem::take(&mut self.earlier)))
     }
 
-    fn take_payload(&mut self) -> (Vec<Vec<u8>>, crate::draw::State) {
+    fn take_payload(&mut self) -> (Vec<Vec<u8>>, Box<crate::draw::State>) {
+        self.pristine = true;
         (std::mem::take(&mut self.uploads), std::mem::replace(&mut self.state, spare_state()))
     }
 }
 
-type TakenRecording = (Arc<HostLease>, Vec<Part>, Vec<ValueWait>, Vec<Vec<u8>>, crate::draw::State);
+type TakenRecording = (Arc<HostLease>, Vec<Part>, Vec<ValueWait>, Vec<Vec<u8>>, Box<crate::draw::State>);
 
 /// Both detach paths replace the entire recording under the same guard as
 /// tables_done. A repeated submission takes the spare and repeats only syncs.
@@ -927,10 +957,10 @@ fn take_recording(this: This) -> Option<TakenRecording> {
 /// writes ([`end_at_write`]) gives its parts in order, its upload memory and
 /// draw state going with the last.
 pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
-    let mut taken: Vec<Detached> = Vec::new();
+    let mut taken: Vec<Detached> = Vec::with_capacity(lists.len());
     // The lists taken, with the places of their host lists in `taken`.
     let mut seen = crate::host::FastMap::<This, std::ops::Range<usize>>::default();
-    let mut order = Vec::new();
+    let mut order = Vec::with_capacity(lists.len());
     for &this in lists {
         if this.is_null() {
             continue;
@@ -1053,11 +1083,13 @@ fn back_list_boxed(kind: u32) -> Box<List> {
 }
 
 fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
-    let mut recorded = Recorded {
+    // A back starts on a cleared state, its pipeline bound by its reset.
+    let pristine = made == Made::Back && pipeline.is_null();
+    let recorded = Recorded {
         compute: compute_for(kind),
         host: match made {
             Made::Title => crate::host::host().and_then(|h| match h.new_list_for(kind == 2) {
-                Ok(list) => Some(list),
+                Ok(list) => Some(Box::new(list)),
                 Err(e) => {
                     tracing::warn!(error = %e, "command lists: no host command list");
                     None
@@ -1066,9 +1098,17 @@ fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
             Made::Front | Made::Back => None,
         }
         .map(HostLease::new),
-        ..Recorded::default()
+        state: if pristine { spare_state() } else { Box::default() },
+        pristine,
+        // Spelled out: `..default()` would make a second draw state to drop.
+        uploads: Vec::new(),
+        earlier: Vec::new(),
+        gate: Vec::new(),
+        closed: false,
+        taken: false,
+        worked: false,
+        syncs: 0,
     };
-    recorded.state.reset(pipeline);
     Box::new(List {
         object: match (crate::device::newer(), made == Made::Front) {
             (true, false) => Object::new(&NEWER_LIST_FUNCTIONS),
@@ -1134,7 +1174,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     // Every submission of the list has run (submissions are waited for).
     // The parts of a recording that was cut and never submitted go with it
     // (a submission takes the parts it runs).
-    {
+    let (spare, pristine) = {
         // SAFETY: the title passes one of our lists, and neither records
         // into it nor submits it during its reset.
         let list = unsafe { recording(this) };
@@ -1142,17 +1182,27 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         list.earlier.clear();
         list.gate.clear();
         list.closed = false;
-        if list.host.is_none() {
+        // Only a newly acquired spare is known clean. Repeat placeholders
+        // never enter list.host and must pass through release before reuse.
+        let spare = list.host.is_none();
+        if spare {
             list.host = spare_list(list.compute).map(HostLease::new);
         }
         list.taken = false;
         list.worked = false;
         list.syncs = 0;
-    }
+        (spare, std::mem::take(&mut list.pristine))
+    };
     with_state(this, |host, state| {
-        host.reset();
+        host.reset_for_recording(spare);
         crate::cardzones::own(host, crate::cardzones::START);
-        state.reset(pipeline);
+        if pristine {
+            // Cleared when the last submission was recycled, and untouched
+            // since: clearing it again only walks its cold tables.
+            state.set_pipeline(pipeline);
+        } else {
+            state.reset(pipeline);
+        }
     });
     S_OK
 }

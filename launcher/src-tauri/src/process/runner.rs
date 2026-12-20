@@ -117,7 +117,9 @@ impl Runner {
         crate::platform::ready(base)?;
         let mut config = config;
         let ctx = LaunchContext::new(&mut config, kind)?;
-        let root = runtime_dir(&config.paths.larp_exe)?;
+        let _ = runtime_dir(&config.paths.larp_exe)?;
+        let root = crate::home::runtimes_dir(base);
+        fs::create_dir_all(&root)?;
         let launcher = crate::shortcut::launcher_path(&app)?;
         let installation = crate::instance::lock_runner(&app, &root, &launcher)?;
         let hardware = crate::hardware::detect();

@@ -687,15 +687,57 @@ fn system_missing(package: &Package) -> Vec<&'static str> {
         .collect()
 }
 
+fn nested_component(root: &Path, folder: &str) -> Option<PathBuf> {
+    if folder.is_empty() {
+        return Some(root.to_owned());
+    }
+    let direct = root.join(folder);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    let mut stack = vec![root.to_owned()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if entry.file_name().to_string_lossy().eq_ignore_ascii_case(folder) {
+                    return Some(path);
+                }
+                stack.push(path);
+            }
+        }
+    }
+    None
+}
+
+fn find_member(dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = dir.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let wanted = name.replace('\\', "/").to_ascii_lowercase();
+    crate::home::files(dir).into_iter().find(|file| {
+        let relative = file
+            .strip_prefix(dir)
+            .unwrap_or(file)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        relative == wanted || relative.ends_with(&format!("/{wanted}"))
+    })
+}
+
 fn status(root: &Path, package: &Package) -> Status {
-    let dir = root.join(package.folder);
+    let dir = nested_component(root, package.folder).unwrap_or_else(|| root.join(package.folder));
     let mut missing = system_missing(package);
     let mut mismatched = Vec::new();
     for member in package.members {
-        let file = dir.join(member.name);
-        if !file.is_file() {
+        let Some(file) = find_member(&dir, member.name) else {
             missing.push(member.name);
-        } else if !File::open(file)
+            continue;
+        };
+        if !File::open(file)
             .ok()
             .and_then(|file| hash(file, member.size_limit()).ok())
             .is_some_and(|actual| actual.eq_ignore_ascii_case(member.sha256))
@@ -902,11 +944,16 @@ fn component_dir(root: &Path, id: Option<&str>) -> Result<PathBuf> {
 }
 
 #[tauri::command]
-pub(crate) fn open_runtime_folder(larp_exe: PathBuf, id: Option<String>) -> crate::Reply<()> {
+pub(crate) fn open_runtime_folder(
+    state: tauri::State<'_, crate::Launcher>,
+    larp_exe: PathBuf,
+    id: Option<String>,
+) -> crate::Reply<()> {
     crate::reply((|| {
         crate::platform::validate_runtime(&larp_exe)?;
-        let root = crate::process::runtime_dir(&larp_exe)?;
+        let root = crate::home::runtimes_dir(&state.base);
         ensure!(root.is_absolute(), "Select an absolute installation path");
+        std::fs::create_dir_all(&root)?;
         crate::platform::open(component_dir(&root, id.as_deref())?.as_os_str())
     })())
 }

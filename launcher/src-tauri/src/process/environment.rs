@@ -218,9 +218,13 @@ pub(super) fn build(
             format!("Creating the shader cache directory: {}", shaders.display())
         })?;
     }
+    let koelsch_home = crate::home::root_from_config(config);
     child
         .env("LARP_GAME_DIR", &paths.game_dir)
-        .env("LARP_CACHE_DIR", &paths.cache_dir);
+        .env("LARP_CACHE_DIR", &paths.cache_dir)
+        .env(crate::home::HOME_ENV, &koelsch_home)
+        .env(crate::home::CACHE_ENV, &paths.cache_dir)
+        .env(crate::home::DATA_ENV, &paths.data_dir);
     // Custom titles use their own `shaders/replace/<TitleId>/` folder when it
     // exists, otherwise the bundled shader replacements; the primary title
     // keeps its historical shader replacement path.
@@ -410,6 +414,7 @@ pub(super) fn build(
         if paths.data_dir.is_absolute() {
             child.env("LARP_DATA_DIR", &paths.data_dir);
         }
+        child.env(crate::home::DATA_ENV, &paths.data_dir);
         // shader_cache::pipeline_host bypasses the offline hardware host for WARP.
         // Keep software validation independent of gameplay's plugin settings.
         if (!crate::platform::WRAPPED && launch.prepare_mode != "balanced")
@@ -584,6 +589,8 @@ pub(super) fn build(
             child.env(NATIVE_MODS_OVERRIDE, "1");
         } else if let Ok(Some(dir)) = crate::mods::extra_dir(config) {
             child.env("LARP_MODS_DIR", dir);
+        } else {
+            child.env("LARP_MODS_DIR", koelsch_home.join("mods"));
         }
     }
     if let Some(bias) = launch.mip_bias {

@@ -247,8 +247,8 @@ mapfile -d '' -t paths < <(bash "$setup" --print-layout)
 env -u LARP_LINUX_DATA -u LARP_LINUX_CACHE -u WINEPREFIX XDG_DATA_HOME=bad XDG_CACHE_HOME=bad \
     bash "$setup" --check > "$scratch/xdg"
 grep -Fxq "Saves: $HOME/.local/share/koelsch/data" "$scratch/xdg"
-grep -Fxq "Cache: $HOME/.cache/koelsch" "$scratch/xdg"
-[[ ! -e $HOME/.cache/koelsch && ! -e $HOME/.local/share/koelsch ]]
+grep -Fxq "Cache: $HOME/.local/share/koelsch/cache" "$scratch/xdg"
+[[ ! -e $HOME/.local/share/koelsch ]]
 for mode in prepare-shaders translate; do
     LARP_GAME_DIR=/wrong bash "$run" "--$mode" "$scratch/Title %1" -- --pipelines
     mapfile -d '' -t args < "$RECORD"

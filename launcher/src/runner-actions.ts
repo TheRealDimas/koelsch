@@ -206,6 +206,7 @@ export async function reviewLauncherImport(): Promise<void> {
   await importLauncherSettings(accept)
   const startupStatus = state.boot.startupStatus
   state.boot = await invoke<Bootstrap>('bootstrap')
+  state.cacheCounts = state.boot.cacheCounts
   state.boot.startupStatus ??= startupStatus
   state.firstRunPending = true
   state.config = structuredClone(state.boot.config)

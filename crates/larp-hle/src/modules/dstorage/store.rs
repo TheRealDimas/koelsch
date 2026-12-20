@@ -36,7 +36,7 @@ use std::io::Write as _;
 use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
-use std::sync::{Condvar, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
 use super::scratch::{RETAIN_CAP, Scratch};
 use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
@@ -1002,30 +1002,46 @@ enum Unread {
     Bad,
 }
 
-/// Decoded bytes held for the writer; their room in its queue is given
-/// back when they are dropped.
+enum Payload {
+    Owned(Vec<u8>),
+    Shared(Arc<Vec<u8>>),
+}
+
+impl std::ops::Deref for Payload {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Owned(data) => data,
+            Self::Shared(data) => data,
+        }
+    }
+}
+
+/// Drop the payload before releasing the reservation. Another producer
+/// may claim the whole allowance immediately, even during shutdown.
 pub(crate) struct Kept {
-    data: Vec<u8>,
+    data: Payload,
+    reservation: Reservation,
+}
+
+struct Reservation {
+    bytes: u64,
     store: &'static Store,
 }
 
-impl Drop for Kept {
+impl Drop for Reservation {
     fn drop(&mut self) {
-        let n = self.data.len() as u64;
-        // Return the reservation only after freeing the payload. Another
-        // producer may claim the entire allowance immediately.
-        drop(std::mem::take(&mut self.data));
-        self.store.pending.fetch_sub(n, Relaxed);
+        self.store.pending.fetch_sub(self.bytes, Relaxed);
     }
 }
 
 impl Store {
-    fn keep(&'static self, bytes: &[u8]) -> Option<Kept> {
+    fn reserve(&'static self, n: u64) -> Option<Reservation> {
         if !self.writing.load(Acquire) {
             return None;
         }
         // A rejected reservation must never consume another producer's room.
-        let n = bytes.len() as u64;
         let reserved = self.pending.fetch_update(Relaxed, Relaxed, |used| {
             used.checked_add(n).filter(|&total| total <= QUEUE_BYTES)
         });
@@ -1033,16 +1049,20 @@ impl Store {
             self.dropped.fetch_add(1, Relaxed);
             return None;
         }
+        Some(Reservation { store: self, bytes: n })
+    }
+
+    fn keep(&'static self, bytes: &[u8]) -> Option<Kept> {
+        let reservation = self.reserve(bytes.len() as u64)?;
         // A disk cache is optional. A failed copy allocation must leave
         // the decoded destination and all future reservations usable.
         let mut data = Vec::new();
         if data.try_reserve_exact(bytes.len()).is_err() {
-            self.pending.fetch_sub(n, Relaxed);
             self.dropped.fetch_add(1, Relaxed);
             return None;
         }
         data.extend_from_slice(bytes);
-        Some(Kept { data, store: self })
+        Some(Kept { data: Payload::Owned(data), reservation })
     }
 }
 
@@ -1105,25 +1125,37 @@ impl Wanted<'_> {
         }
     }
 
-    /// A copy of `bytes` for the writer, if its queue has room for them.
-    pub(crate) fn keep(&self, bytes: &[u8]) -> Option<Kept> {
+    fn writable(&self, len: usize) -> Option<&'static Store> {
         let store = current_store()?;
         let remaining = if self.key.plain_zlib() {
             store.zlib_cap.saturating_sub(store.zlib_bytes.load(Relaxed))
         } else {
             store.bcpack_cap.saturating_sub(store.bcpack_bytes.load(Relaxed))
         };
-        if (RECORD_HEAD + self.file.path.len() + bytes.len()) as u64 > remaining {
+        if (RECORD_HEAD + self.file.path.len() + len) as u64 > remaining {
             store.over_cap.fetch_add(1, Relaxed);
             return None;
         }
-        store.keep(bytes)
+        Some(store)
+    }
+
+    /// A copy of `bytes` for the writer, if its queue has room for them.
+    pub(crate) fn keep(&self, bytes: &[u8]) -> Option<Kept> {
+        self.writable(bytes.len())?.keep(bytes)
+    }
+
+    pub(super) fn keep_shared(&self, bytes: &Arc<Vec<u8>>) -> Option<Kept> {
+        // A padded decode can have a shorter verified prefix. Only that
+        // prefix goes to disk, but the writer may outlive RAM eviction
+        // and must account for the full allocation until it lets go.
+        let reservation = self.writable(bytes.len())?.reserve(bytes.capacity() as u64)?;
+        Some(Kept { data: Payload::Shared(bytes.clone()), reservation })
     }
 
     /// Hands a request's decoded bytes (its decode and destination done) to
     /// the writer.
     pub(crate) fn put(self, bytes: Kept) {
-        let store = bytes.store;
+        let store = bytes.reservation.store;
         let entry = Entry {
             key: self.key,
             path: self.file.path.clone(),
@@ -1366,7 +1398,7 @@ mod tests {
         };
         let flush = |files: &mut Files| {
             let entry = store.queue.lock().unwrap().pop_front().unwrap();
-            assert_eq!(entry.bytes.data, payload);
+            assert_eq!(&entry.bytes.data[..], payload);
             append_entry(store, files, &entry, &mut Vec::new()).unwrap();
         };
         assert!(matches!(run(req), Served::Decoded));
@@ -1584,7 +1616,7 @@ mod tests {
         let _files = load(&reopened, &dir.0).unwrap();
         for entry in [&saved, &pending[0], &pending[1]] {
             let hit = Wanted { key: entry.key, file: &file };
-            assert_eq!(hit.get_from(&reopened).unwrap().bytes(), entry.bytes.data);
+            assert_eq!(hit.get_from(&reopened).unwrap().bytes(), &entry.bytes.data[..]);
         }
     }
 

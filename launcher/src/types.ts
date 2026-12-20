@@ -67,6 +67,46 @@ export interface Paths {
   modsDir: string
 }
 
+export interface HomeTreeCounts {
+  dxil: number
+  bin: number
+  dstorageEntries: number
+  dstorageBytes?: number
+  psoBlobs: number
+  shaderReplaceDxil: number
+  cacheDxil: number
+  cacheFiles: number
+  shaderReplaceFiles: number
+  runtimeFiles: number
+  modFiles: number
+  totalFiles: number
+  cacheBytes: number
+  translatedShaders?: number
+  pipelineRecords?: number
+  coreTextures?: number
+  detailedTextures?: number
+  completeTextures?: number
+  textureCategories?: number[]
+  textureCacheBytes?: number
+}
+
+export interface HomeTree {
+  root: string
+  portable: boolean
+  cache: string
+  shaders: string
+  textures: string
+  pipelines: string
+  data: string
+  saves: string
+  runtimes: string
+  shaderReplace: string
+  mods: string
+  crashes: string
+  benchmarks: string
+  counts: HomeTreeCounts
+}
+
 export interface LaunchOptions {
   console: string
   resolution: string
@@ -230,6 +270,7 @@ export interface Bootstrap {
   singleKeyActions: string[]
   definitions: Definition[]
   notice: string | null
+  cacheCounts?: HomeTreeCounts
 }
 
 export interface UpdateInfo {

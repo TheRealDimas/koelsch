@@ -54,17 +54,30 @@ impl Environment {
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home.join(default)))
     }
+    pub(super) fn root(&self) -> Result<PathBuf> {
+        if let Some(root) = self.path("KOELSCH_HOME").filter(|p| p.is_absolute()) {
+            return Ok(root);
+        }
+        if let Some(dir) = env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_owned))
+            .filter(|dir| crate::portable_directory(dir))
+        {
+            return Ok(dir);
+        }
+        Ok(self.xdg("XDG_DATA_HOME", ".local/share")?.join("koelsch"))
+    }
     pub(super) fn data(&self) -> Result<PathBuf> {
-        let root = self.xdg("XDG_DATA_HOME", ".local/share")?;
-        let new = root.join("koelsch");
-        let old = root.join("vodka");
-        Ok(if !new.exists() && old.exists() { old } else { new })
+        if let Some(dir) = self.path("KOELSCH_DATA_DIR").filter(|p| p.is_absolute()) {
+            return Ok(dir);
+        }
+        Ok(self.root()?.join("data"))
     }
     pub(super) fn cache(&self) -> Result<PathBuf> {
-        let root = self.xdg("XDG_CACHE_HOME", ".cache")?;
-        let new = root.join("koelsch");
-        let old = root.join("vodka");
-        Ok(if !new.exists() && old.exists() { old } else { new })
+        if let Some(dir) = self.path("KOELSCH_CACHE_DIR").filter(|p| p.is_absolute()) {
+            return Ok(dir);
+        }
+        Ok(self.root()?.join("cache"))
     }
     pub(super) fn expand(&self, p: &Path) -> Result<PathBuf> {
         let p = if let Ok(rel) = p.strip_prefix("~") {
@@ -152,13 +165,17 @@ impl Environment {
     pub(crate) fn resolve_state(&self, p: &mut crate::config::Paths) -> Result<()> {
         if p.data_dir.as_os_str().is_empty() {
             p.data_dir = self
-                .path("LARP_LINUX_DATA")
+                .path("KOELSCH_DATA_DIR")
+                .filter(|p| p.is_absolute())
+                .or_else(|| self.path("LARP_LINUX_DATA"))
                 .or_else(|| self.path("LARP_DATA_DIR"))
-                .unwrap_or(self.data()?.join("data"));
+                .unwrap_or(self.data()?);
         }
         if p.cache_dir.as_os_str().is_empty() {
             p.cache_dir = self
-                .path("LARP_LINUX_CACHE")
+                .path("KOELSCH_CACHE_DIR")
+                .filter(|p| p.is_absolute())
+                .or_else(|| self.path("LARP_LINUX_CACHE"))
                 .or_else(|| self.path("LARP_CACHE_DIR"))
                 .unwrap_or(self.cache()?);
         }
@@ -168,20 +185,24 @@ impl Environment {
     }
 }
 
-pub(crate) fn base_dir(launcher: &Path, _: impl FnOnce() -> Result<PathBuf>) -> Result<PathBuf> {
-    let default = Environment::capture()
-        .xdg("XDG_CONFIG_HOME", ".config")?
-        .join("koelsch");
-    Ok(launcher
-        .parent()
-        .filter(|dir| crate::portable_directory(dir))
-        .map(Path::to_owned)
-        .unwrap_or(default))
+pub(crate) fn base_dir(launcher: &Path, fallback: impl FnOnce() -> Result<PathBuf>) -> Result<PathBuf> {
+    let fallback_dir = fallback().ok();
+    let root = crate::home::resolve_root(launcher, || {
+        fallback_dir
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Cannot determine KOELSCH_HOME"))
+    })?;
+    let legacy = crate::home::legacy_config_dirs(fallback_dir.as_deref());
+    crate::home::adopt_legacy_config(&root, &legacy);
+    Ok(root)
 }
 pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
     let env = Environment::capture();
     [
-        env.data().map(|d| d.join("data")),
+        env.data().ok(),
+        env.xdg("XDG_DATA_HOME", ".local/share")
+            .ok()
+            .map(|d| d.join("koelsch/data")),
         env.xdg("XDG_CONFIG_HOME", ".config")
             .map(|d| d.join("app.koelsch.launcher/data")),
         env.xdg("XDG_CONFIG_HOME", ".config")

@@ -13,7 +13,7 @@ const names = ['getFieldDimState', 'runAction', 'upscalingPresetLabel', 'applyGr
   'applyWithUndo', 'presetUndo', 'presetHistory', 'clearPresetHistory', 'activeConsoleProfile', 'consoleProfileEdit',
   'setPlayWhenDone', 'playWhenDone', 'preparationInputs', 'preparationPaths', 'shadersReady', 'preparedPipelines', 'activeReadyPipelines', 'isPlaying',
   'playHeading', 'statusText', 'updateTopbarLiveChip', 'updateActionbar', 'updateShaderDrawer', 'runtimeNote', 'dlssFgStackState',
-  'requestPlayAfterFocus', 'renderFactsBarInner']
+  'requestPlayAfterFocus', 'renderFactsBarInner', 'progressValues', 'stageState']
 const variables = ['TITLE_CASE', 'profiles', 'historyEntry', 'activeInputs', 'preparedInputs', 'launchAfter', 'focusAfterStart']
 const parts = statements.filter(node =>
   (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) ||
@@ -126,6 +126,16 @@ test('Play when done is consumed once and only a successful current run establis
   assert.equal(s.shadersReady(), false)
 })
 
+test('persisted shader and pipeline cache records establish readiness', () => {
+  const s = fixture()
+  s.config.paths.gameDir = 'C:/Game'
+  s.cacheCounts = { translatedShaders: 25758, pipelineRecords: 94158, completeTextures: 89610 }
+  assert.equal(s.shadersReady(), true)
+  assert.equal(s.preparedPipelines(), 94158)
+  assert.equal(s.playHeading()[0], 'Ready to play')
+  assert.match(s.renderFactsBarInner(), /class="dot ok"><\/span><span>Shaders · Ready \(94,158 pipelines\)/)
+})
+
 test('auxiliary skips complete preparation and ready copies show their dynamic pipeline total', () => {
   const s = fixture()
   s.config.paths.gameDir = 'C:/Game'
@@ -211,7 +221,7 @@ test('footer has no idle status, can cancel with missing data, and estimates rem
   s.ready = false
   assert.equal(s.statusText(), 'Finish setup to play')
   s.process = { kind: 'shaders', active: true }
-  for (const id of ['topbar-launch', 'launch-more', 'prepare-play', 'shader-progress', 'play-after-label', 'play-after', 'shader-pct', 'shader-eta']) {
+  for (const id of ['topbar-launch', 'launch-more', 'prepare-play', 'shader-progress', 'play-after-label', 'play-after', 'shader-pct', 'shader-counts', 'shader-eta']) {
     s.elements[id] = { classList: { toggle() {} } }
   }
   s.updateActionbar()
@@ -219,9 +229,11 @@ test('footer has no idle status, can cancel with missing data, and estimates rem
   assert.equal(s.elements['topbar-launch'].disabled, false)
   assert.equal(s.elements['play-after'].disabled, true)
   assert.equal(s.elements['shader-eta'].textContent, 'Estimating…')
+  assert.equal(s.elements['shader-counts'].textContent, '')
   s.shaderStats.ingest('PROGRESS 2/5')
   s.updateActionbar()
   assert.equal(s.elements['shader-pct'].textContent, '40%')
+  assert.equal(s.elements['shader-counts'].textContent, '2 / 5')
   assert.equal(s.elements['shader-eta'].textContent, 'About 15000 left')
   s.ready = true
   s.process = { kind: 'play', active: true }
@@ -231,6 +243,23 @@ test('footer has no idle status, can cancel with missing data, and estimates rem
   assert.deepEqual([...s.playHeading()], ['The game closed unexpectedly', ''])
   s.process.crash = null
   assert.equal(s.playHeading()[0], 'Play')
+})
+
+test('footer bar uses the same stage-aware progress and counts as the Logs panel', () => {
+  const s = fixture()
+  s.prewarmPath = 'game'
+  s.process = { kind: 'shaders', active: true }
+  for (const id of ['shader-pct', 'shader-counts', 'shader-eta']) s.elements[id] = { textContent: '' }
+  for (const line of [
+    'PREWARM_MODE complete', 'PREWARM_STAGE 1/3 shaders',
+    'PREWARM_STAGE_DONE 1/3 25758 25985 failed=0', 'PREWARM_STAGE 2/3 pipelines',
+    'WARM_READY 104321',
+    'WARM_PROGRESS 5000/104321 cached=4000 compiled=1000 failed=0 rate=12.5 eta_ms=9000',
+  ]) s.shaderStats.ingest(line)
+  s.updateShaderDrawer()
+  assert.equal(s.elements['shader-pct'].textContent, '35%')
+  assert.equal(s.elements['shader-counts'].textContent, '5,000 / 104,321')
+  assert.equal(s.elements['shader-eta'].textContent, 'About 9000 left')
 })
 
 test('first run keeps a secondary menu and keyboard preparation focuses the checkbox only once', () => {

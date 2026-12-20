@@ -24,6 +24,9 @@ fn fixture(root: &Path) -> Config {
 // Expand only the expected paths. Keep the actual argv and env byte-for-byte,
 // including Windows separators, spaces and the spelling of the supplied root.
 fn expand(root: &Path, value: &str) -> String {
+    if value == "@/" {
+        return root.to_string_lossy().into_owned();
+    }
     match value.strip_prefix("@/") {
         Some(path) => root
             .join(path.replace('/', std::path::MAIN_SEPARATOR_STR))
@@ -40,6 +43,9 @@ fn basic() -> Env {
     Env::from([
         ("LARP_LOG", "info"),
         ("NO_COLOR", "1"),
+        ("KOELSCH_HOME", "@/"),
+        ("KOELSCH_CACHE_DIR", "@/warm cache"),
+        ("KOELSCH_DATA_DIR", "@/profile"),
         ("LARP_CACHE_DIR", "@/warm cache"),
         ("LARP_DATA_DIR", "@/profile"),
         ("LARP_GAME_DIR", "@/game $ 雪"),
@@ -52,6 +58,7 @@ fn shared() -> Env {
     env.extend([
         ("LARP_DLSS_PATH", "@/dlss"),
         ("LARP_FSR_PATH", "@/fsr"),
+        ("LARP_MODS_DIR", "@/mods"),
         ("LARP_RT", "hardware"),
         ("LARP_ULTRAWIDE", "0"),
         ("LARP_XESS_PATH", "@/xess"),
@@ -216,6 +223,7 @@ fn configured_play_and_balanced_have_distinct_environment_contracts() {
     fs::write(root.join("dlss/nvngx_dlss.dll"), "").unwrap();
 
     let mut expected = shared();
+    expected.remove("LARP_MODS_DIR");
     expected.extend([
         ("LARP_D3D12_DRED", "1"),
         ("LARP_DLSS_INT8", "m-int8"),

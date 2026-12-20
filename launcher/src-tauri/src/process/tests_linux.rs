@@ -86,7 +86,7 @@ fn native_argv_environment_checks_and_fallback() {
         let mut c = Config::initial(&base);
         assert_eq!(c.paths.larp_exe, root.join("install/koelsch.exe"));
         assert_eq!(c.paths.data_dir, root.join(".local/share/koelsch/data"));
-        assert_eq!(c.paths.cache_dir, root.join(".cache/koelsch"));
+        assert_eq!(c.paths.cache_dir, root.join(".local/share/koelsch/cache"));
         c.paths.game_dir = root.join("日本 '$ test");
         c.linux.wine_prefix = root.join("wine");
         c.linux
@@ -102,7 +102,6 @@ fn native_argv_environment_checks_and_fallback() {
             "hook-ran",
             "inherited",
             ".local",
-            ".cache",
             "日本 '$ test/game/bindings.ini",
         ] {
             assert!(!root.join(name).exists(), "{name}");

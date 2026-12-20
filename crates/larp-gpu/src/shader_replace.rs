@@ -585,8 +585,14 @@ fn folder() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("no replacement shaders: the executable's folder is not known ({e})"))?;
     let at = exe.parent().unwrap_or(Path::new("."));
-    let looked: Vec<PathBuf> =
-        [Some(at), at.parent().and_then(Path::parent)].into_iter().flatten().map(|d| d.join("shader-replace")).collect();
+    let home = std::env::var_os("KOELSCH_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let looked: Vec<PathBuf> = [home.as_deref(), Some(at), at.parent().and_then(Path::parent)]
+        .into_iter()
+        .flatten()
+        .map(|d| d.join("shader-replace"))
+        .collect();
     looked.iter().find(|d| d.is_dir()).cloned().ok_or_else(|| {
         let looked: Vec<String> = looked.iter().map(|d| d.display().to_string()).collect();
         format!(
@@ -603,19 +609,43 @@ fn retired(name: &str) -> bool {
     RETIRED.iter().any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')))
 }
 
-fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
-    let mut files = HashMap::new();
-    let mut refused = 0u64;
+fn collect_replacement_files(dir: &Path, depth: usize, paths: &mut Vec<PathBuf>) -> Result<(), String> {
+    if depth > 32 {
+        return Ok(());
+    }
     let entries = std::fs::read_dir(dir)
-        .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
-    let mut paths = Vec::new();
+        .map_err(|e| format!("reading {}: {e}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("reading {}: {e}", dir.display()))?;
         let path = entry.path();
-        if path.is_file() && !path.file_name().and_then(|n| n.to_str()).is_some_and(retired) {
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if meta.is_dir() {
+            // nvidia-od holds an optional sidecar for the shadow replacement,
+            // selected separately in `active`; never treat it as another pack.
+            if dir
+                .file_name()
+                .is_none_or(|name| !name.eq_ignore_ascii_case("nvidia-od"))
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("nvidia-od"))
+            {
+                continue;
+            }
+            collect_replacement_files(&path, depth + 1, paths)?;
+        } else if meta.is_file()
+            && !path.file_name().and_then(|n| n.to_str()).is_some_and(retired)
+        {
             paths.push(path);
         }
     }
+    Ok(())
+}
+
+fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
+    let mut files = HashMap::new();
+    let mut refused = 0u64;
+    let mut paths = Vec::new();
+    collect_replacement_files(dir, 0, &mut paths)?;
     paths.sort();
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));

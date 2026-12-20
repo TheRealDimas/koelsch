@@ -279,7 +279,11 @@ pub fn write_manifest(cache_dir: &Path, sample: MemorySample) -> Result<CoreText
     let entries: Vec<CoreTextureEntry> = match std::fs::read(&source) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .with_context(|| format!("reading {}", source.display()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => load_manifest(cache_dir)
+            .ok()
+            .flatten()
+            .map(|manifest| manifest.entries)
+            .unwrap_or_default(),
         Err(error) => return Err(error).with_context(|| format!("reading {}", source.display())),
     };
     let manifest = manifest_for(sample, &entries, now_unix())
@@ -822,6 +826,26 @@ mod tests {
         assert_eq!(loaded.entries, entries);
         assert!(!loaded.ram_cache);
         assert_eq!(loaded.vram_cap_bytes, 11 * GIB * 42 / 100);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn write_manifest_without_source_preserves_existing_core_entries() -> Result<()> {
+        let dir = temp_dir("preservecore");
+        let entry = CoreTextureEntry {
+            content_path: 11,
+            content_index: 22,
+            first: 1,
+            category: Category::Vehicles,
+            bytes: 64 << 20,
+        };
+        let manifest = manifest_for(sample(8 * GIB, 0, 16 * GIB), std::slice::from_ref(&entry), 42)
+            .expect("manifest");
+        std::fs::create_dir_all(dir.join("textures"))?;
+        std::fs::write(manifest_path(&dir), serde_json::to_vec(&manifest)?)?;
+        let written = write_manifest(&dir, sample(8 * GIB, 0, 16 * GIB))?;
+        assert_eq!(written.entries, vec![entry]);
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }
