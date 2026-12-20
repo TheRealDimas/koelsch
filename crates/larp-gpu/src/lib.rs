@@ -75,6 +75,7 @@ pub mod ffx;
 pub mod fsr;
 pub mod xess;
 pub mod xefg;
+pub mod xell;
 pub mod intel;
 mod fsrfg;
 pub mod capture;

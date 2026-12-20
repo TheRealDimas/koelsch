@@ -1901,4 +1901,6 @@ export default {
   "CPU Boost & Low-Latency Timer Lock": "CPU 부스트 및 저지연 타이머 잠금",
   "Prevents Windows core parking and enforces a 1 ms system timer while in-game.": "Windows 코어 파킹을 막고 게임 중 1ms 시스템 타이머를 적용합니다.",
   "CPU optimization": "CPU 최적화",
+  "Add Game": "게임 추가",
+  "Scan Folder…": "폴더 검색…",
 }

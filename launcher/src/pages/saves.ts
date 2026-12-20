@@ -2,6 +2,7 @@ import {
   backupSaves, currentSaves, findSaves, importSaves, listSaveBackups,
   openSavesFolder, previewSaveImport, restoreSaves, type ImportResult, type SaveBackup,
 } from '../api/saves'
+import { titleCatalog } from '../api/titles'
 import { backendText } from '../backend-text'
 import { icons } from '../controls'
 import { setNotice } from '../feedback'
@@ -31,22 +32,36 @@ async function refreshSaveSources(): Promise<void> {
   const request = ++state.saveSourcesRequest
   const dataDir = state.config.paths.dataDir
   if (!dataDir) return
+  const scope = state.saveTitleId && state.saveTitleId !== '7952987A' ? state.saveTitleId : null
   const active = () => request === state.saveSourcesRequest && dataDir === state.config.paths.dataDir
+    && scope === (state.saveTitleId && state.saveTitleId !== '7952987A' ? state.saveTitleId : null)
   const extra = state.savesExtra
-  const overview: NonNullable<typeof state.saveOverview> = { dataDir }
+  const overview: NonNullable<typeof state.saveOverview> = { dataDir, titleId: scope }
   const reads: Promise<void>[] = []
   if (state.tab === 'Saves') {
     state.saveOverview = overview
     reads.push(
-      currentSaves(dataDir).then(value => { overview.current = value }, error => { overview.currentError = String(error) }),
-      listSaveBackups(dataDir).then(value => { overview.backups = value }, error => { overview.backupsError = String(error) }),
+      currentSaves(dataDir, scope).then(value => { overview.current = value }, error => { overview.currentError = String(error) }),
+      listSaveBackups(dataDir, scope).then(value => { overview.backups = value }, error => { overview.backupsError = String(error) }),
     )
     for (const read of reads) void read.then(() => { if (active()) redrawSaves() })
   }
   state.saveSources = null
   redrawSaves()
+  if (typeof titleCatalog === 'function') {
+    void titleCatalog(state.config).then(catalog => {
+      state.titlesCatalog = catalog
+      state.titlesError = undefined
+      if (scope && scope !== '7952987A' && !catalog.titles.some(title => title.id === scope)) {
+        state.saveTitleId = '7952987A'
+        if (active()) void refreshSaveSources()
+        return
+      }
+      if (active()) redrawSaves()
+    }).catch(() => {})
+  }
   try {
-    const sources = await findSaves(dataDir, extra)
+    const sources = await findSaves(dataDir, extra, scope)
     if (!active()) return
     // The backend also checks filesystem identity, including aliases and nested paths.
     const others = sources.filter(src => src.dataDir !== dataDir)
@@ -109,7 +124,8 @@ function saveChangesBlocked(): boolean {
 function renderSaves(): string {
   const dataDir = state.config.paths.dataDir
   if (!dataDir) return `<button type="button" class="btn sm" data-jump-settings="folders" data-focus-path="dataDir">${tx('Choose data folder')}</button>`
-  const overview = state.saveOverview?.dataDir === dataDir ? state.saveOverview : undefined
+  const scope = state.saveTitleId && state.saveTitleId !== '7952987A' ? state.saveTitleId : null
+  const overview = state.saveOverview?.dataDir === dataDir && (state.saveOverview.titleId ?? null) === scope ? state.saveOverview : undefined
   if (overview?.currentError && overview.currentError === overview.sourcesError && overview.currentError === overview.backupsError) {
     return `<section class="card save-current" id="saves-heading" tabindex="-1">
       <bdi dir="ltr" class="runtime-detail save-path">${esc(dataDir)}</bdi>
@@ -119,10 +135,23 @@ function renderSaves(): string {
   }
   const current = overview?.current
   const backups = overview?.backups
-  const undo = state.saveUndo?.dataDir === dataDir ? state.saveUndo.backupId : null
+  const undo = state.saveUndo?.dataDir === dataDir && (state.saveUndo.titleId ?? null) === scope ? state.saveUndo.backupId : null
   const disabled = saveChangesBlocked() ? ' disabled' : ''
   const destination = `data-destination="${esc(dataDir)}"`
   const sources = (state.saveSources ?? []).filter(src => src.dataDir !== dataDir)
+  const catalog = state.titlesCatalog
+  const selectedScope = scope ?? '7952987A'
+  const titlePicker = catalog && catalog.titles.length > 1 ? `<section class="card save-title-scope" aria-label="Save title scope">
+    <div class="runtime-row">
+      <div class="runtime-info">
+        <h3 class="runtime-title">Title save scope</h3>
+        <p class="runtime-detail">${scope ? 'Saves for this title are stored under titles/&lt;TitleId&gt;/saves. Backups, rollback, import, and slot merging work the same way in this folder.' : 'The primary title keeps its existing save folder and slot layout.'}</p>
+      </div>
+      <label class="title-scope-label"><span>Title</span>
+        <select id="saves-title-select" class="input">${catalog.titles.map(title => `<option value="${esc(title.id)}"${title.id === selectedScope ? ' selected' : ''}>${esc(title.name)} (${esc(title.id)})${title.primary ? ' — Primary' : ''}</option>`).join('')}</select>
+      </label>
+    </div>
+  </section>` : ''
   const rows = sources.map((src, index) => {
     const older = !!(current?.newest && src.newest && src.newest < current.newest)
     const result = state.setupResults['saves:' + JSON.stringify([dataDir, src.dataDir])]
@@ -149,6 +178,7 @@ function renderSaves(): string {
     : state.setupBusy === 'saves-backup' ? tx('Backing up saves…')
     : state.setupBusy === 'saves-restore' ? tx('Restoring saves…') : ''
   return `
+    ${titlePicker}
     <section class="card save-current" aria-labelledby="saves-heading">
       <div class="runtime-row">
         <div class="runtime-info">
@@ -192,6 +222,17 @@ const savesPage: Page = {
   render: () => `<div class="runtimes-stack saves-page">${renderSaves()}</div>`,
   restoreFocus: true,
   mounted() {
+    const picker = el<HTMLSelectElement>('saves-title-select')
+    picker?.addEventListener('change', () => {
+      state.saveTitleId = picker.value || '7952987A'
+      state.saveOverview = undefined
+      state.saveUndo = undefined
+      state.saveSources = null
+      state.saveSourcesNotice = undefined
+      state.savesExtra = null
+      void refreshSaveSources()
+      redrawSaves()
+    })
     if (document.activeElement?.id === 'saves-heading') document.activeElement.scrollIntoView({ block: 'start' })
   },
   update() {
@@ -217,9 +258,11 @@ async function changeSaves<T>(action: string, work: () => Promise<T>): Promise<T
   }
 }
 
-function rememberBackup(dataDir: string, backupId: string | null): void {
-  if (dataDir !== state.config.paths.dataDir) return
-  state.saveUndo = backupId ? { dataDir, backupId } : undefined
+function rememberBackup(dataDir: string, backupId: string | null, expectedScope?: string | null): void {
+  const current = state.saveTitleId && state.saveTitleId !== '7952987A' ? state.saveTitleId : null
+  const scope = expectedScope === undefined ? current : expectedScope
+  if (dataDir !== state.config.paths.dataDir || scope !== current) return
+  state.saveUndo = backupId ? { dataDir, backupId, titleId: scope } : undefined
   void refreshSaveSources()
 }
 
@@ -228,11 +271,13 @@ async function importSaveSource(src: SaveSource): Promise<ImportResult | null> {
   const dataDir = state.config.paths.dataDir
   const tab = state.tab
   if (!dataDir || src.dataDir === dataDir || saveChangesBlocked()) return null
-  const key = 'saves:' + JSON.stringify([dataDir, src.dataDir])
+  const scope = state.saveTitleId && state.saveTitleId !== '7952987A' ? state.saveTitleId : null
+  const key = 'saves:' + JSON.stringify(scope ? [dataDir, src.dataDir, scope] : [dataDir, src.dataDir])
   const active = () => state.config.paths.dataDir === dataDir && state.tab === tab
+    && scope === (state.saveTitleId && state.saveTitleId !== '7952987A' ? state.saveTitleId : null)
   try {
     return await changeSaves('saves-preview', async () => {
-      const preview = await previewSaveImport(dataDir, src.dataDir)
+      const preview = await previewSaveImport(dataDir, src.dataDir, scope)
       if (!active() || !await confirmSaveImport(preview)) return null
       if (!active() || isBusyProcess() || state.updateInstalling || state.runtimeBusy) return null
       state.setupBusy = 'saves-import'
@@ -240,9 +285,9 @@ async function importSaveSource(src: SaveSource): Promise<ImportResult | null> {
       const status = el('setup-import-status')
       if (status) status.textContent = t('Importing saves…')
       redrawSaves()
-      const result = await importSaves(preview, src.label)
+      const result = await importSaves(preview, src.label, scope)
       state.setupResults[key] = result.message
-      rememberBackup(dataDir, result.backupId)
+      rememberBackup(dataDir, result.backupId, scope)
       return result
     })
   } catch (error) {
@@ -272,28 +317,30 @@ async function runSaveAction(name: string, triggerBtn?: HTMLButtonElement): Prom
     }
     if (destination !== dataDir) return
     const snapshot = state.saveOverview
-    const entry = snapshot?.dataDir === dataDir ? snapshot.backups?.find(b => b.id === backup) : undefined
+    const scope = state.saveTitleId && state.saveTitleId !== '7952987A' ? state.saveTitleId : null
+    const scopeActive = () => scope === (state.saveTitleId && state.saveTitleId !== '7952987A' ? state.saveTitleId : null)
+    const entry = snapshot?.dataDir === dataDir && (snapshot.titleId ?? null) === scope ? snapshot.backups?.find(b => b.id === backup) : undefined
     if (backup && !entry) return
-    if (name === 'saves-open') return await openSavesFolder(dataDir, backup ?? null)
+    if (name === 'saves-open') return await openSavesFolder(dataDir, backup ?? null, scope)
     if (saveChangesBlocked()) return
     if (name === 'saves-import') {
       const src = state.saveSources?.find(s => s.dataDir === source)
       if (src) await importSaveSource(src)
     } else if (name === 'saves-backup') {
       await changeSaves(name, async () => {
-        await backupSaves(dataDir)
-        if (dataDir !== state.config.paths.dataDir) return
+        await backupSaves(dataDir, scope)
+        if (dataDir !== state.config.paths.dataDir || !scopeActive()) return
         setNotice(t('Saves backed up.'))
         void refreshSaveSources()
       })
     } else if (name === 'saves-restore' && entry) {
-      if (!await confirmSaveRestore(entry) || saveChangesBlocked() || dataDir !== state.config.paths.dataDir) return
+      if (!await confirmSaveRestore(entry) || saveChangesBlocked() || dataDir !== state.config.paths.dataDir || !scopeActive()) return
       await changeSaves(name, async () => {
-        const undo = await restoreSaves(dataDir, entry.id)
-        if (dataDir !== state.config.paths.dataDir) return
-        for (const src of state.saveSources ?? []) delete state.setupResults['saves:' + JSON.stringify([dataDir, src.dataDir])]
+        const undo = await restoreSaves(dataDir, entry.id, scope)
+        if (dataDir !== state.config.paths.dataDir || !scopeActive()) return
+        for (const src of state.saveSources ?? []) delete state.setupResults['saves:' + JSON.stringify(scope ? [dataDir, src.dataDir, scope] : [dataDir, src.dataDir])]
         setNotice(t('Saves restored.'))
-        rememberBackup(dataDir, undo)
+        rememberBackup(dataDir, undo, scope)
       })
     }
   } catch (error) {

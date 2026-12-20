@@ -13,6 +13,7 @@ import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
+import { runTitleAction } from './pages/titles'
 import { playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
 import {
@@ -471,6 +472,17 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'mods-browse':
       await runModAction(name, triggerBtn)
       break
+    case 'titles-refresh':
+    case 'title-open':
+    case 'titles-toggle-dlc':
+    case 'titles-remove-dlc':
+    case 'titles-add-dlc':
+    case 'titles-toggle-pack':
+    case 'titles-remove-title':
+    case 'titles-add-title':
+    case 'titles-pick-folder':
+      await runTitleAction(name, triggerBtn)
+      break
     case 'dismiss-shader-result':
       state.shaderResult = undefined
       updateShaderDrawer()
@@ -633,6 +645,8 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'jump-latest':
     case 'copy-logs':
     case 'clear-logs':
+    case 'compat-refresh':
+    case 'compat-copy':
       await runLogAction(name, triggerBtn)
       break
     case 'open-cache': {

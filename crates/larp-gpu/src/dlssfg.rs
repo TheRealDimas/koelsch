@@ -403,6 +403,11 @@ pub fn running() -> Option<Generator> {
     Generator::BOTH.into_iter().find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))
 }
 
+/// Whether the FSR presenter owns the swap chain's Present call this frame.
+pub(crate) fn fsr_running() -> bool {
+    running() == Some(Generator::Fsr)
+}
+
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }

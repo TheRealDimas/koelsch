@@ -68,16 +68,23 @@ pub(crate) mod rings;
 /// `LARP_OBJECT_DIRECT=1` (opt-in, default off; LarpCity #5707): an
 /// object's copy in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`),
 /// written in place at first use and a write lock's close where safe
-/// (`crate::shadow::objdirect`). Read once.
+/// (`crate::shadow::objdirect`). Also enabled by the Intel Arc IGCL ReBAR
+/// switch when the card reports Resizable BAR active. Read once.
 pub(crate) fn direct_wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        crate::nvidia::env_or_active(
-            "LARP_OBJECT_DIRECT",
-            false,
-            crate::nvidia::Switch::RebarHeapTuning,
+        direct_requested(
+            crate::nvidia::env_value("LARP_OBJECT_DIRECT", false),
+            crate::nvidia::active(crate::nvidia::Switch::RebarHeapTuning),
+            crate::intel::rebar_heap_tuning(),
         )
     })
+}
+
+/// Raw environment wins; else NVIDIA's ReBAR switch; else Intel's IGCL
+/// ReBAR heap switch writes buffer objects in place.
+fn direct_requested(env: Option<bool>, nvidia_active: Option<bool>, intel_rebar: bool) -> bool {
+    env.or(nvidia_active).unwrap_or(intel_rebar)
 }
 
 /// The heap an object of the class lies in.
@@ -1102,4 +1109,19 @@ pub(crate) fn report(frames: f64) {
         ever[CHANGED],
         ever[UNREADABLE],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::direct_requested;
+
+    #[test]
+    fn intel_rebar_enables_object_direct_when_env_and_nvidia_are_silent() {
+        assert!(direct_requested(None, None, true));
+        assert!(!direct_requested(None, None, false));
+        assert!(!direct_requested(Some(false), None, true));
+        assert!(direct_requested(Some(true), None, false));
+        assert!(direct_requested(None, Some(true), false));
+        assert!(!direct_requested(None, Some(false), true));
+    }
 }

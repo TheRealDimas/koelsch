@@ -118,19 +118,32 @@ fn load_folders(folders: Vec<Vec<PathBuf>>, mut load: impl FnMut(&Path) -> Resul
     }
 }
 
-/// The folders mods are read from, in order: `LARP_MODS_DIR` when set, then
-/// `mods` beside the executable.
-fn mod_dirs() -> Vec<PathBuf> {
+/// Builds the mod search order. Existing sources keep their priority:
+/// `LARP_MODS_DIR`, then `mods` beside the executable, then a per-title folder
+/// when configured. Duplicate paths are skipped, so existing default mods
+/// always win a name collision with a title mod.
+fn mod_dirs_for(extra: Option<std::ffi::OsString>, title: Option<std::ffi::OsString>, exe: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(dir) = std::env::var_os("LARP_MODS_DIR").filter(|v| !v.is_empty()) {
-        dirs.push(PathBuf::from(dir));
-    }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("mods"))) {
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
+    for dir in [extra, exe.map(|exe| exe.join("mods")).map(Into::into), title] {
+        if let Some(dir) = dir.filter(|v| !v.is_empty()) {
+            let dir = PathBuf::from(dir);
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
         }
     }
     dirs
+}
+
+/// The folders mods are read from, in order: `LARP_MODS_DIR` when set, then
+/// `mods` beside the executable, then the optional per-title folder.
+fn mod_dirs() -> Vec<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    mod_dirs_for(
+        std::env::var_os("LARP_MODS_DIR"),
+        std::env::var_os("KOELSCH_TITLE_MODS_DIR"),
+        exe.as_deref().and_then(Path::parent),
+    )
 }
 
 /// Pending resolution patches. The title can still report a listed size
@@ -239,8 +252,30 @@ pub fn load_mods() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModEvent, load_folders};
-    use std::path::PathBuf;
+    use super::{ModEvent, load_folders, mod_dirs_for};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn mod_folders_keep_existing_order_and_add_the_title_folder() {
+        let exe = Path::new("C:/game");
+        assert_eq!(
+            mod_dirs_for(None, None, Some(exe)),
+            vec![PathBuf::from("C:/game/mods")]
+        );
+        assert_eq!(
+            mod_dirs_for(Some("C:/extra".into()), Some("C:/data/titles/12345678/mods".into()), Some(exe)),
+            vec![
+                PathBuf::from("C:/extra"),
+                PathBuf::from("C:/game/mods"),
+                PathBuf::from("C:/data/titles/12345678/mods"),
+            ]
+        );
+        // A title folder that matches an existing source is not searched twice.
+        assert_eq!(
+            mod_dirs_for(Some("C:/extra".into()), Some("C:/extra".into()), Some(exe)),
+            vec![PathBuf::from("C:/extra"), PathBuf::from("C:/game/mods")]
+        );
+    }
 
     fn run(folders: Vec<Vec<&str>>, fail: &[&str]) -> Vec<ModEvent> {
         let folders = folders.into_iter().map(|f| f.into_iter().map(PathBuf::from).collect()).collect();

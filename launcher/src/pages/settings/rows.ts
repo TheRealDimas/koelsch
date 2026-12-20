@@ -13,6 +13,7 @@ import { state } from '../../state'
 import { esc } from '../../ui'
 import { renderKeybindsTab } from '../keybinds'
 import { renderLauncherRows } from '../settings-launcher-rows'
+import { renderGameFoldersManager } from './folders'
 import {
   renderConsoleProfileRow, renderDlssRuntimeCallouts, renderHandheldModeRow, renderHandheldProfileRow,
   renderPresetRow, renderUpscalingPreset,
@@ -119,7 +120,8 @@ function gameRows(): string {
 
 function folderRows(): string {
   return `<div class="flat-rows">
-      ${gameTabPathKeys.map(renderPathSettingRow).join('')}
+      ${renderGameFoldersManager()}
+      ${gameTabPathKeys.filter(key => key !== 'gameDir').map(renderPathSettingRow).join('')}
       <div class="setting-row" data-row-key="importSaves">
         <div class="setting-info">
           <span class="setting-label">${tx('Saves')}</span>

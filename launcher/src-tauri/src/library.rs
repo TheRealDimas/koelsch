@@ -2,9 +2,9 @@
 //!
 //! The library stores the folders a player added, lets them keep several
 //! copies of the title (for example a clean copy and a modded copy), and
-//! remembers the console profile and last launch for each copy. It is adapted
-//! from the library ideas in Kelvaroq (GPL-3.0-or-later): a bounded list, a
-//! stable path identity, migration from the old single-folder setting, and a
+//! remembers the console profile and last launch for each copy. It keeps an
+//! unlimited list, a stable path identity, migration from the old single-folder
+//! setting, optional library roots scanned for valid game folders, and a
 //! "recent" copy used when the active one is removed. The implementation is
 //! written for KOELSCH's JSON configuration.
 
@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, GAME_EXE};
 
-pub(crate) const LIMIT: usize = 200;
 pub(crate) const TITLE_LIMIT: usize = 80;
 const MANIFEST_LIMIT: u64 = 512 * 1024;
 const ART_LIMIT: u64 = 24 * 1024 * 1024;
@@ -37,6 +36,14 @@ pub struct GameCopy {
     pub last_played: u64,
     /// Custom executable on Linux when it is not `<folder>/<GAME_EXE>`.
     pub game_file: PathBuf,
+    /// Auto-detected executable relative to the game folder.
+    pub executable: PathBuf,
+    /// Title ID declared by `MicrosoftGame.Config`, when available.
+    pub title_id: String,
+    /// True when the folder and its executable are available.
+    pub ready: bool,
+    /// Library root that discovered this copy, empty for manually added folders.
+    pub scan_root: PathBuf,
     /// Prewarm state: `never`, `needed`, `partial` or `ready`.
     pub shaders: String,
     /// Pipelines validated by the last prewarm run.
@@ -60,6 +67,10 @@ impl Default for GameCopy {
             added: 0,
             last_played: 0,
             game_file: PathBuf::new(),
+            executable: PathBuf::new(),
+            title_id: String::new(),
+            ready: false,
+            scan_root: PathBuf::new(),
             shaders: "never".into(),
             pipelines: 0,
             prepared: 0,
@@ -88,6 +99,8 @@ impl GameCopy {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryArt {
+    /// MIME type of the best vertical cover image, when present.
+    pub cover: Option<String>,
     /// MIME type of the wide splash image, when present.
     pub wide: Option<String>,
     /// MIME type of the square logo, when present.
@@ -176,34 +189,74 @@ fn manifest_path(folder: &Path) -> Option<PathBuf> {
     .find(|candidate| candidate.is_file())
 }
 
+/// Read the manifest's visual metadata. In addition to `ShellVisuals`, collect
+/// `Poster`/`BoxArt` metadata attributes or tags wherever they appear so custom
+/// box-art tags work even without a `ShellVisuals` element.
 fn manifest_visuals(folder: &Path) -> Option<(PathBuf, Vec<(String, String)>)> {
     let path = manifest_path(folder)?;
     let file = File::open(&path).ok()?;
     let mut reader = Reader::from_reader(BufReader::new(file.take(MANIFEST_LIMIT)));
     let mut buffer = Vec::new();
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    let mut shell_visuals = false;
+    let mut text_tag: Option<String> = None;
+    let mut tag_text = String::new();
     loop {
         match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(tag)) | Ok(Event::Empty(tag))
-                if tag.name().as_ref() == "ShellVisuals" =>
-            {
-                let attrs = tag
-                    .attributes()
-                    .flatten()
-                    .map(|attr| {
-                        (
-                            attr.key.as_ref().to_owned(),
-                            decode_entities(attr.value.as_ref()),
-                        )
-                    })
-                    .collect();
-                return Some((path, attrs));
+            Ok(Event::Start(tag)) | Ok(Event::Empty(tag)) => {
+                let tag_name = tag.name().as_ref().to_ascii_lowercase();
+                let is_visual = tag_name == "shellvisuals";
+                if is_visual {
+                    shell_visuals = true;
+                }
+                for attr in tag.attributes().flatten() {
+                    let key = attr.key.as_ref().to_owned();
+                    let lower = key.to_ascii_lowercase();
+                    let art_attr = matches!(
+                        lower.as_str(),
+                        "poster" | "boxart" | "coverart" | "posterimage" | "boxartimage"
+                    );
+                    if (is_visual || art_attr)
+                        && !attrs.iter().any(|(existing, _)| existing.eq_ignore_ascii_case(&key))
+                    {
+                        let value = decode_entities(attr.value.as_ref());
+                        attrs.push((key, value));
+                    }
+                }
+                if !is_visual && matches!(tag_name.as_str(), "poster" | "boxart" | "coverart") {
+                    text_tag = Some(tag_name);
+                    tag_text.clear();
+                }
+            }
+            Ok(Event::Text(event)) if text_tag.is_some() => {
+                tag_text.push_str(&decode_entities(event.as_ref()));
+            }
+            Ok(Event::CData(event)) if text_tag.is_some() => {
+                tag_text.push_str(event.as_ref());
+            }
+            Ok(Event::End(tag)) if text_tag.is_some() => {
+                let tag_name = tag.name().as_ref().to_ascii_lowercase();
+                if text_tag.as_deref() == Some(tag_name.as_str()) {
+                    let value = tag_text.trim().to_owned();
+                    if !value.is_empty() {
+                        let key = match tag_name.as_str() {
+                            "poster" => "Poster",
+                            "boxart" => "BoxArt",
+                            _ => "CoverArt",
+                        };
+                        if !attrs.iter().any(|(existing, _)| existing.eq_ignore_ascii_case(key)) {
+                            attrs.push((key.to_owned(), value));
+                        }
+                    }
+                    text_tag = None;
+                }
             }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
         buffer.clear();
     }
-    None
+    (shell_visuals || !attrs.is_empty()).then_some((path, attrs))
 }
 
 fn visual_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -326,6 +379,13 @@ fn image_mime(path: &Path) -> Option<&'static str> {
 /// missing or unreadable primary logo still falls back to the smaller one.
 fn art_candidates<'a>(attrs: &'a [(String, String)], kind: &str) -> Vec<&'a str> {
     let keys: &[&str] = match kind {
+        "cover" => &[
+            "Poster",
+            "BoxArt",
+            "PosterImage",
+            "BoxArtImage",
+            "CoverArt",
+        ],
         "wide" => &["SplashScreenImage"],
         "square" => &["Square480x480Logo", "Square150x150Logo"],
         "store" => &["StoreLogo", "Square44x44Logo"],
@@ -343,8 +403,79 @@ fn first_art_path(root: &Path, attrs: &[(String, String)], kind: &str) -> Option
         .find(|path| image_mime(path).is_some())
 }
 
+/// Roots searched for shelf cover artwork: the game folder, its `Content`
+/// subfolder, and the manifest folder (usually `Content`).
+fn art_roots(folder: &Path, manifest: Option<&(PathBuf, Vec<(String, String)>)>) -> Vec<PathBuf> {
+    let mut roots = vec![folder.to_path_buf(), folder.join("Content")];
+    if folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("Content"))
+        && let Some(parent) = folder.parent()
+    {
+        roots.push(parent.to_path_buf());
+    }
+    if let Some((manifest, _)) = manifest
+        && let Some(parent) = manifest.parent()
+        && !roots.iter().any(|root| same_path(root, parent))
+    {
+        roots.push(parent.to_path_buf());
+    }
+    roots
+}
+
+/// Custom cover files in the game folder, with `name.scale-N` and
+/// `name.targetsize-N` variants resolved by `resolve_asset`. Candidate names
+/// are checked before roots so `Content/cover.png` beats a root `boxart.png`.
+fn cover_file_path(roots: &[PathBuf]) -> Option<PathBuf> {
+    const BASES: &[&[&str]] = &[&["cover", "Cover"], &["boxart", "BoxArt"]];
+    for bases in BASES {
+        for extension in ART_EXTENSIONS {
+            for base in *bases {
+                let name = format!("{base}.{extension}");
+                for root in roots {
+                    if let Some(path) = resolve_asset(root, &name)
+                        && image_mime(&path).is_some()
+                    {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn cover_art_path(
+    folder: &Path,
+    manifest: Option<&(PathBuf, Vec<(String, String)>)>,
+) -> Option<PathBuf> {
+    let roots = art_roots(folder, manifest);
+    if let Some(path) = cover_file_path(&roots) {
+        return Some(path);
+    }
+    let attrs = manifest?.1.as_slice();
+    // Poster / BoxArt metadata tags, then Square480x480Logo, then SplashScreenImage.
+    for kind in ["cover", "square", "wide"] {
+        for relative in art_candidates(attrs, kind) {
+            for root in &roots {
+                if let Some(path) = resolve_asset(root, relative)
+                    && image_mime(&path).is_some()
+                {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn art_path(folder: &Path, kind: &str) -> Option<PathBuf> {
-    let (manifest, attrs) = manifest_visuals(folder)?;
+    let manifest = manifest_visuals(folder);
+    if kind == "cover" {
+        return cover_art_path(folder, manifest.as_ref());
+    }
+    let (manifest, attrs) = manifest?;
     let root = manifest.parent()?;
     first_art_path(root, &attrs, kind)
 }
@@ -353,10 +484,9 @@ fn art_path(folder: &Path, kind: &str) -> Option<PathBuf> {
 /// with `art_image` so large splash images never pass through JSON.
 pub(crate) fn art(folder: &Path) -> LibraryArt {
     let mut art = LibraryArt::default();
-    let Some((manifest, attrs)) = manifest_visuals(folder) else {
-        return art;
-    };
-    if let Some(color) = visual_attr(&attrs, "BackgroundColor") {
+    let manifest = manifest_visuals(folder);
+    let attrs = manifest.as_ref().map(|(_, attrs)| attrs.as_slice()).unwrap_or(&[]);
+    if let Some(color) = visual_attr(attrs, "BackgroundColor") {
         let color = color.trim();
         if color.len() == 7
             && color.starts_with('#')
@@ -365,18 +495,24 @@ pub(crate) fn art(folder: &Path) -> LibraryArt {
             art.backdrop = Some(color.to_ascii_uppercase());
         }
     }
-    let Some(root) = manifest.parent() else {
-        return art;
-    };
-    for (kind, slot) in [
-        ("wide", &mut art.wide),
-        ("square", &mut art.square),
-        ("store", &mut art.store),
-    ] {
-        if let Some(path) = first_art_path(root, &attrs, kind)
-            && let Some(mime) = image_mime(&path)
-        {
-            *slot = Some(mime.to_owned());
+    if let Some(path) = cover_art_path(folder, manifest.as_ref())
+        && let Some(mime) = image_mime(&path)
+    {
+        art.cover = Some(mime.to_owned());
+    }
+    if let Some((manifest, attrs)) = manifest.as_ref()
+        && let Some(root) = manifest.parent()
+    {
+        for (kind, slot) in [
+            ("wide", &mut art.wide),
+            ("square", &mut art.square),
+            ("store", &mut art.store),
+        ] {
+            if let Some(path) = first_art_path(root, attrs, kind)
+                && let Some(mime) = image_mime(&path)
+            {
+                *slot = Some(mime.to_owned());
+            }
         }
     }
     art
@@ -388,6 +524,16 @@ pub(crate) fn art_image(folder: &Path, kind: &str) -> Result<(Vec<u8>, &'static 
     let mime = image_mime(&path).context("The artwork file is not a supported image.")?;
     let bytes = fs::read(&path).with_context(|| format!("Reading {}", path.display()))?;
     Ok((bytes, mime))
+}
+
+/// Validate that `path` belongs to a library copy or the active game folder.
+pub(crate) fn open_target(config: &Config, path: &Path) -> Result<PathBuf> {
+    ensure!(!path.as_os_str().is_empty(), "Choose a game copy folder.");
+    let known = same_path(&config.paths.game_dir, path)
+        || config.library.iter().any(|copy| same_path(&copy.path, path));
+    ensure!(known, "This folder is not a game copy in your library.");
+    ensure!(path.is_dir(), "This game folder is no longer available.");
+    Ok(path.to_path_buf())
 }
 
 fn folder_name(folder: &Path) -> Option<String> {
@@ -405,6 +551,320 @@ pub(crate) fn default_title(folder: &Path) -> String {
     manifest_title(folder)
         .or_else(|| folder_name(folder))
         .unwrap_or_else(|| "Game".into())
+}
+
+
+/// A valid Xbox Series game folder and its detected executable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DetectedGame {
+    pub folder: PathBuf,
+    pub executable: PathBuf,
+    pub relative_executable: PathBuf,
+    pub title: String,
+    pub title_id: String,
+}
+
+fn is_launcher_exe(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "koelsch.exe"
+        || lower.starts_with("koelsch-")
+        || lower == "vodka.exe"
+        || lower == "vodka-launcher.exe"
+        || lower == "larp.exe"
+        || lower == "larp-launcher.exe"
+}
+
+fn clean_title_id(value: &str) -> Option<String> {
+    let text = value.trim().trim_matches('"');
+    if text.is_empty()
+        || text.len() > 64
+        || text.to_ascii_lowercase().starts_with("ms-resource:")
+        || text.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+/// Read the game TitleId and named executables from `MicrosoftGame.Config`.
+fn manifest_info(folder: &Path) -> (Option<String>, Vec<String>) {
+    let mut title_id = None;
+    let mut executables = Vec::new();
+    let Some(path) = manifest_path(folder) else {
+        return (title_id, executables);
+    };
+    let Ok(file) = File::open(&path) else {
+        return (title_id, executables);
+    };
+    let mut reader = Reader::from_reader(BufReader::new(file.take(MANIFEST_LIMIT)));
+    let mut buffer = Vec::new();
+    let mut in_title = false;
+    let mut text = String::new();
+    loop {
+        match reader.read_event_into(&mut buffer) {
+            Ok(Event::Start(tag)) | Ok(Event::Empty(tag)) => {
+                let tag_name =
+                    tag.name().as_ref().to_ascii_lowercase();
+                for attr in tag.attributes().flatten() {
+                    let key =
+                        attr.key.as_ref().to_ascii_lowercase();
+                    let value =
+                        decode_entities(attr.value.as_ref());
+                    if matches!(key.as_str(), "titleid" | "title_id" | "title-id") {
+                        if title_id.is_none() {
+                            title_id = clean_title_id(&value);
+                        }
+                    } else if key == "executable"
+                        || (key == "name" && tag_name == "executable")
+                    {
+                        if !value.trim().is_empty() {
+                            executables.push(value);
+                        }
+                    }
+                }
+                if matches!(tag_name.as_str(), "titleid" | "title_id" | "title-id") {
+                    in_title = true;
+                    text.clear();
+                }
+            }
+            Ok(Event::Text(event)) if in_title => {
+                text.push_str(&decode_entities(event.as_ref()));
+            }
+            Ok(Event::End(tag)) if in_title => {
+                let tag_name =
+                    tag.name().as_ref().to_ascii_lowercase();
+                if matches!(tag_name.as_str(), "titleid" | "title_id" | "title-id") {
+                    if title_id.is_none() {
+                        title_id = clean_title_id(&text);
+                    }
+                    in_title = false;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    (title_id, executables)
+}
+
+fn safe_relative_parts(relative: &str) -> Option<Vec<&str>> {
+    let relative = relative.trim();
+    if relative.is_empty()
+        || relative.len() > 260
+        || relative.contains(':')
+        || relative.starts_with('/')
+        || relative.starts_with('\\')
+    {
+        return None;
+    }
+    let parts: Vec<&str> = relative
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if parts.is_empty() || parts.iter().any(|part| *part == ".." || part.contains('\0')) {
+        return None;
+    }
+    Some(parts)
+}
+
+fn resolve_manifest_executable(
+    folder: &Path,
+    manifest: &Path,
+    candidates: &[String],
+) -> Option<PathBuf> {
+    let bases = [manifest.parent().unwrap_or(folder), folder];
+    for candidate in candidates {
+        let trimmed = candidate.trim().trim_matches('"').trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut names = vec![trimmed.to_owned()];
+        if Path::new(trimmed).extension().is_none() {
+            names.push(format!("{trimmed}.exe"));
+        }
+        for name in names {
+            let Some(parts) = safe_relative_parts(&name) else {
+                continue;
+            };
+            for base in bases {
+                let mut path = base.to_path_buf();
+                for part in &parts {
+                    path.push(part);
+                }
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_exes(dir: &Path, depth: usize, budget: &mut usize, out: &mut Vec<PathBuf>) {
+    if *budget == 0 || depth > 3 || out.len() >= 200 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<_> = entries.flatten().collect();
+    children.sort_by_key(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase());
+    for entry in children {
+        if *budget == 0 || out.len() >= 200 {
+            break;
+        }
+        *budget -= 1;
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if kind.is_file() {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && !is_launcher_exe(&name)
+            {
+                out.push(path);
+            }
+        } else if kind.is_dir() && depth < 3 {
+            let lower = name.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                ".git" | "node_modules" | "$recycle.bin" | "system volume information"
+            ) {
+                continue;
+            }
+            collect_exes(&entry.path(), depth + 1, budget, out);
+        }
+    }
+}
+
+fn exe_priority(name: &str) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    if lower == GAME_EXE {
+        0
+    } else if [
+        "crash", "report", "setup", "unins", "redist", "install", "vcredist", "dxsetup",
+        "easyanticheat", "anticheat", "updater", "launcher",
+    ]
+    .iter()
+    .any(|part| lower.contains(part))
+    {
+        3
+    } else if lower.contains("game") || lower.contains("shipping") || lower.contains("client") {
+        1
+    } else {
+        2
+    }
+}
+
+fn fallback_title_id(relative: &Path) -> String {
+    relative
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(GAME_EXE))
+        .then(|| "7952987A".to_owned())
+        .unwrap_or_default()
+}
+
+fn relative_executable(folder: &Path, file: &Path) -> PathBuf {
+    file.strip_prefix(folder)
+        .map(Path::to_owned)
+        .unwrap_or_else(|_| PathBuf::from(file.file_name().unwrap_or_default()))
+}
+
+fn detected_title_id(folder: &Path, relative: &Path) -> String {
+    manifest_info(folder)
+        .0
+        .unwrap_or_else(|| fallback_title_id(relative))
+}
+
+fn find_executable(folder: &Path) -> Option<(PathBuf, String)> {
+    let (manifest_title_id, manifest_exes) = manifest_info(folder);
+    if let Some(manifest) = manifest_path(folder)
+        && let Some(exe) = resolve_manifest_executable(folder, &manifest, &manifest_exes)
+    {
+        let relative = relative_executable(folder, &exe);
+        let title_id =
+            manifest_title_id.unwrap_or_else(|| fallback_title_id(&relative));
+        return Some((exe, title_id));
+    }
+    let mut exes = Vec::new();
+    let mut budget = 5000;
+    collect_exes(folder, 0, &mut budget, &mut exes);
+    exes.sort_by_key(|path| {
+        let relative = path.strip_prefix(folder).unwrap_or(path);
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        (
+            exe_priority(&name),
+            relative.components().count(),
+            relative.to_string_lossy().to_ascii_lowercase(),
+        )
+    });
+    let exe = exes.into_iter().next()?;
+    let relative = relative_executable(folder, &exe);
+    let title_id = manifest_title_id.unwrap_or_else(|| fallback_title_id(&relative));
+    Some((exe, title_id))
+}
+
+/// Validate a game folder and detect its executable and title metadata.
+pub(crate) fn detect_game_folder(folder: &Path) -> Result<DetectedGame> {
+    ensure!(!folder.as_os_str().is_empty(), "Choose the game folder.");
+    let folder = fs::canonicalize(folder)
+        .map(strip_verbatim)
+        .unwrap_or_else(|_| folder.to_owned());
+    ensure!(
+        folder.is_dir(),
+        "Choose a folder with an Xbox Series game (MicrosoftGame.Config or an .exe)."
+    );
+    let Some((exe, title_id)) = find_executable(&folder) else {
+        bail!("Choose a folder with an Xbox Series game (MicrosoftGame.Config or an .exe).");
+    };
+    let executable = fs::canonicalize(&exe).map(strip_verbatim).unwrap_or(exe);
+    let relative_executable = relative_executable(&folder, &executable);
+    Ok(DetectedGame {
+        title: default_title(&folder),
+        folder,
+        executable,
+        relative_executable,
+        title_id,
+    })
+}
+
+/// The executable to launch for the active copy.
+pub(crate) fn active_executable(config: &Config) -> PathBuf {
+    let folder = &config.paths.game_dir;
+    if folder.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
+    if let Some(copy) = config
+        .library
+        .iter()
+        .find(|copy| same_path(&copy.path, folder))
+        && !copy.executable.as_os_str().is_empty()
+    {
+        let candidate = if copy.executable.is_absolute() {
+            copy.executable.clone()
+        } else {
+            folder.join(&copy.executable)
+        };
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Ok(detected) = detect_game_folder(folder) {
+        return detected.executable;
+    }
+    #[cfg(target_os = "linux")]
+    if !config.linux.game_file.as_os_str().is_empty() {
+        return config.linux.game_file.clone();
+    }
+    folder.join(GAME_EXE)
 }
 
 fn game_file_for(path: &Path, config: &Config) -> PathBuf {
@@ -454,6 +914,34 @@ fn sanitize(config: &mut Config) -> bool {
             copy.game_file.clear();
             changed = true;
         }
+        let stored_exe_exists = !copy.executable.as_os_str().is_empty()
+            && if copy.executable.is_absolute() {
+                copy.executable.is_file()
+            } else {
+                copy.path.join(&copy.executable).is_file()
+            };
+        if stored_exe_exists {
+            if !copy.ready {
+                copy.ready = true;
+                changed = true;
+            }
+        } else if let Ok(detected) = detect_game_folder(&copy.path) {
+            if copy.executable != detected.relative_executable {
+                copy.executable = detected.relative_executable;
+                changed = true;
+            }
+            if copy.title_id != detected.title_id {
+                copy.title_id = detected.title_id;
+                changed = true;
+            }
+            if !copy.ready {
+                copy.ready = true;
+                changed = true;
+            }
+        } else if copy.ready {
+            copy.ready = false;
+            changed = true;
+        }
         if !matches!(copy.shaders.as_str(), "never" | "needed" | "partial" | "ready") {
             copy.shaders = "never".into();
             changed = true;
@@ -492,14 +980,20 @@ pub(crate) fn sync(config: &mut Config) -> bool {
             entry.game_file = game_file;
             changed = true;
         }
-    } else if config.library.len() < LIMIT {
-        config.library.push(GameCopy::new(
+    } else {
+        let mut entry = GameCopy::new(
             game.clone(),
             default_title(&game),
             console,
             game_file,
             now(),
-        ));
+        );
+        if let Ok(detected) = detect_game_folder(&game) {
+            entry.executable = detected.relative_executable;
+            entry.title_id = detected.title_id;
+            entry.ready = true;
+        }
+        config.library.push(entry);
         changed = true;
     }
     changed
@@ -539,28 +1033,46 @@ fn activate_path(config: &mut Config, path: &Path, file: &Path, console: Option<
     }
 }
 
+fn activate_index(config: &mut Config, index: usize) -> Result<()> {
+    let raw = config.library[index].path.clone();
+    let (folder, file) = resolve_copy(&raw).with_context(|| {
+        "This game folder is no longer available. Check the drive or remove the copy."
+    })?;
+    let relative = relative_executable(&folder, &file);
+    let title_id = detected_title_id(&folder, &relative);
+    let console = config.library[index].console.clone();
+    let entry = &mut config.library[index];
+    entry.path = folder.clone();
+    entry.game_file = stored_game_file(&folder, &file);
+    entry.executable = relative;
+    entry.title_id = title_id;
+    entry.ready = true;
+    activate_path(config, &folder, &file, Some(&console));
+    Ok(())
+}
+
 /// Add a folder as a copy and make it active. If the folder is already in the
 /// library, select that copy and return `false`.
 pub(crate) fn add(config: &mut Config, raw: &Path) -> Result<bool> {
     let (folder, file) = resolve_copy(raw)?;
     if let Some(index) = config.library.iter().position(|copy| same_path(&copy.path, &folder)) {
-        let console = config.library[index].console.clone();
-        config.library[index].path = folder.clone();
-        config.library[index].game_file = stored_game_file(&folder, &file);
-        activate_path(config, &folder, &file, Some(&console));
+        config.library[index].path = folder;
+        activate_index(config, index)?;
         return Ok(false);
     }
-    if config.library.len() >= LIMIT {
-        bail!("The library is full. Remove a copy first.");
-    }
+    let relative = relative_executable(&folder, &file);
+    let title_id = detected_title_id(&folder, &relative);
     let console = console_value(&config.launch.console).to_owned();
-    let entry = GameCopy::new(
+    let mut entry = GameCopy::new(
         folder.clone(),
         default_title(&folder),
         console,
         stored_game_file(&folder, &file),
         now(),
     );
+    entry.executable = relative;
+    entry.title_id = title_id;
+    entry.ready = true;
     config.library.push(entry);
     activate_path(config, &folder, &file, None);
     Ok(true)
@@ -571,14 +1083,7 @@ pub(crate) fn select(config: &mut Config, raw: &Path) -> Result<()> {
     let Some(index) = config.library.iter().position(|copy| same_path(&copy.path, raw)) else {
         bail!("That copy is not in the library.");
     };
-    let (folder, file) = resolve_copy(&config.library[index].path).with_context(|| {
-        "This game folder is no longer available. Check the drive or remove the copy."
-    })?;
-    let console = config.library[index].console.clone();
-    config.library[index].path = folder.clone();
-    config.library[index].game_file = stored_game_file(&folder, &file);
-    activate_path(config, &folder, &file, Some(&console));
-    Ok(())
+    activate_index(config, index)
 }
 
 pub(crate) fn rename(config: &mut Config, raw: &Path, title: &str) -> Result<()> {
@@ -587,6 +1092,27 @@ pub(crate) fn rename(config: &mut Config, raw: &Path, title: &str) -> Result<()>
         bail!("That copy is not in the library.");
     };
     entry.title = title;
+    Ok(())
+}
+
+fn select_fallback(config: &mut Config) -> Result<()> {
+    let next = config
+        .library
+        .iter()
+        .enumerate()
+        .filter(|(_, copy)| resolve_copy(&copy.path).is_ok())
+        .max_by_key(|(_, copy)| (copy.last_played, copy.added))
+        .map(|(index, _)| index);
+    if let Some(index) = next {
+        activate_index(config, index)?;
+    } else {
+        config.paths.game_dir.clear();
+        #[cfg(target_os = "linux")]
+        {
+            config.linux.game_file.clear();
+            config.linux.automatic.remove("gameDir");
+        }
+    }
     Ok(())
 }
 
@@ -602,28 +1128,246 @@ pub(crate) fn remove(config: &mut Config, raw: &Path) -> Result<()> {
     if !was_active {
         return Ok(());
     }
-    let next = config
-        .library
+    select_fallback(config)
+}
+
+fn direct_exe_in(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && !is_launcher_exe(&entry.file_name().to_string_lossy())
+        })
+    })
+}
+
+fn has_game_candidate(dir: &Path) -> bool {
+    manifest_path(dir).is_some()
+        || direct_exe_in(dir)
+        || direct_exe_in(&dir.join("Content"))
+}
+
+const SCAN_DEPTH: usize = 8;
+const SCAN_DIR_LIMIT: usize = 10000;
+
+fn path_is_inside_root(root: &Path, folder: &Path) -> bool {
+    let root_key = path_key(root);
+    let folder_key = path_key(folder);
+    if folder_key.len() <= root_key.len() || !folder_key.starts_with(&root_key) {
+        return false;
+    }
+    if root_key.ends_with(std::path::MAIN_SEPARATOR) {
+        return true;
+    }
+    folder_key.as_bytes().get(root_key.len()) == Some(&(std::path::MAIN_SEPARATOR as u8))
+}
+
+fn skip_scan_dir(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with('.')
+        || matches!(
+            lower.as_str(),
+            "windows"
+                | "program files"
+                | "program files (x86)"
+                | "programdata"
+                | "$recycle.bin"
+                | "system volume information"
+                | "node_modules"
+                | "target"
+        )
+}
+
+fn discover_games(
+    dir: &Path,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut Vec<PathBuf>,
+) {
+    if *budget == 0 || depth > SCAN_DEPTH {
+        return;
+    }
+    *budget -= 1;
+    if has_game_candidate(dir) && detect_game_folder(dir).is_ok() {
+        out.push(dir.to_owned());
+        return;
+    }
+    if depth == SCAN_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<_> = entries.flatten().collect();
+    children.sort_by_key(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase());
+    for entry in children {
+        if *budget == 0 {
+            break;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() || skip_scan_dir(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        discover_games(&entry.path(), depth + 1, budget, out);
+    }
+}
+
+fn scan_root(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut budget = SCAN_DIR_LIMIT;
+    budget -= 1;
+    // The chosen folder can be a single game folder, not only a parent.
+    if has_game_candidate(root) && detect_game_folder(root).is_ok() {
+        found.push(root.to_owned());
+        return found;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return found;
+    };
+    let mut children: Vec<_> = entries.flatten().collect();
+    children.sort_by_key(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase());
+    for entry in children {
+        if budget == 0 {
+            break;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() || skip_scan_dir(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        discover_games(&entry.path(), 1, &mut budget, &mut found);
+    }
+    found
+}
+
+/// Add a parent folder and scan its subdirectories for valid game folders.
+pub(crate) fn add_root(config: &mut Config, raw: &Path) -> Result<bool> {
+    ensure!(!raw.as_os_str().is_empty(), "Choose a library root folder.");
+    let root = fs::canonicalize(raw)
+        .map(strip_verbatim)
+        .unwrap_or_else(|_| raw.to_owned());
+    ensure!(root.is_dir(), "Select an existing library root folder.");
+    if config
+        .library_roots
         .iter()
-        .enumerate()
-        .filter(|(_, copy)| resolve_copy(&copy.path).is_ok())
-        .max_by_key(|(_, copy)| (copy.last_played, copy.added))
-        .map(|(index, _)| index);
-    if let Some(index) = next {
-        let (folder, file) = resolve_copy(&config.library[index].path)?;
-        let console = config.library[index].console.clone();
-        config.library[index].path = folder.clone();
-        config.library[index].game_file = stored_game_file(&folder, &file);
-        activate_path(config, &folder, &file, Some(&console));
-    } else {
-        config.paths.game_dir.clear();
-        #[cfg(target_os = "linux")]
+        .any(|existing| same_path(existing, &root))
+    {
+        scan_roots(config);
+        return Ok(false);
+    }
+    config.library_roots.push(root);
+    scan_roots(config);
+    Ok(true)
+}
+
+/// Remove a library root and the copies it discovered. Files stay on disk.
+pub(crate) fn remove_root(config: &mut Config, raw: &Path) -> Result<()> {
+    let Some(index) = config
+        .library_roots
+        .iter()
+        .position(|root| same_path(root, raw))
+    else {
+        bail!("That library root is not in the library.");
+    };
+    let root = config.library_roots.remove(index);
+    let remaining_roots = config.library_roots.clone();
+    let active_path = config.paths.game_dir.clone();
+    config.library.retain_mut(|copy| {
+        if copy.scan_root.as_os_str().is_empty() || !same_path(&copy.scan_root, &root) {
+            return true;
+        }
+        if let Some(remaining) = remaining_roots
+            .iter()
+            .find(|remaining| path_is_inside_root(remaining, &copy.path))
         {
-            config.linux.game_file.clear();
-            config.linux.automatic.remove("gameDir");
+            copy.scan_root = remaining.clone();
+            return true;
+        }
+        false
+    });
+    let active_removed = !active_path.as_os_str().is_empty()
+        && !config
+            .library
+            .iter()
+            .any(|copy| same_path(&copy.path, &active_path));
+    if active_removed {
+        select_fallback(config)?;
+    }
+    scan_roots(config);
+    Ok(())
+}
+
+/// Scan all configured library roots and add discovered titles to the library.
+pub(crate) fn scan_roots(config: &mut Config) -> bool {
+    let roots = config.library_roots.clone();
+    let mut changed = false;
+    for root in &roots {
+        if !root.is_dir() {
+            continue;
+        }
+        for folder in scan_root(root) {
+            let Ok(detected) = detect_game_folder(&folder) else {
+                continue;
+            };
+            let existing = config
+                .library
+                .iter()
+                .position(|copy| same_path(&copy.path, &detected.folder));
+            if let Some(index) = existing {
+                let entry = &mut config.library[index];
+                if entry.executable != detected.relative_executable {
+                    entry.executable = detected.relative_executable.clone();
+                    changed = true;
+                }
+                if entry.title_id != detected.title_id {
+                    entry.title_id = detected.title_id.clone();
+                    changed = true;
+                }
+                if !entry.ready {
+                    entry.ready = true;
+                    changed = true;
+                }
+                if entry.title.is_empty() {
+                    entry.title = detected.title.clone();
+                    changed = true;
+                }
+            } else {
+                let console = console_value(&config.launch.console).to_owned();
+                let mut entry = GameCopy::new(
+                    detected.folder.clone(),
+                    detected.title.clone(),
+                    console,
+                    PathBuf::new(),
+                    now(),
+                );
+                entry.executable = detected.relative_executable;
+                entry.title_id = detected.title_id;
+                entry.ready = true;
+                entry.scan_root = root.clone();
+                config.library.push(entry);
+                changed = true;
+            }
         }
     }
-    Ok(())
+    if config.paths.game_dir.as_os_str().is_empty()
+        && let Some(index) = config
+            .library
+            .iter()
+            .enumerate()
+            .filter(|(_, copy)| copy.ready && resolve_copy(&copy.path).is_ok())
+            .max_by_key(|(_, copy)| (copy.last_played, copy.added))
+            .map(|(index, _)| index)
+        && activate_index(config, index).is_ok()
+    {
+        changed = true;
+    }
+    changed
 }
 
 /// Save the result of a prewarm run for one copy.
@@ -682,6 +1426,16 @@ mod tests {
             fs::write(folder.join("MicrosoftGame.Config"), manifest).unwrap();
         }
         fs::canonicalize(&folder).map(strip_verbatim).unwrap()
+    }
+
+    fn write_png(folder: &Path, name: &str) {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 13]);
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&64u32.to_be_bytes());
+        png.extend_from_slice(&64u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        fs::write(folder.join(name), png).unwrap();
     }
 
     #[test]
@@ -912,6 +1666,110 @@ mod tests {
     }
 
     #[test]
+    fn cover_art_follows_priority_and_folder_variants() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("CoverGame");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(GAME_EXE), b"exe").unwrap();
+        let manifest = folder.join("MicrosoftGame.Config");
+        let write_manifest = |attrs: &str| {
+            fs::write(&manifest, format!("<Game><ShellVisuals {attrs} /></Game>")).unwrap();
+        };
+        for name in ["splash.png", "square.png", "poster.png", "box.png"] {
+            write_png(&folder, name);
+        }
+        write_manifest(
+            r#"SplashScreenImage="splash.png" Square480x480Logo="square.png" Poster="poster.png" BoxArt="box.png""#,
+        );
+        // Metadata fallback order: Poster, BoxArt, Square480x480Logo, SplashScreenImage.
+        let info = art(&folder);
+        assert_eq!(info.cover.as_deref(), Some("image/png"));
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "poster.png");
+        write_manifest(r#"SplashScreenImage="splash.png" Square480x480Logo="square.png" BoxArt="box.png""#);
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "box.png");
+        write_manifest(r#"SplashScreenImage="splash.png" Square480x480Logo="square.png""#);
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "square.png");
+        write_manifest(r#"SplashScreenImage="splash.png" Square480x480Logo="missing.png""#);
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "splash.png");
+        write_manifest(r#"SplashScreenImage="splash.png" Poster="missing.png" BoxArt="box.png""#);
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "box.png");
+
+        // Custom cover files win over metadata tags, in order cover then boxart.
+        write_png(&folder, "boxart.png");
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "boxart.png");
+        fs::write(folder.join("cover.jpg"), [0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "cover.jpg");
+        write_png(&folder, "cover.png");
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "cover.png");
+        assert_eq!(art(&folder).cover.as_deref(), Some("image/png"));
+
+        // Without custom art or manifest metadata there is no cover; the UI
+        // renders the translucent empty-case fallback.
+        let empty = game(root.path(), "NoArt", None);
+        let empty_art = art(&empty);
+        assert!(empty_art.cover.is_none() && empty_art.wide.is_none() && empty_art.square.is_none() && empty_art.store.is_none());
+        assert!(art_path(&empty, "cover").is_none());
+        assert!(art_image(&empty, "cover").is_err());
+    }
+
+    #[test]
+    fn cover_art_uses_scale_variants_and_metadata_tags() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("ScaledCover");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(GAME_EXE), b"exe").unwrap();
+        write_png(&folder, "boxart.scale-200.png");
+        write_png(&folder, "boxart.targetsize-300.png");
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "boxart.targetsize-300.png");
+        write_png(&folder, "cover.scale-150.png");
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "cover.scale-150.png");
+        write_png(&folder, "cover.png");
+        assert_eq!(art_path(&folder, "cover").unwrap().file_name().unwrap(), "cover.png");
+        assert_eq!(art_image(&folder, "cover").unwrap().1, "image/png");
+
+        // Poster / BoxArt XML tags work without a ShellVisuals element.
+        let tagged = root.path().join("TaggedCover");
+        fs::create_dir_all(&tagged).unwrap();
+        write_png(&tagged, "poster.png");
+        write_png(&tagged, "box.png");
+        fs::write(
+            tagged.join("MicrosoftGame.Config"),
+            r#"<Game><Poster> poster.png </Poster><BoxArt>box.png</BoxArt></Game>"#,
+        )
+        .unwrap();
+        assert_eq!(art(&tagged).cover.as_deref(), Some("image/png"));
+        assert_eq!(art_path(&tagged, "cover").unwrap().file_name().unwrap(), "poster.png");
+
+        // A Content manifest finds custom cover art beside it, and Content/cover.png
+        // beats a boxart file in the game folder root.
+        let content_game = root.path().join("ContentGame");
+        let content = content_game.join("Content");
+        fs::create_dir_all(&content).unwrap();
+        write_png(&content, "cover.png");
+        write_png(&content_game, "boxart.png");
+        fs::write(content.join("MicrosoftGame.Config"), "<Game><ShellVisuals /></Game>").unwrap();
+        assert_eq!(art(&content_game).cover.as_deref(), Some("image/png"));
+        let cover = art_path(&content_game, "cover").unwrap();
+        assert_eq!(cover.file_name().unwrap(), "cover.png");
+        assert!(same_path(cover.parent().unwrap(), &content));
+    }
+
+    #[test]
+    fn open_target_checks_library_membership_and_existence() {
+        let root = tempfile::tempdir().unwrap();
+        let one = game(root.path(), "One", None);
+        let outside = root.path().join("Outside");
+        fs::create_dir_all(&outside).unwrap();
+        let mut config = Config::default();
+        add(&mut config, &one).unwrap();
+        assert_eq!(open_target(&config, &one).unwrap(), one);
+        assert!(open_target(&config, &outside).is_err());
+        fs::remove_dir_all(&one).unwrap();
+        let error = format!("{:#}", open_target(&config, &one).unwrap_err());
+        assert!(error.contains("no longer available"));
+    }
+
+    #[test]
     fn prewarm_results_are_saved_and_sanitised() {
         let root = tempfile::tempdir().unwrap();
         let folder = game(root.path(), "One", None);
@@ -936,6 +1794,182 @@ mod tests {
         assert_eq!(config.library[0].shaders, "never");
         assert_eq!(config.library[0].prepare_mode, "");
         assert!(!config.library[0].core_textures);
+    }
+
+
+    #[test]
+    fn detects_manifest_executable_title_and_id() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("CustomGame");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(GAME_EXE), b"fallback").unwrap();
+        fs::write(folder.join("Game.exe"), b"exe").unwrap();
+        fs::write(
+            folder.join("MicrosoftGame.Config"),
+            r#"<Game TitleId="1A2B3C4D"><ShellVisuals DefaultDisplayName="Custom Game" /><ExecutableList><Executable Name="Game.exe" /></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        let detected = detect_game_folder(&folder).unwrap();
+        assert_eq!(detected.title, "Custom Game");
+        assert_eq!(detected.title_id, "1A2B3C4D");
+        assert_eq!(detected.relative_executable, PathBuf::from("Game.exe"));
+
+        let mut config = Config::default();
+        assert!(add(&mut config, &folder).unwrap());
+        let copy = &config.library[0];
+        assert_eq!(copy.executable, PathBuf::from("Game.exe"));
+        assert_eq!(copy.title_id, "1A2B3C4D");
+        assert!(copy.ready);
+        assert_eq!(active_executable(&config), folder.join("Game.exe"));
+    }
+
+    #[test]
+    fn accepts_any_exe_folder_without_a_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Other Title");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("OtherGame.exe"), b"exe").unwrap();
+        let mut config = Config::default();
+        assert!(add(&mut config, &folder).unwrap());
+        assert_eq!(config.library.len(), 1);
+        assert_eq!(config.library[0].executable, PathBuf::from("OtherGame.exe"));
+        assert!(config.library[0].ready);
+        assert!(config.validate().is_ok());
+        assert!(add(&mut config, &root.path().join("empty")).is_err());
+    }
+
+    #[test]
+    fn library_roots_scan_and_remove_titles() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("Games");
+        fs::create_dir_all(&parent).unwrap();
+        game(&parent, "One", None);
+        let two = parent.join("Two");
+        fs::create_dir_all(&two).unwrap();
+        fs::write(two.join("TwoGame.exe"), b"exe").unwrap();
+        fs::write(
+            two.join("MicrosoftGame.Config"),
+            r#"<Game TitleId="ABCD1234"><ShellVisuals DefaultDisplayName="Title Two" /></Game>"#,
+        )
+        .unwrap();
+        fs::create_dir_all(parent.join("NotAGame")).unwrap();
+
+        let mut config = Config::default();
+        assert!(add_root(&mut config, &parent).unwrap());
+        assert_eq!(config.library_roots.len(), 1);
+        assert!(same_path(&config.library_roots[0], &parent));
+        assert_eq!(config.library.len(), 2);
+        let two_copy = config.library.iter().find(|copy| copy.title == "Title Two").unwrap();
+        assert_eq!(two_copy.title_id, "ABCD1234");
+        assert_eq!(two_copy.executable, PathBuf::from("TwoGame.exe"));
+        assert!(two_copy.ready);
+        assert!(!two_copy.scan_root.as_os_str().is_empty());
+        assert!(!config.paths.game_dir.as_os_str().is_empty());
+        assert!(config.validate().is_ok());
+
+        // A second scan does not duplicate discovered folders.
+        assert!(!scan_roots(&mut config));
+        assert_eq!(config.library.len(), 2);
+
+        remove_root(&mut config, &parent).unwrap();
+        assert!(config.library_roots.is_empty());
+        assert!(config.library.is_empty());
+        assert!(config.paths.game_dir.as_os_str().is_empty());
+        assert!(two.join("TwoGame.exe").is_file());
+    }
+
+
+    #[test]
+    fn library_root_can_be_a_single_game_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let solo = game(root.path(), "Solo", None);
+        let mut config = Config::default();
+        assert!(add_root(&mut config, &solo).unwrap());
+        assert_eq!(config.library.len(), 1);
+        assert!(same_path(&config.library[0].path, &solo));
+        assert!(same_path(&config.library[0].scan_root, &solo));
+        assert!(!scan_roots(&mut config));
+        remove_root(&mut config, &solo).unwrap();
+        assert!(config.library_roots.is_empty());
+        assert!(config.library.is_empty());
+    }
+
+    #[test]
+    fn removing_a_root_keeps_manual_and_shared_copies() {
+        let root = tempfile::tempdir().unwrap();
+        let outer = root.path().join("Outer");
+        let inner = outer.join("Inner");
+        let shared = inner.join("Shared");
+        let manual = outer.join("Manual");
+        for folder in [&shared, &manual] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join(GAME_EXE), b"exe").unwrap();
+        }
+
+        let mut config = Config::default();
+        assert!(add(&mut config, &manual).unwrap());
+        rename(&mut config, &manual, "My Manual").unwrap();
+        assert!(add_root(&mut config, &outer).unwrap());
+        assert_eq!(config.library.len(), 2);
+        let manual_copy = config.library.iter().find(|copy| same_path(&copy.path, &manual)).unwrap();
+        assert!(manual_copy.scan_root.as_os_str().is_empty());
+        assert_eq!(manual_copy.title, "My Manual");
+        let shared_path = fs::canonicalize(&shared).map(strip_verbatim).unwrap();
+        let shared_copy = config.library.iter().find(|copy| same_path(&copy.path, &shared_path)).unwrap();
+        assert!(same_path(&shared_copy.scan_root, &outer));
+
+        // Adding a nested root shares the title; the existing copy keeps its state.
+        assert!(add_root(&mut config, &inner).unwrap());
+        assert_eq!(config.library.len(), 2);
+        rename(&mut config, &shared_path, "My Shared").unwrap();
+        select(&mut config, &shared_path).unwrap();
+
+        // Removing the outer root keeps the shared copy through the inner root
+        // and keeps the manually added copy.
+        remove_root(&mut config, &outer).unwrap();
+        assert_eq!(config.library.len(), 2);
+        let shared_copy = config.library.iter().find(|copy| same_path(&copy.path, &shared_path)).unwrap();
+        assert!(same_path(&shared_copy.scan_root, &inner));
+        assert_eq!(shared_copy.title, "My Shared");
+        assert!(same_path(&config.paths.game_dir, &shared_path));
+
+        // Removing the last root removes the shared copy and falls back to the
+        // manual copy without deleting it.
+        remove_root(&mut config, &inner).unwrap();
+        assert_eq!(config.library.len(), 1);
+        assert!(same_path(&config.library[0].path, &manual));
+        assert_eq!(config.library[0].title, "My Manual");
+        assert!(same_path(&config.paths.game_dir, &manual));
+    }
+
+    #[test]
+    fn legacy_top_level_and_snake_case_paths_migrate_on_load() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = game(root.path(), "Legacy", Some(
+            r#"<Game TitleId="LEGACY01"><ShellVisuals DefaultDisplayName="Legacy Game" /></Game>"#,
+        ));
+        let base = root.path().join("config");
+        fs::create_dir_all(&base).unwrap();
+        let folder_text = folder.to_string_lossy();
+        let legacy = serde_json::json!({ "game_folder": folder_text.as_ref() });
+        fs::write(base.join("launcher-config.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let loaded = Config::load(&base).unwrap();
+        assert_eq!(loaded.library.len(), 1);
+        assert_eq!(loaded.library[0].title, "Legacy Game");
+        assert_eq!(loaded.library[0].title_id, "LEGACY01");
+        assert!(loaded.library[0].ready);
+        let saved = fs::read_to_string(base.join("launcher-config.json")).unwrap();
+        assert!(!saved.contains("game_folder"));
+        assert!(saved.contains("\"library\""));
+
+        let base2 = root.path().join("config2");
+        fs::create_dir_all(&base2).unwrap();
+        let alias = serde_json::json!({ "paths": { "game_folder": folder_text.as_ref() } });
+        fs::write(base2.join("launcher-config.json"), serde_json::to_vec(&alias).unwrap()).unwrap();
+        let reloaded = Config::load(&base2).unwrap();
+        assert_eq!(reloaded.library.len(), 1);
+        assert_eq!(reloaded.library[0].path, folder);
+        assert!(!reloaded.library_roots.iter().any(|_| true));
     }
 
     #[test]

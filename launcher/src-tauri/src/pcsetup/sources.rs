@@ -14,9 +14,22 @@ pub struct SaveSource {
     pub newest: u64,
 }
 
+#[allow(dead_code)]
 pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
+    find_saves_for_title(current, extra, None)
+}
+
+pub fn find_saves_for_title(
+    current: &Path,
+    extra: Option<&Path>,
+    title_id: Option<&str>,
+) -> Vec<SaveSource> {
+    let title = match crate::save_import::normalize_title_id(title_id) {
+        Ok(title) => title,
+        Err(_) => return Vec::new(),
+    };
     let candidates = crate::platform::save_candidates();
-    collect_sources(current, candidates, extra)
+    collect_sources_for_title(current, candidates, extra, title.as_deref())
 }
 
 fn chosen_data_dirs(folder: &Path) -> impl Iterator<Item = PathBuf> {
@@ -40,10 +53,61 @@ fn chosen_data_dirs(folder: &Path) -> impl Iterator<Item = PathBuf> {
         .chain([folder.to_owned(), folder.join("data")])
 }
 
+/// The data root for a custom title when the picker starts at the `titles`
+/// folder, the title folder, or its `saves` folder.
+fn chosen_custom_data_root(folder: &Path, title_id: &str) -> Option<PathBuf> {
+    let name = folder.file_name()?.to_str()?;
+    if name.eq_ignore_ascii_case("titles") {
+        return folder.parent().map(Path::to_owned);
+    }
+    if name.eq_ignore_ascii_case(title_id) {
+        let titles = folder.parent()?;
+        return titles
+            .file_name()
+            .is_some_and(|parent| parent.eq_ignore_ascii_case("titles"))
+            .then(|| titles.parent().map(Path::to_owned))
+            .flatten();
+    }
+    if name.eq_ignore_ascii_case("saves") {
+        let title = folder.parent()?;
+        if !title.file_name()?.to_str()?.eq_ignore_ascii_case(title_id) {
+            return None;
+        }
+        let titles = title.parent()?;
+        if !titles.file_name().is_some_and(|parent| parent.eq_ignore_ascii_case("titles")) {
+            return None;
+        }
+        return titles.parent().map(Path::to_owned);
+    }
+    None
+}
+
+fn chosen_data_dirs_for(folder: &Path, title_id: Option<&str>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = match title_id {
+        Some(id) => chosen_custom_data_root(folder, id).into_iter().collect(),
+        None => chosen_data_dirs(folder).collect(),
+    };
+    for dir in [folder.to_owned(), folder.join("data")] {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
 fn collect_sources(
     current: &Path,
     candidates: Vec<(PathBuf, String)>,
     extra: Option<&Path>,
+) -> Vec<SaveSource> {
+    collect_sources_for_title(current, candidates, extra, None)
+}
+
+fn collect_sources_for_title(
+    current: &Path,
+    candidates: Vec<(PathBuf, String)>,
+    extra: Option<&Path>,
+    title_id: Option<&str>,
 ) -> Vec<SaveSource> {
     // Different data roots can share a title directory through a junction.
     let mut seen = std::collections::HashSet::new();
@@ -51,13 +115,13 @@ fn collect_sources(
     // Deduplication keeps the first match, so give the explicit selection priority.
     let chosen = extra
         .into_iter()
-        .flat_map(chosen_data_dirs)
+        .flat_map(|folder| chosen_data_dirs_for(folder, title_id))
         .map(|dir| (dir, "Chosen folder".to_owned(), true));
     let automatic = candidates
         .into_iter()
         .map(|(dir, label)| (dir, label, false));
     for (dir, label, chosen) in chosen.chain(automatic) {
-        let Ok(saves) = crate::save_import::separate_source(&dir, current) else {
+        let Ok(saves) = crate::save_import::separate_source_for_title(&dir, current, title_id) else {
             continue;
         };
         let Ok(identity) = same_file::Handle::from_path(&saves) else {

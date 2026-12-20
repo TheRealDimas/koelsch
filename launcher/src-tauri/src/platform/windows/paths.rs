@@ -33,7 +33,11 @@ pub fn initial(base: &Path) -> Config {
             [cwd.as_deref(), beside, beside.and_then(Path::parent)]
                 .into_iter()
                 .flatten()
-                .find(|dir| dir.join(GAME_EXE).is_file())
+                .find(|dir| {
+                    dir.join(GAME_EXE).is_file()
+                        || dir.join("MicrosoftGame.Config").is_file()
+                        || dir.join("Content").join("MicrosoftGame.Config").is_file()
+                })
                 .map(Path::to_owned)
         })
         .unwrap_or_default();

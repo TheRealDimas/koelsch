@@ -225,12 +225,13 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "larp"
-version = "0.0.4-beta"
+version = "0.0.5-beta"
 dependencies = [
  "anyhow",
  "blake3",
  "clap",
  "larp-core",
+ "larp-formats",
  "larp-game",
  "larp-gpu",
  "larp-hle",

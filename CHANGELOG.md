@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.5-beta - Multi-title support, library redesign and Intel Arc runtime wiring
+
+### Launcher
+- **Library shelf:** Redesign the Play library with cover art cards, metadata, filtering and direct folder actions. Add cover and box art priority, custom art discovery and local folder scanning.
+- **Library roots:** Add root folders that scan for valid Xbox packages and loose game folders. Detect manifest executables, title IDs, duplicates and missing folders, and keep manual library entries when a root is removed.
+- **Multi-title support:** Add an optional title registry with isolated storage and temp folders, per-title save data, mod folders, DLC entries, read-only override packs and a compatibility report on the Logs page. The primary title keeps its existing paths.
+- **Save and mod tools:** Add per-title save import, backup, restore and folder actions. Add title-aware mod folders, override pack toggles and safe title folder selection in Mods, Saves and Settings.
+- **Folder detection:** Accept packages with `MicrosoftGame.Config` at the root or under `Content`, and handle loose game executables in folder choices.
+
+### Runtime
+- **Intel Arc toggles:** Wire XeSS fallback selection, a standalone XeLL low-latency pacer, IGCL ReBAR buffer-object writes, Xe wave/SIMD scheduling and DirectStorage Xe runtime validation into the runtime.
+- **Virtual file system:** Add read-only VFS override folders for the game drive and per-title mod paths. Writing still uses the title data folder.
+- **Title data paths:** Route secondary titles to `<data>/titles/<TitleId>/storage` and temp folders without changing the primary title layout.
+- **Cache impact:** Existing caches stay compatible. Changed Xe wave-size hints may rebuild affected compute shaders once.
+
 ## 0.0.4-beta - CPU & memory optimization, Intel Arc support and Auto-Optimizer
 
 ### Performance and build

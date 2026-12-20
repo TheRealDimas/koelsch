@@ -129,15 +129,45 @@ fn upscaler_of(taken: u64) -> u32 {
 /// is ready, else FSR where it is, else the title's own; one asked that is
 /// not ready leaves the title's own ([`status`] says why).
 fn asked_upscaler() -> u32 {
-    match ASKED_UPSCALER.load(Relaxed) {
-        DEFAULT => default_upscaler(
-            crate::amd::fsr_frame_generation_enabled(),
-            ready(DLSS),
-            ready(FSR),
-            crate::intel::xess_upscaling_requested() && ready(XESS),
-        ),
-        u if ready(u) => u,
-        _ => OWN,
+    choose_upscaler(
+        ASKED_UPSCALER.load(Relaxed),
+        crate::amd::fsr_frame_generation_enabled(),
+        ready(DLSS),
+        ready(FSR),
+        crate::intel::xess_upscaling_requested(),
+        ready(XESS),
+    )
+}
+
+/// The upscaler this run answers with: an available explicit request wins;
+/// the default prefers XeSS when the Intel Arc switch asked for it, else
+/// FSR when AMD asked, else DLSS-then-FSR. A stale saved request whose
+/// runtime is unavailable on this Arc host also yields to the Intel XeSS
+/// switch instead of dropping to the title's own upscaler, unless FSR frame
+/// generation needs the FSR path.
+fn choose_upscaler(
+    asked: u32,
+    amd_fsr: bool,
+    dlss_ready: bool,
+    fsr_ready: bool,
+    intel_xess: bool,
+    xess_ready: bool,
+) -> u32 {
+    let ready = |upscaler| match upscaler {
+        DLSS => dlss_ready,
+        FSR => fsr_ready,
+        XESS => xess_ready,
+        OWN => true,
+        _ => false,
+    };
+    if asked == DEFAULT {
+        default_upscaler(amd_fsr, dlss_ready, fsr_ready, intel_xess && xess_ready)
+    } else if ready(asked) {
+        asked
+    } else if !amd_fsr && intel_xess && xess_ready {
+        XESS
+    } else {
+        OWN
     }
 }
 
@@ -2762,6 +2792,19 @@ mod tests {
         assert_eq!(default_upscaler(false, true, true, false), DLSS);
         assert_eq!(default_upscaler(false, false, true, false), FSR);
         assert_eq!(default_upscaler(false, false, false, false), OWN);
+    }
+
+    #[test]
+    fn unavailable_saved_upscaler_yields_to_intel_xess_switch() {
+        use super::{DEFAULT, DLSS, FSR, OWN, XESS, choose_upscaler};
+        assert_eq!(choose_upscaler(DLSS, false, false, true, true, true), XESS);
+        assert_eq!(choose_upscaler(FSR, false, true, false, true, true), XESS);
+        assert_eq!(choose_upscaler(DLSS, false, false, false, false, true), OWN);
+        assert_eq!(choose_upscaler(DEFAULT, false, true, true, true, true), XESS);
+        assert_eq!(choose_upscaler(OWN, false, true, true, true, true), OWN);
+        assert_eq!(choose_upscaler(FSR, false, true, true, true, true), FSR);
+        assert_eq!(choose_upscaler(DLSS, false, true, true, false, true), DLSS);
+        assert_eq!(choose_upscaler(DLSS, true, false, true, true, true), OWN);
     }
 
     /// Each mode's render width on the title's grid, at the common output

@@ -1,4 +1,5 @@
 import type { DiagnosticStatus } from './api/diagnostics'
+import type { CompatibilityReport, TitleCatalog } from './api/titles'
 import type { CurrentSaves, SaveBackup } from './api/saves'
 import { type ModList } from './mods'
 import { ShaderStats } from './shaderStats'
@@ -116,6 +117,13 @@ class LauncherState {
   mods: ModList | undefined
   modsBusy = false
   modsRequest = 0
+  titlesCatalog?: TitleCatalog
+  titlesError?: string
+  titlesRequest = 0
+  compatibilityReport?: CompatibilityReport
+  compatibilityError?: string
+  compatibilityRequest = 0
+  saveTitleId = '7952987A'
   setupChecks: SetupCheck[] = []
   setupLoading = false
   setupRevision = 0
@@ -124,13 +132,14 @@ class LauncherState {
   setupResults: Record<string, string> = {}
   saveOverview?: {
     dataDir: string
+    titleId?: string | null
     current?: CurrentSaves
     currentError?: string
     backups?: SaveBackup[]
     backupsError?: string
     sourcesError?: string
   }
-  saveUndo?: { dataDir: string; backupId: string }
+  saveUndo?: { dataDir: string; backupId: string; titleId?: string | null }
   saveSources: SaveSource[] | null = null
   savesExtra: string | null = null
   saveSourcesRequest = 0

@@ -13,9 +13,9 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 #![allow(clippy::too_many_arguments)]
 
-use std::ffi::{CStr, c_char, c_void};
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::ffi::{CStr, OsString, c_char, c_void};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
@@ -41,8 +41,79 @@ pub(crate) use host;
 /// separator, no NUL).
 static DRIVES: Mutex<Vec<(u16, Vec<u16>)>> = Mutex::new(Vec::new());
 
+/// Read-only override roots by drive letter. Earlier roots win.
+static OVERRIDES: Mutex<Vec<(u16, Vec<PathBuf>)>> = Mutex::new(Vec::new());
+
 fn drives() -> MutexGuard<'static, Vec<(u16, Vec<u16>)>> {
     DRIVES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Replaces the override roots for `letter`. Non-directories are ignored.
+/// The selected files are read instead of the matching file under the game
+/// root; files in the game folder are never changed or moved.
+pub fn set_overrides(letter: char, dirs: Vec<PathBuf>) {
+    let letter = letter.to_ascii_uppercase() as u16;
+    let dirs: Vec<PathBuf> = dirs.into_iter().filter(|dir| plain_dir(dir)).collect();
+    let mut overrides = OVERRIDES.lock().unwrap_or_else(|e| e.into_inner());
+    overrides.retain(|(l, _)| *l != letter);
+    if !dirs.is_empty() {
+        tracing::debug!(drive = %char::from_u32(letter.into()).unwrap_or('?'), roots = dirs.len(), "virtual drive: overrides");
+        overrides.push((letter, dirs));
+    }
+}
+
+fn plain_dir(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    std::fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.is_dir()
+            && !meta.file_type().is_symlink()
+            && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    })
+}
+
+/// Finds a regular file below the first matching override root. The result is
+/// a canonical host path, NUL-terminated, or `None` when no override exists.
+fn override_path(letter: u16, tail: &[u16]) -> Option<Vec<u16>> {
+    let mut parts: Vec<&[u16]> = Vec::new();
+    for part in tail.split(|c| SEPARATORS.contains(c)) {
+        match part {
+            [] => {}
+            [d] if *d == u16::from(b'.') => {}
+            [d, e] if [*d, *e] == [u16::from(b'.'); 2] => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let overrides = OVERRIDES.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, dirs) = overrides.iter().find(|(l, _)| *l == letter)?;
+    for dir in dirs {
+        let Ok(root) = std::fs::canonicalize(dir) else {
+            continue;
+        };
+        let mut candidate = root.clone();
+        for part in &parts {
+            candidate.push(OsString::from_wide(part));
+        }
+        let Ok(resolved) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        // Never follow a link out of the override pack.
+        if !resolved.starts_with(&root) || !resolved.is_file() {
+            continue;
+        }
+        let mut wide: Vec<u16> = resolved.as_os_str().encode_wide().collect();
+        if wide.len() >= LONG && !wide.starts_with(&VERBATIM) {
+            wide = [&VERBATIM[..], &wide].concat();
+        }
+        wide.push(0);
+        return Some(wide);
+    }
+    None
 }
 
 /// Gives the host folder `root` a drive letter (the same one if it already
@@ -136,8 +207,15 @@ fn verbatim(root: &[u16], tail: &[u16]) -> Vec<u16> {
 }
 
 /// The host path, NUL-terminated, for `path` (without its NUL) if it is on
-/// a virtual drive.
+/// a virtual drive. Read paths take matching override-pack files first.
 pub(crate) fn translate(path: &[u16]) -> Option<Vec<u16>> {
+    translate_with(path, true)
+}
+
+/// Like [`translate`], with override redirection optional. Write, delete,
+/// rename, and attribute operations pass `false` so override packs stay
+/// read-only and those operations reach the original game files.
+fn translate_with(path: &[u16], allow_override: bool) -> Option<Vec<u16>> {
     let (prefix, rest) = match path.strip_prefix(&VERBATIM[..]) {
         Some(rest) => (&VERBATIM[..], rest),
         None => (&[][..], path),
@@ -153,6 +231,9 @@ pub(crate) fn translate(path: &[u16]) -> Option<Vec<u16>> {
     let drives = drives();
     let (_, root) = drives.iter().find(|(l, _)| *l == letter)?;
     let tail = &rest[2..];
+    if allow_override && let Some(hit) = override_path(letter, tail) {
+        return Some(hit);
+    }
     if prefix.is_empty() && root.len() + tail.len() >= LONG {
         let mut out = verbatim(root, tail);
         out.push(0);
@@ -187,6 +268,10 @@ impl Wide {
 }
 
 fn wide(path: *const u16) -> Wide {
+    wide_with(path, true)
+}
+
+fn wide_with(path: *const u16, allow_override: bool) -> Wide {
     if path.is_null() {
         return Wide(path, None);
     }
@@ -195,9 +280,71 @@ fn wide(path: *const u16) -> Wide {
         let len = (0..).take_while(|&i| *path.add(i) != 0).count();
         std::slice::from_raw_parts(path, len)
     };
-    let host = translate(path_slice);
+    let host = translate_with(path_slice, allow_override);
     trace(path_slice, host.as_deref());
     Wide(path, host)
+}
+
+/// Opens with no write, delete, append, or truncate request and opens an
+/// existing file only. Only these CreateFile calls see override files.
+fn create_reads(access: u32, disposition: u32) -> bool {
+    const WRITE_OR_DELETE: u32 = 0x4000_0000 // GENERIC_WRITE
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x0000_0002 // FILE_WRITE_DATA / FILE_ADD_FILE
+        | 0x0000_0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+        | 0x0000_0010 // FILE_WRITE_EA
+        | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000; // WRITE_OWNER
+    const OPEN_EXISTING: u32 = 3;
+    access & WRITE_OR_DELETE == 0 && disposition == OPEN_EXISTING
+}
+
+/// CRT fopen mode that only reads (`r`, `rb`, `rt`, with no update/append).
+fn mode_reads(mode: *const c_char) -> bool {
+    if mode.is_null() {
+        return false;
+    }
+    // SAFETY: a NUL-terminated mode string.
+    let bytes = unsafe { CStr::from_ptr(mode) }.to_bytes();
+    bytes.first() == Some(&b'r')
+        && !bytes.iter().any(|b| matches!(b, b'+' | b'w' | b'a' | b'x'))
+}
+
+/// Wide CRT fopen mode that only reads.
+fn mode_reads_wide(mode: *const u16) -> bool {
+    if mode.is_null() {
+        return false;
+    }
+    // SAFETY: a NUL-terminated mode string.
+    let units = unsafe {
+        let len = (0..).take_while(|&i| *mode.add(i) != 0).count();
+        std::slice::from_raw_parts(mode, len)
+    };
+    units.first() == Some(&(b'r' as u16))
+        && !units
+            .iter()
+            .any(|u| matches!(*u, 0x2b | 0x77 | 0x61 | 0x78))
+}
+
+/// `_open` flags that only read an existing file (`_O_RDONLY` without
+/// create/truncate/append).
+fn open_reads(flags: i32) -> bool {
+    const O_ACCMODE: i32 = 0x0003;
+    const O_APPEND: i32 = 0x0008;
+    const O_CREAT: i32 = 0x0100;
+    const O_TRUNC: i32 = 0x0200;
+    flags & O_ACCMODE == 0 && flags & (O_APPEND | O_CREAT | O_TRUNC) == 0
+}
+
+/// MSVC `ios_base::openmode` that only reads (`in`, without out/app/trunc).
+fn fiopen_reads(mode: i32) -> bool {
+    const IN: i32 = 0x08;
+    const OUT: i32 = 0x10;
+    const APP: i32 = 0x01;
+    const TRUNC: i32 = 0x20;
+    mode & IN != 0 && mode & (OUT | APP | TRUNC) == 0
 }
 
 /// Every title path at trace level, with the host path if rewritten.
@@ -212,6 +359,10 @@ fn trace(path: &[u16], host: Option<&[u16]>) {
 /// A narrow path (ANSI code page, as the host decodes it) on a virtual
 /// drive, as a wide host path.
 fn narrow(path: *const c_char) -> Option<Vec<u16>> {
+    narrow_with(path, true)
+}
+
+fn narrow_with(path: *const c_char, allow_override: bool) -> Option<Vec<u16>> {
     if path.is_null() {
         return None;
     }
@@ -233,7 +384,7 @@ fn narrow(path: *const c_char) -> Option<Vec<u16>> {
         MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), n);
         wide
     };
-    let host = translate(&wide);
+    let host = translate_with(&wide, allow_override);
     trace(&wide, host.as_deref());
     host
 }
@@ -262,7 +413,7 @@ pub extern "system" fn CreateFileW(
     flags: u32,
     template: Handle,
 ) -> Handle {
-    let p = wide(path);
+    let p = wide_with(path, create_reads(access, disposition));
     host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
         access,
@@ -283,7 +434,7 @@ pub extern "system" fn CreateFileA(
     flags: u32,
     template: Handle,
 ) -> Handle {
-    match narrow(path) {
+    match narrow_with(path, create_reads(access, disposition)) {
         Some(p) => {
             host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
                 p.as_ptr(),
@@ -317,7 +468,7 @@ pub extern "system" fn CreateFile2(
     disposition: u32,
     params: *const c_void,
 ) -> Handle {
-    let p = wide(path);
+    let p = wide_with(path, create_reads(access, disposition));
     host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
         p.ptr(),
         access,
@@ -328,7 +479,7 @@ pub extern "system" fn CreateFile2(
 }
 
 pub extern "system" fn DeleteFileA(path: *const c_char) -> i32 {
-    match narrow(path) {
+    match narrow_with(path, false) {
         Some(p) => {
             host!("kernel32.dll", "DeleteFileW": extern "system" fn(*const u16) -> i32)(p.as_ptr())
         }
@@ -339,17 +490,17 @@ pub extern "system" fn DeleteFileA(path: *const c_char) -> i32 {
 }
 
 pub extern "system" fn DeleteFileW(path: *const u16) -> i32 {
-    let p = wide(path);
+    let p = wide_with(path, false);
     host!("kernel32.dll", "DeleteFileW": extern "system" fn(*const u16) -> i32)(p.ptr())
 }
 
 pub extern "system" fn RemoveDirectoryW(path: *const u16) -> i32 {
-    let p = wide(path);
+    let p = wide_with(path, false);
     host!("kernel32.dll", "RemoveDirectoryW": extern "system" fn(*const u16) -> i32)(p.ptr())
 }
 
 pub extern "system" fn SetFileAttributesW(path: *const u16, attributes: u32) -> i32 {
-    let p = wide(path);
+    let p = wide_with(path, false);
     host!("kernel32.dll", "SetFileAttributesW": extern "system" fn(*const u16, u32) -> i32)(
         p.ptr(),
         attributes,
@@ -372,7 +523,7 @@ pub extern "system" fn GetFileAttributesA(path: *const c_char) -> u32 {
 }
 
 pub extern "system" fn CreateDirectoryW(path: *const u16, security: *const c_void) -> i32 {
-    let p = wide(path);
+    let p = wide_with(path, false);
     host!("kernel32.dll", "CreateDirectoryW": extern "system" fn(*const u16, *const c_void) -> i32)(
         p.ptr(),
         security,
@@ -466,7 +617,7 @@ pub extern "system" fn FindFirstFileExW(
 }
 
 pub extern "system" fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32 {
-    let (from, to) = (wide(from), wide(to));
+    let (from, to) = (wide_with(from, false), wide_with(to, false));
     host!("kernel32.dll", "MoveFileExW": extern "system" fn(*const u16, *const u16, u32) -> i32)(
         from.ptr(),
         to.ptr(),
@@ -475,7 +626,7 @@ pub extern "system" fn MoveFileExW(from: *const u16, to: *const u16, flags: u32)
 }
 
 pub extern "system" fn SetCurrentDirectoryA(path: *const c_char) -> i32 {
-    match narrow(path) {
+    match narrow_with(path, false) {
         Some(p) => {
             host!("kernel32.dll", "SetCurrentDirectoryW": extern "system" fn(*const u16) -> i32)(
                 p.as_ptr(),
@@ -492,12 +643,12 @@ pub extern "system" fn SetCurrentDirectoryA(path: *const c_char) -> i32 {
 // The C runtime (ucrtbase, which the title's CRT imports bind to).
 
 pub extern "C" fn _wfopen(path: *const u16, mode: *const u16) -> File {
-    let p = wide(path);
+    let p = wide_with(path, mode_reads_wide(mode));
     host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(p.ptr(), mode)
 }
 
 pub extern "C" fn _wfopen_s(out: *mut File, path: *const u16, mode: *const u16) -> i32 {
-    let p = wide(path);
+    let p = wide_with(path, mode_reads_wide(mode));
     host!("ucrtbase.dll", "_wfopen_s": extern "C" fn(*mut File, *const u16, *const u16) -> i32)(
         out,
         p.ptr(),
@@ -506,7 +657,7 @@ pub extern "C" fn _wfopen_s(out: *mut File, path: *const u16, mode: *const u16) 
 }
 
 pub extern "C" fn _wfsopen(path: *const u16, mode: *const u16, share: i32) -> File {
-    let p = wide(path);
+    let p = wide_with(path, mode_reads_wide(mode));
     host!("ucrtbase.dll", "_wfsopen": extern "C" fn(*const u16, *const u16, i32) -> File)(
         p.ptr(),
         mode,
@@ -631,7 +782,7 @@ pub extern "C" fn fread(buffer: *mut u8, size: usize, count: usize, stream: File
 }
 
 pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
-    match narrow(path) {
+    match narrow_with(path, mode_reads(mode)) {
         Some(p) => host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(
             p.as_ptr(),
             widen(mode).as_ptr(),
@@ -645,7 +796,7 @@ pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
 }
 
 pub extern "C" fn fopen_s(out: *mut File, path: *const c_char, mode: *const c_char) -> i32 {
-    match narrow(path) {
+    match narrow_with(path, mode_reads(mode)) {
         Some(p) => {
             host!("ucrtbase.dll", "_wfopen_s": extern "C" fn(*mut File, *const u16, *const u16) -> i32)(
                 out,
@@ -664,7 +815,7 @@ pub extern "C" fn fopen_s(out: *mut File, path: *const c_char, mode: *const c_ch
 /// `_open(path, flags[, mode])` is variadic; on x64 the optional integer
 /// travels in the same register either way, so it is passed on as is.
 pub extern "C" fn _open(path: *const c_char, flags: i32, mode: i32) -> i32 {
-    match narrow(path) {
+    match narrow_with(path, open_reads(flags)) {
         Some(p) => host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(
             p.as_ptr(),
             flags,
@@ -678,7 +829,7 @@ pub extern "C" fn _open(path: *const c_char, flags: i32, mode: i32) -> i32 {
 
 /// See [`_open`]; used by libHttpClient.
 pub extern "C" fn _wopen(path: *const u16, flags: i32, mode: i32) -> i32 {
-    let p = wide(path);
+    let p = wide_with(path, open_reads(flags));
     host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(
         p.ptr(),
         flags,
@@ -708,19 +859,19 @@ pub extern "C" fn _stat64i32(path: *const c_char, stat: *mut c_void) -> i32 {
 }
 
 pub extern "C" fn remove(path: *const c_char) -> i32 {
-    match narrow(path) {
+    match narrow_with(path, false) {
         Some(p) => host!("ucrtbase.dll", "_wremove": extern "C" fn(*const u16) -> i32)(p.as_ptr()),
         None => host!("ucrtbase.dll", "remove": extern "C" fn(*const c_char) -> i32)(path),
     }
 }
 
 pub extern "C" fn _wchmod(path: *const u16, mode: i32) -> i32 {
-    let p = wide(path);
+    let p = wide_with(path, false);
     host!("ucrtbase.dll", "_wchmod": extern "C" fn(*const u16, i32) -> i32)(p.ptr(), mode)
 }
 
 pub extern "C" fn _wutime64(path: *const u16, times: *mut c_void) -> i32 {
-    let p = wide(path);
+    let p = wide_with(path, false);
     host!("ucrtbase.dll", "_wutime64": extern "C" fn(*const u16, *mut c_void) -> i32)(
         p.ptr(),
         times,
@@ -734,7 +885,7 @@ const FIOPEN_WIDE: &str = "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z";
 
 /// `_Fiopen(const wchar_t* path, ios_base::openmode, int protection)`.
 extern "C" fn fiopen_wide(path: *const u16, mode: i32, protection: i32) -> File {
-    let p = wide(path);
+    let p = wide_with(path, fiopen_reads(mode));
     host!("msvcp140.dll", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z": extern "C" fn(*const u16, i32, i32) -> File)(
         p.ptr(),
         mode,
@@ -744,7 +895,7 @@ extern "C" fn fiopen_wide(path: *const u16, mode: i32, protection: i32) -> File 
 
 /// `_Fiopen(const char* path, ios_base::openmode, int protection)`.
 extern "C" fn fiopen(path: *const c_char, mode: i32, protection: i32) -> File {
-    match narrow(path) {
+    match narrow_with(path, fiopen_reads(mode)) {
         Some(p) => {
             host!("msvcp140.dll", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z": extern "C" fn(*const u16, i32, i32) -> File)(
                 p.as_ptr(),
@@ -815,5 +966,87 @@ pub(crate) fn module() -> HleModule {
                 address: fiopen_wide as *const () as usize,
             },
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    fn host_text(path: &[u16]) -> String {
+        String::from_utf16_lossy(&path[..path.len().saturating_sub(1)])
+    }
+
+    #[test]
+    fn override_files_take_priority_without_changing_game_files() {
+        let temp = std::env::temp_dir().join(format!("koelsch-files-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let game = temp.join("game");
+        let pack = temp.join("pack");
+        std::fs::create_dir_all(game.join("textures")).unwrap();
+        std::fs::create_dir_all(pack.join("textures")).unwrap();
+        let base_file = game.join("textures/a.bin");
+        let override_file = pack.join("textures/a.bin");
+        std::fs::write(&base_file, b"base").unwrap();
+        std::fs::write(&override_file, b"override").unwrap();
+        std::fs::write(game.join("textures/b.bin"), b"only-base").unwrap();
+        std::fs::write(pack.join("textures/only-pack.bin"), b"only-pack").unwrap();
+
+        mount_at('G', &game);
+        set_overrides('G', Vec::new());
+        let base = translate(&wide("G:\\textures\\a.bin")).unwrap();
+        assert!(host_text(&base).to_lowercase().replace('/', "\\").ends_with("game\\textures\\a.bin"));
+
+        set_overrides('G', vec![pack.clone()]);
+        let hit = translate(&wide("G:\\textures\\a.bin")).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(host_text(&hit)).unwrap(),
+            std::fs::canonicalize(&override_file).unwrap()
+        );
+        assert_eq!(std::fs::read(&base_file).unwrap(), b"base");
+        assert_eq!(std::fs::read(&override_file).unwrap(), b"override");
+
+        // A file only in the pack is found at its exact path.
+        let added = translate(&wide("G:\\TEXTURES\\ONLY-PACK.BIN")).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(host_text(&added)).unwrap(),
+            std::fs::canonicalize(pack.join("textures/only-pack.bin")).unwrap()
+        );
+        // Files absent from the pack keep loading from the game folder.
+        let fallback = translate(&wide("G:\\textures\\b.bin")).unwrap();
+        assert!(host_text(&fallback).to_lowercase().replace('/', "\\").ends_with("game\\textures\\b.bin"));
+
+        // A path traversal cannot escape the override root.
+        assert!(override_path(u16::from(b'G'), &wide("\\..\\..\\outside.txt")).is_none());
+
+        // Write, delete, rename, and attribute paths never resolve to the
+        // override pack; they stay on the original game file.
+        let write = translate_with(&wide("G:\\textures\\a.bin"), false).unwrap();
+        assert!(host_text(&write).to_lowercase().replace('/', "\\").ends_with("game\\textures\\a.bin"));
+        assert!(create_reads(0x8000_0000, 3));
+        assert!(!create_reads(0x8000_0000 | 0x4000_0000, 3));
+        assert!(!create_reads(0x8000_0000 | 0x0001_0000, 3));
+        assert!(!create_reads(0x8000_0000, 2));
+        assert!(!create_reads(0x8000_0000, 4));
+        assert!(mode_reads(c"rb".as_ptr()));
+        assert!(!mode_reads(c"r+b".as_ptr()));
+        assert!(!mode_reads(c"wb".as_ptr()));
+        let read_mode: Vec<u16> = "rb\0".encode_utf16().collect();
+        let write_mode: Vec<u16> = "w\0".encode_utf16().collect();
+        assert!(mode_reads_wide(read_mode.as_ptr()));
+        assert!(!mode_reads_wide(write_mode.as_ptr()));
+        assert!(open_reads(0));
+        assert!(!open_reads(0x0100));
+        assert!(!open_reads(2));
+        assert!(fiopen_reads(0x08));
+        assert!(!fiopen_reads(0x08 | 0x10));
+
+        set_overrides('G', Vec::new());
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

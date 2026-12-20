@@ -97,6 +97,10 @@ impl Environment {
         let file = if p.is_dir() {
             if p.join(GAME_EXE).is_file() {
                 p.join(GAME_EXE)
+            } else if p.join("game").join(GAME_EXE).is_file() {
+                p.join("game").join(GAME_EXE)
+            } else if let Ok(detected) = crate::library::detect_game_folder(&p) {
+                detected.executable
             } else {
                 p.join("game").join(GAME_EXE)
             }

@@ -7,7 +7,9 @@ use std::{
 
 #[cfg(any(test, windows))]
 use crate::config;
-use crate::{Reply, reply};
+use crate::Reply;
+#[cfg(target_os = "linux")]
+use crate::reply;
 use quick_xml::{Reader, events::Event};
 
 // Called under the settings lock before Config::load can migrate a saved config.
@@ -33,9 +35,9 @@ pub(crate) fn resolve_game_path(path: PathBuf) -> Reply<(PathBuf, PathBuf)> {
     }
     #[cfg(windows)]
     {
-        reply(config::validate_path("gameDir", &path))?;
-        let file = path.join(config::GAME_EXE);
-        Ok((path, file))
+        let detected = crate::library::detect_game_folder(&path)
+            .map_err(|error| error.to_string())?;
+        Ok((detected.folder, detected.executable))
     }
 }
 
@@ -64,10 +66,14 @@ fn image_version(path: &Path) -> Option<String> {
 }
 
 fn manifest_version(path: &Path) -> Option<String> {
-    let file = path.join("MicrosoftGame.Config");
-    if !file.is_file() {
-        return None;
-    }
+    let file = [
+        path.join("MicrosoftGame.Config"),
+        path.join("Content").join("MicrosoftGame.Config"),
+        path.join("MicrosoftGame.config"),
+        path.join("Content").join("MicrosoftGame.config"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())?;
     // Only read the package identity near the start of the manifest.
     let mut reader = Reader::from_reader(BufReader::new(File::open(file).ok()?.take(256 * 1024)));
     let mut buffer = Vec::new();

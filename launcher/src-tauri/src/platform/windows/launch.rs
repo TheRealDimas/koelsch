@@ -9,10 +9,7 @@ pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-use crate::{
-    config::{Config, GAME_EXE},
-    process::Kind,
-};
+use crate::{config::Config, process::Kind};
 use anyhow::Result;
 use std::{ffi::OsStr, path::Path};
 pub(crate) struct LaunchContext;
@@ -35,7 +32,7 @@ impl LaunchContext {
     }
     pub(crate) fn play(&self, cmd: &mut Command, c: &Config) {
         cmd.arg("run")
-            .arg(c.paths.game_dir.join(GAME_EXE))
+            .arg(crate::library::active_executable(c))
             .arg("--execute");
     }
     pub(crate) fn preflight(&self, _: &Command, _: bool) -> Result<String> {

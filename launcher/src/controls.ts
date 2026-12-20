@@ -25,7 +25,7 @@ export const pathFields: PathFieldMeta[] = [
     key: 'gameDir',
     label: 'Game Folder',
     shortLabel: 'Game',
-    help: 'Folder containing game_scarlett_master.exe',
+    help: 'Choose the game executable or its folder',
   },
   {
     key: 'larpExe',

@@ -1,11 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { LibraryArt } from './types'
 
-export type ArtKind = 'wide' | 'square' | 'store'
+export type ArtKind = 'cover' | 'wide' | 'square' | 'store'
 
 const infoCache = new Map<string, Promise<LibraryArt>>()
 const urlCache = new Map<string, Promise<string | null>>()
-const kinds: ArtKind[] = ['wide', 'square', 'store']
+const kinds: ArtKind[] = ['cover', 'square', 'wide', 'store']
 
 function artInfo(path: string): Promise<LibraryArt> {
   let entry = infoCache.get(path)

@@ -599,13 +599,43 @@ pub(super) fn build(
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
-    let owned = [
+    let title_env = if kind == Kind::Play {
+        crate::titles::launch_env(&paths.data_dir, !launch.disable_native_mods)
+    } else {
+        crate::titles::TitleLaunchEnv::default()
+    };
+    // Clear stale additive title variables only when inherited, so the
+    // historical launch environment keeps no extra entries.
+    for key in crate::titles::ENV_KEYS {
+        if std::env::var_os(key).is_some() {
+            child.env_remove(key);
+        }
+    }
+    if let Some(id) = &title_env.title_id {
+        child.env(crate::titles::TITLE_ID_ENV, id);
+    }
+    if let Some(dir) = &title_env.mods_dir {
+        child.env(crate::titles::TITLE_MODS_ENV, dir);
+    }
+    if !title_env.vfs_dirs.is_empty() {
+        let joined = std::env::join_paths(&title_env.vfs_dirs)
+            .unwrap_or_else(|_| std::ffi::OsString::new());
+        if !joined.is_empty() {
+            child.env(crate::titles::VFS_DIRS_ENV, joined);
+        }
+    }
+    let mut owned = [
         (launch.ultimate_edition, "9PN4LLBR8RCH"),
         (launch.vice_city_pack, "9PLVSSH8849X"),
     ]
     .into_iter()
     .filter_map(|(owned, id)| owned.then_some(id))
     .collect::<Vec<_>>();
+    for id in &title_env.dlc_ids {
+        if !owned.contains(&id.as_str()) {
+            owned.push(id.as_str());
+        }
+    }
     if !owned.is_empty() {
         child.env("LARP_OWNED", owned.join(","));
     }

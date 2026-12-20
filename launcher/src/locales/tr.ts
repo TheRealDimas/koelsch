@@ -1690,4 +1690,6 @@ export default {
   "CPU Boost & Low-Latency Timer Lock": "CPU Boost ve Düşük Gecikmeli Zamanlayıcı Kilidi",
   "Prevents Windows core parking and enforces a 1 ms system timer while in-game.": "Windows çekirdek parkını önler ve oyun sırasında 1 ms sistem zamanlayıcısı zorlar.",
   "CPU optimization": "CPU en iyileştirmesi",
+  "Add Game": "Oyun ekle",
+  "Scan Folder…": "Klasörü tara…",
 }

@@ -23,7 +23,9 @@ pub(crate) use crate::platform::checks::*;
 pub(crate) use shaders::{
     audit_shader_replace, release_shader_name, resolve_shader_replace_dir,
 };
-pub(crate) use sources::{SaveSource, find_saves};
+#[allow(unused_imports)]
+pub(crate) use sources::find_saves;
+pub(crate) use sources::{SaveSource, find_saves_for_title};
 include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
 
 pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
@@ -476,6 +478,9 @@ pub(crate) fn check_game_files(game_dir: &Path) -> Check {
             "Choose the game folder in Settings → Folders first.",
         );
     }
+    if let Ok(detected) = crate::library::detect_game_folder(game_dir) {
+        return check_game_executable(&detected.executable);
+    }
     check_game_executable(&game_dir.join(GAME_EXE))
 }
 
@@ -498,6 +503,14 @@ pub(crate) fn check_game_executable(exe: &Path) -> Check {
             format!(
                 "Could not read a valid header from {name}. Check the game folder and verify the executable."
             ),
+        );
+    }
+    if !name.eq_ignore_ascii_case(crate::config::GAME_EXE) {
+        return Check::new(
+            "gamefiles",
+            title,
+            Status::Ok,
+            "The game executable is valid.",
         );
     }
     let missing: Vec<&str> = GAME_FILES

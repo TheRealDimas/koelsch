@@ -9,6 +9,7 @@ import { type ProcessStatus } from '../types'
 import { esc, renderChoices, renderSwitch } from '../ui'
 import { type Page } from '../views'
 import { LogBuffer, logSearch, matchesLog, type StoredLogLine } from './log-buffer'
+import { refreshCompatibilityReport, renderCompatibilityReport, runTitleAction } from './titles'
 
 function refineFailureNotice({ kind, message: raw, startupError, total }: ProcessStatus): { text: string; actions: NoticeAction[] } {
   // Keep native crash details in Logs. Only the current child's diagnosis
@@ -184,6 +185,7 @@ function renderLogActions(): string {
 
 function renderLogs(): string {
   return `
+    <div class="logs-page">
     <div class="console-shell">
       <div class="console-toolbar">
         ${renderChoices('log-filter', 'logs', 'Log filter', state.logFilter,
@@ -209,6 +211,8 @@ function renderLogs(): string {
         <button type="button" class="btn sm" id="copy-logs-btn" data-action="copy-logs">${icons.copy}<span>${tx('Copy')}</span></button>
         <button type="button" class="btn sm" id="clear-logs-btn" data-action="clear-logs">${tx('Clear')}</button>
       </div>
+    </div>
+    ${renderCompatibilityReport()}
     </div>`
 }
 
@@ -348,6 +352,7 @@ function mountLogs(): void {
     const follow = atBottom(output)
     if (follow !== state.autoScroll) setAutoScroll(follow)
   })
+  if (el('compat-report-body')) void refreshCompatibilityReport()
 }
 
 const logsPage: Page = {
@@ -400,6 +405,10 @@ async function runLogAction(name: string, triggerBtn?: HTMLButtonElement): Promi
     case 'clear-logs':
       logBuffer = new LogBuffer()
       refreshLogs()
+      break
+    case 'compat-refresh':
+    case 'compat-copy':
+      await runTitleAction(name, triggerBtn)
       break
   }
 }

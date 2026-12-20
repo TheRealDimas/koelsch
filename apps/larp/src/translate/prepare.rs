@@ -519,7 +519,7 @@ pub(super) fn settings_path(cfg: &larp_core::Config, paths: &[PathBuf]) -> PathB
         .and_then(|dir| std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok())
         .unwrap_or_default();
     let mut title = larp_hle::runtime::Title::from_manifest(&manifest);
-    title.storage = cfg.data_dir.join(format!("{:08X}/storage", title.id));
+    title.storage = larp_formats::titles::storage_dir(&cfg.data_dir, title.id);
     title.settings_file()
 }
 
@@ -1095,9 +1095,15 @@ mod tests {
         };
         let manifest = dir.join("MicrosoftGame.config");
         std::fs::write(&manifest, "<Game><TitleId>00ab4321</TitleId></Game>")?;
-        let expected = cfg.data_dir.join("00AB4321/settings.ini");
+        let expected = cfg.data_dir.join("titles/00AB4321/settings.ini");
         assert_eq!(settings_path(&cfg, std::slice::from_ref(&dir)), expected);
         assert_eq!(settings_path(&cfg, &[dir.join("archive.rpf")]), expected);
+        // The primary title keeps its historical direct folder.
+        std::fs::write(&manifest, "<Game><TitleId>7952987A</TitleId></Game>")?;
+        assert_eq!(
+            settings_path(&cfg, std::slice::from_ref(&dir)),
+            cfg.data_dir.join("7952987A/settings.ini")
+        );
         std::fs::remove_file(manifest)?;
         assert_eq!(settings_path(&cfg, &[]), cfg.data_dir.join("00000000/settings.ini"));
         assert!(!cfg.data_dir.exists());

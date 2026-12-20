@@ -3168,6 +3168,25 @@ pub fn xe_wave_hint(group: u32) -> Option<u32> {
     }
 }
 
+/// The `WaveSize` a compute program takes when Xe wave/SIMD scheduling is
+/// active: console wave64 programs lowered for a wave32 host require waves
+/// of 32, and native wave32 programs take the Xe hint for their group.
+pub fn xe_wave_schedule(
+    native_wave64: bool,
+    host_wave32: bool,
+    console_lanes: bool,
+    group: u32,
+) -> Option<u32> {
+    if console_lanes || group == 0 {
+        return None;
+    }
+    if native_wave64 {
+        (host_wave32 && group % 32 == 0).then_some(32)
+    } else {
+        xe_wave_hint(group)
+    }
+}
+
 /// Tells the translator whether the host GPU is AMD's (`VendorId == 0x1002`):
 /// the AMD-only forms below are on then. From larpcity/larp's AMD builds.
 pub fn set_host_amd(on: bool) {
@@ -4041,9 +4060,13 @@ impl<'a> Lower<'a> {
             }
             if s.wave_size.is_none()
                 && host_xe_wave()
-                && !x.native.wave64
                 && !console_lanes
-                && let Some(hint) = xe_wave_hint(group)
+                && let Some(hint) = xe_wave_schedule(
+                    x.native.wave64,
+                    host_uses_wave32(),
+                    console_lanes,
+                    group,
+                )
             {
                 s.wave_size = Some(hint);
             }
@@ -20526,5 +20549,18 @@ mod s_buffer_load_tests {
         assert_eq!(super::xe_wave_hint(48), Some(16));
         assert_eq!(super::xe_wave_hint(8), None);
         assert_eq!(super::xe_wave_hint(0), None);
+    }
+
+    #[test]
+    fn xe_wave_schedule_covers_wave64_and_skips_console_lanes() {
+        assert_eq!(super::xe_wave_schedule(false, true, false, 64), Some(32));
+        assert_eq!(super::xe_wave_schedule(false, true, false, 16), Some(16));
+        assert_eq!(super::xe_wave_schedule(false, true, false, 8), None);
+        // Console wave64 lowered for a wave32 host requires WaveSize(32).
+        assert_eq!(super::xe_wave_schedule(true, true, false, 64), Some(32));
+        assert_eq!(super::xe_wave_schedule(true, true, false, 128), Some(32));
+        assert_eq!(super::xe_wave_schedule(true, false, false, 64), None);
+        assert_eq!(super::xe_wave_schedule(false, true, true, 64), None);
+        assert_eq!(super::xe_wave_schedule(true, true, false, 0), None);
     }
 }

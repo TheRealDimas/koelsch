@@ -106,6 +106,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 import './mods.css'
+import './pages/titles.css'
 import './theme.css'
 import './style.css'
 import './shell.css'
@@ -116,6 +117,7 @@ function libraryError(error: unknown): string {
   const raw = String(error ?? '')
   if (/no longer available/i.test(raw)) return t('This game folder is no longer available. Check the drive or remove the copy.')
   if (/Stop the game before changing game copies/i.test(raw)) return t('Stop the game before changing game copies.')
+  if (/library root/i.test(raw)) return raw
   if (/library is full/i.test(raw)) return t('The library is full. Remove a copy first.')
   if (/Enter a name for this copy/i.test(raw)) return t('Enter a name for this copy.')
   if (/not in the library/i.test(raw)) return t('That copy is not in the library.')
@@ -127,6 +129,7 @@ async function afterLibraryChange(previousGame: string, previousFile: string): P
   await refreshReady()
   if (gameChanged) await refreshBindings()
   if (state.tab === 'Play') renderPane()
+  if (state.tab === 'Settings' && state.settingsTab === 'folders') drawSettingsTabContent()
   updateChrome()
   maybeAutoPrewarm()
 }
@@ -147,7 +150,8 @@ async function runLibraryAction(action: string, path: string, title?: string): P
     focusActiveCopy()
     return
   }
-  const changesCopies = action === 'add' || action === 'select' || action === 'remove' || action === 'rename-submit'
+  const changesCopies = action === 'add' || action === 'select' || action === 'remove' || action === 'rename-submit' ||
+    action === 'add-root' || action === 'remove-root' || action === 'scan-roots'
   if (changesCopies && (state.prewarmPath || state.process?.active || state.setupBusy || state.runtimeBusy)) {
     setNotice(t('Stop the game before changing game copies.'), true)
     return
@@ -176,6 +180,57 @@ async function runLibraryAction(action: string, path: string, title?: string): P
       focusActiveCopy()
       return
     }
+    if (action === 'add-root') {
+      const roots = state.config.libraryRoots ?? []
+      const chosen = await open({
+        title: t('Select {0}', t('Game Folder')),
+        directory: true,
+        multiple: false,
+        defaultPath: roots[roots.length - 1] || previousGame || undefined,
+      })
+      if (typeof chosen !== 'string' || state.updateInstalling) return
+      await flushPendingWrites()
+      const previousProfile = activeConsoleProfile()
+      const result = await invoke<{ config: Config; added: boolean }>('library_add_root', { config: state.config, path: chosen })
+      state.config = result.config
+      state.config.library ??= []
+      state.config.libraryRoots ??= []
+      await reconcileLibraryConsole(previousProfile)
+      await afterLibraryChange(previousGame, previousFile)
+      setNotice(result.added ? 'Library root added.' : 'That library root is already in your list.')
+      return
+    }
+    if (action === 'remove-root') {
+      const root = (state.config.libraryRoots ?? []).find(item => item === path)
+      if (!root) return
+      const ok = await confirmAction(
+        'Remove library root',
+        `<p>${esc('Remove this library root? Titles it discovered are removed from the library. Game files, saves and caches stay on disk.')}</p>`,
+        'Remove',
+      )
+      if (!ok) return
+      await flushPendingWrites()
+      const previousProfile = activeConsoleProfile()
+      const next = await invoke<Config>('library_remove_root', { config: state.config, path: root })
+      state.config = next
+      state.config.library ??= []
+      state.config.libraryRoots ??= []
+      await reconcileLibraryConsole(previousProfile)
+      await afterLibraryChange(previousGame, previousFile)
+      setNotice('Library root removed.')
+      return
+    }
+    if (action === 'scan-roots') {
+      if (!(state.config.libraryRoots ?? []).length) return
+      await flushPendingWrites()
+      const next = await invoke<Config>('library_scan_roots', { config: state.config })
+      state.config = next
+      state.config.library ??= []
+      state.config.libraryRoots ??= []
+      await afterLibraryChange(previousGame, previousFile)
+      setNotice('Library scan finished.')
+      return
+    }
     if (action === 'select') {
       const copy = (state.config.library ?? []).find(item => item.path === path)
       if (!copy || pathKey(copy.path) === pathKey(previousGame)) return
@@ -188,6 +243,10 @@ async function runLibraryAction(action: string, path: string, title?: string): P
       state.libraryRename = null
       await afterLibraryChange(previousGame, previousFile)
       focusActiveCopy()
+      return
+    }
+    if (action === 'open-folder') {
+      await invoke<void>('open_library_folder', { config: state.config, path })
       return
     }
     if (action === 'rename') {

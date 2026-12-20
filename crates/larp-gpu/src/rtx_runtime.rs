@@ -385,6 +385,42 @@ pub struct DStorageApi {
     pub create_compression_codec: Option<DStorageCreateCompressionCodec>,
 }
 
+/// `IDStorageFactory` from `dstorage.h`, in GUID little-endian byte order.
+const IID_IDSTORAGE_FACTORY: [u8; 16] = [
+    0x0c, 0xea, 0x24, 0x69, 0xcd, 0xc3, 0x26, 0x48, 0xb1, 0x0a, 0xf6, 0x4f, 0x4e, 0xd9, 0x27, 0xc1,
+];
+
+/// The runtime counts as ready only after its configuration is accepted and
+/// its factory can be created; otherwise the CPU worker fallback stays in use.
+fn dstorage_configuration_ready(configured: Option<i32>, factory_ok: bool) -> bool {
+    configured == Some(0) && factory_ok
+}
+
+/// Calls `DStorageGetFactory` and releases the factory at once: the probe
+/// only proves the runtime can serve a queue. Returns whether a non-null
+/// factory with a working `Release` came back.
+fn dstorage_factory_probe(api: &DStorageApi) -> bool {
+    let Some(get_factory) = api.get_factory else {
+        return false;
+    };
+    let mut factory: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the IID and out pointer follow dstorage.h.
+    let code = unsafe { get_factory(&IID_IDSTORAGE_FACTORY, &mut factory) };
+    if code != 0 || factory.is_null() {
+        tracing::debug!(code, "RTX runtime: DStorageGetFactory failed");
+        return false;
+    }
+    // SAFETY: a COM interface pointer starts with its vtable pointer and
+    // `Release` is slot 2 on every IUnknown-derived DirectStorage interface.
+    unsafe {
+        let vtable = *(factory.cast::<*const *const c_void>());
+        let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+            std::mem::transmute(*vtable.add(2));
+        release(factory);
+    }
+    true
+}
+
 pub mod dstorage {
     use super::*;
 
@@ -533,6 +569,101 @@ fn should_probe(nvidia: bool, handheld: bool, intel_dstorage: bool) -> bool {
     nvidia || handheld || intel_dstorage
 }
 
+fn probe_nvidia_runtime() {
+    if !crate::nvidia::env_or_active("LARP_NTC", false, crate::nvidia::Switch::Ntc) {
+        tracing::debug!("RTX runtime: NTC runtime disabled by setting");
+    } else if let Some(api) = ntc::load() {
+        // SAFETY: the export returns a plain integer.
+        let interface = unsafe { (api.get_interface_version)() };
+        NTC_READY.store(true, Ordering::Relaxed);
+        tracing::info!(
+            library = api.library,
+            interface = format_args!("{interface:#x}"),
+            version = %api.version_text(),
+            "RTX runtime: NTC runtime loaded; compressed texture payloads get priority"
+        );
+    } else {
+        tracing::debug!(
+            candidates = ntc::DLL_NAMES.join(", "),
+            "RTX runtime: NTC runtime not found"
+        );
+    }
+    let ultimate = probe_d3d12_ultimate();
+    if ultimate.ready {
+        tracing::info!(
+            nvapi = ultimate.nvapi,
+            d3d12core = ultimate.d3d12core,
+            "RTX runtime: NVAPI and Agility D3D12Core available"
+        );
+    } else {
+        tracing::debug!(
+            nvapi = ultimate.nvapi,
+            d3d12core = ultimate.d3d12core,
+            "RTX runtime: NVAPI / D3D12Core not both available"
+        );
+    }
+    if aftermath_library_present() {
+        tracing::debug!("RTX runtime: Aftermath library present; loaded only when LARP_AFTERMATH is set");
+    }
+}
+
+fn probe_dstorage(intel_dstorage: bool, handheld: bool) {
+    let api = match if intel_dstorage {
+        dstorage::load_xe()
+    } else {
+        dstorage::load()
+    } {
+        Some(api) => api,
+        None => {
+            let candidates = if intel_dstorage {
+                "dstorage.dll, dstoragecore.dll".to_owned()
+            } else {
+                dstorage::DLL_NAMES.join(", ")
+            };
+            tracing::debug!(
+                candidates = candidates.as_str(),
+                "RTX runtime: RTX IO / DirectStorage not found"
+            );
+            return;
+        }
+    };
+    // Zero-initialized configuration selects the SDK defaults and leaves the
+    // GPU decompression path enabled.
+    let configuration = DStorageConfiguration::default();
+    // SAFETY: the structure matches dstorage.h and is valid for this call,
+    // which DirectStorage requires before the factory.
+    let configured = api.set_configuration.map(|set| unsafe { set(&configuration) });
+    let factory_ok = if configured == Some(0) {
+        dstorage_factory_probe(&api)
+    } else {
+        false
+    };
+    if dstorage_configuration_ready(configured, factory_ok) {
+        GPU_DECOMPRESSION.store(true, Ordering::Relaxed);
+        tracing::info!(
+            library = api.library,
+            factory = factory_ok,
+            create_codec = api.create_compression_codec.is_some(),
+            handheld,
+            intel_xe = intel_dstorage,
+            "RTX runtime: RTX IO / DirectStorage configured with GPU decompression enabled; compressed texture chunks use priority scheduling with CPU worker fallback"
+        );
+        if intel_dstorage {
+            tracing::info!(
+                library = api.library,
+                "DirectStorage Xe: GPU compute decompression enabled on Intel Arc"
+            );
+        }
+    } else {
+        tracing::warn!(
+            library = api.library,
+            status = configured,
+            factory = factory_ok,
+            "RTX runtime: DirectStorage runtime did not become ready; CPU worker fallback stays active"
+        );
+    }
+}
+
 pub fn probe() {
     let nvidia = crate::vendor::on_nvidia();
     let intel = crate::vendor::on_intel();
@@ -552,108 +683,30 @@ pub fn probe() {
     if !should_probe(nvidia, handheld && !intel, intel_dstorage) && !rtx_io_requested {
         return;
     }
-    static ONCE: OnceLock<()> = OnceLock::new();
-    ONCE.get_or_init(|| {
-        if nvidia {
-            if !crate::nvidia::env_or_active("LARP_NTC", false, crate::nvidia::Switch::Ntc) {
-                tracing::debug!("RTX runtime: NTC runtime disabled by setting");
-            } else if let Some(api) = ntc::load() {
-                // SAFETY: the export returns a plain integer.
-                let interface = unsafe { (api.get_interface_version)() };
-                NTC_READY.store(true, Ordering::Relaxed);
-                tracing::info!(
-                    library = api.library,
-                    interface = format_args!("{interface:#x}"),
-                    version = %api.version_text(),
-                    "RTX runtime: NTC runtime loaded; compressed texture payloads get priority"
-                );
-            } else {
-                tracing::debug!(
-                    candidates = ntc::DLL_NAMES.join(", "),
-                    "RTX runtime: NTC runtime not found"
-                );
-            }
-        }
-
-        let rtx_io = if intel {
-            intel_dstorage
-        } else {
-            handheld
-                || intel_dstorage
-                || crate::nvidia::env_or_active("LARP_RTX_IO", false, crate::nvidia::Switch::RtxIo)
-        };
-        if !rtx_io {
-            tracing::debug!("RTX runtime: RTX IO / DirectStorage disabled by setting");
-        } else if let Some(api) = if intel_dstorage {
-            dstorage::load_xe()
-        } else {
-            dstorage::load()
-        } {
-            // Zero-initialized configuration selects the SDK defaults and
-            // leaves the GPU decompression path enabled.
-            let configuration = DStorageConfiguration::default();
-            // SAFETY: the structure matches dstorage.h and is valid for
-            // this call, which DirectStorage requires before the factory.
-            let configured = api.set_configuration.map(|set| unsafe { set(&configuration) });
-            if configured == Some(0) {
-                GPU_DECOMPRESSION.store(true, Ordering::Relaxed);
-                tracing::info!(
-                    library = api.library,
-                    get_factory = api.get_factory.is_some(),
-                    create_codec = api.create_compression_codec.is_some(),
-                    handheld = handheld,
-                    intel_xe = intel_dstorage,
-                    "RTX runtime: RTX IO / DirectStorage configured with GPU decompression enabled; compressed texture chunks use priority scheduling with CPU worker fallback"
-                );
-                if intel_dstorage {
-                    tracing::info!(
-                        library = api.library,
-                        "DirectStorage Xe: GPU compute decompression enabled on Intel Arc"
-                    );
-                }
-            } else {
-                tracing::warn!(
-                    library = api.library,
-                    status = configured,
-                    "RTX runtime: DStorageSetConfiguration was not accepted"
-                );
-            }
-        } else {
-            let candidates = if intel_dstorage {
-                "dstorage.dll, dstoragecore.dll".to_owned()
-            } else {
-                dstorage::DLL_NAMES.join(", ")
-            };
-            tracing::debug!(
-                candidates = candidates.as_str(),
-                "RTX runtime: RTX IO / DirectStorage not found"
-            );
-        }
-
-        if !nvidia {
-            return;
-        }
-        let ultimate = probe_d3d12_ultimate();
-        if ultimate.ready {
-            tracing::info!(
-                nvapi = ultimate.nvapi,
-                d3d12core = ultimate.d3d12core,
-                "RTX runtime: NVAPI and Agility D3D12Core available"
-            );
-        } else {
-            tracing::debug!(
-                nvapi = ultimate.nvapi,
-                d3d12core = ultimate.d3d12core,
-                "RTX runtime: NVAPI / D3D12Core not both available"
-            );
-        }
-
-        if aftermath_library_present() {
-            tracing::debug!(
-                "RTX runtime: Aftermath library present; loaded only when LARP_AFTERMATH is set"
-            );
-        }
-    });
+    if nvidia {
+        // NVIDIA candidates can be checked before the final adapter is chosen;
+        // keep NVIDIA setup separate from the per-backend DirectStorage guards.
+        static NVIDIA_ONCE: OnceLock<()> = OnceLock::new();
+        NVIDIA_ONCE.get_or_init(probe_nvidia_runtime);
+    }
+    let rtx_io = if intel {
+        intel_dstorage
+    } else {
+        handheld
+            || intel_dstorage
+            || crate::nvidia::env_or_active("LARP_RTX_IO", false, crate::nvidia::Switch::RtxIo)
+    };
+    if !rtx_io {
+        tracing::debug!("RTX runtime: RTX IO / DirectStorage disabled by setting");
+        return;
+    }
+    if intel_dstorage {
+        static XE_ONCE: OnceLock<()> = OnceLock::new();
+        XE_ONCE.get_or_init(|| probe_dstorage(true, handheld));
+    } else {
+        static OTHER_ONCE: OnceLock<()> = OnceLock::new();
+        OTHER_ONCE.get_or_init(|| probe_dstorage(false, handheld));
+    }
 }
 
 #[cfg(test)]
@@ -695,5 +748,21 @@ mod tests {
     #[test]
     fn missing_library_returns_none() {
         assert!(load_module(&["koelsch_missing_rtx_runtime_test.dll"], None).is_none());
+    }
+
+    #[test]
+    fn directstorage_needs_accepted_config_and_a_working_factory() {
+        assert!(dstorage_configuration_ready(Some(0), true));
+        assert!(!dstorage_configuration_ready(Some(0), false));
+        assert!(!dstorage_configuration_ready(Some(1), true));
+        assert!(!dstorage_configuration_ready(None, true));
+        let api = DStorageApi {
+            library: "test",
+            get_factory: None,
+            set_configuration: None,
+            create_compression_codec: None,
+        };
+        assert!(!dstorage_factory_probe(&api));
+        assert_eq!(&IID_IDSTORAGE_FACTORY[..4], &[0x0c, 0xea, 0x24, 0x69]);
     }
 }

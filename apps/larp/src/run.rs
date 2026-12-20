@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -100,16 +100,38 @@ pub fn run(
     let manifest =
         std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = larp_hle::runtime::Title::from_manifest(&manifest);
-    let storage = cfg.data_subdir(&format!("{:08X}/storage", title.id))?;
+    let storage = cfg.data_subdir(&larp_formats::titles::storage_subdir(title.id))?;
     println!(
         "title          {:08X}, storage {} ({} MB)",
         title.id,
         storage.display(),
         title.storage_bytes >> 20
     );
+    // A title ID selected in the launcher registry must agree with the package.
+    if let Ok(selected) = std::env::var("KOELSCH_TITLE_ID") {
+        if let Some(id) = larp_formats::titles::parse_id(&selected) {
+            if id != title.id {
+                eprintln!(
+                    "Title ID {id:08X} selected, package title is {:08X}; using the package title.",
+                    title.id
+                );
+            }
+        }
+    }
     // The console's fixed drives: the package as `G:`, temporary files `T:`.
     larp_hle::modules::files::mount_at('G', title_dir);
-    let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
+    let vfs_dirs: Vec<PathBuf> = std::env::var_os(larp_formats::titles::VFS_DIRS_ENV)
+        .map(|value| {
+            std::env::split_paths(&value)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !vfs_dirs.is_empty() {
+        println!("vfs overrides  {} folder(s)", vfs_dirs.len());
+    }
+    larp_hle::modules::files::set_overrides('G', vfs_dirs);
+    let temp = cfg.data_subdir(&larp_formats::titles::temp_subdir(title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
     larp_hle::console::set(match console {

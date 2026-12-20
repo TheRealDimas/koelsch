@@ -2814,6 +2814,12 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         if crate::vendor::on_intel() {
             crate::intel::prepare_host(&device, desc.DeviceId, name, umd, desc.AdapterLuid);
             crate::rtx_runtime::probe();
+            if crate::intel::rebar_heap_tuning() {
+                tracing::info!("Intel Arc: IGCL ReBAR active; CPU-mapped GPU upload heaps and direct buffer writes enabled");
+            }
+            if crate::intel::xe_wave_scheduling() {
+                tracing::info!("Intel Arc: Xe wave/SIMD shader scheduling active");
+            }
         }
         let (driver_umd, release) = driver_labels(desc.VendorId, umd);
         if usage == HostUse::Gameplay && umd.is_some_and(|v| v != 0) {
@@ -18511,12 +18517,29 @@ impl Host {
         let read_now = diagnostic_capture || crate::capture::listed(frame) || photo.is_some();
         let laid: smallvec::SmallVec<[crate::dlssfg::Over; 2]> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
+        let xell = !xefg && crate::xell::active();
+        if xell {
+            crate::xell::begin_render_submit();
+        }
+        // Only the FSR presenter calls Present inside `dlssfg::present`; the
+        // direct path below brackets its own Present. Do not send XeLL's
+        // present-start marker before a frame that may fall through.
+        let xell_dlssfg = xell && crate::dlssfg::fsr_running();
         let dlssfg_t0 = std::time::Instant::now();
+        if xell_dlssfg {
+            crate::xell::before_present();
+        }
         let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
+            if xell_dlssfg {
+                crate::xell::after_present();
+            }
             p.meter.frame(p.hwnd);
             return Some(false);
+        }
+        if xell_dlssfg {
+            crate::xell::cancel_present();
         }
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
@@ -18674,6 +18697,8 @@ impl Host {
                 leave_dxgi_fullscreen(&p.swap_chain);
                 if xefg {
                     crate::xefg::before_present();
+                } else if xell {
+                    crate::xell::before_present();
                 }
                 let (sync_interval, flags) = present_params();
                 let present_t0 = std::time::Instant::now();
@@ -18681,6 +18706,8 @@ impl Host {
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
                 if xefg {
                     crate::xefg::after_present();
+                } else if xell {
+                    crate::xell::after_present();
                 }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
@@ -18783,6 +18810,9 @@ impl Host {
                     .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?
             };
+            if !crate::xefg::presents() {
+                crate::xell::prepare(&self.device);
+            }
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until

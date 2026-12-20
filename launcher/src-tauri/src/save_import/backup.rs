@@ -171,10 +171,22 @@ pub(crate) fn before_update(base: &Path, version: &str) -> Result<()> {
     if dir.as_os_str().is_empty() {
         return Ok(());
     }
-    let title = crate::config::absolute(&dir)?.join(TITLE);
+    let root = crate::config::absolute(&dir)?;
+    let title = root.join(TITLE);
     if regular_directory(&title.join("saves"))? {
         crate::config::data_dir(&dir)?;
         snapshot(&title, Reason::Update(version.into()))?;
+    }
+    // Additive multi-title snapshots. A missing or invalid registry leaves the
+    // primary behavior above unchanged.
+    if let Ok(registry) = crate::titles::load(&root) {
+        for record in registry.titles.iter().filter(|record| record.id != TITLE) {
+            let title = root.join("titles").join(&record.id);
+            if regular_directory(&title.join("saves"))? {
+                crate::config::writable_dir(&title)?;
+                snapshot(&title, Reason::Update(version.into()))?;
+            }
+        }
     }
     Ok(())
 }

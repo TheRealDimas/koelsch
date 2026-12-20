@@ -19,6 +19,7 @@ mod runtimes;
 mod save_import;
 mod settings;
 mod shortcut;
+mod titles;
 mod updater;
 mod window_state;
 
@@ -368,6 +369,37 @@ fn library_remove(state: State<'_, Launcher>, config: Config, path: PathBuf) -> 
 }
 
 #[tauri::command]
+fn library_add_root(
+    state: State<'_, Launcher>,
+    config: Config,
+    path: PathBuf,
+) -> Reply<LibraryAdded> {
+    let mut added = false;
+    let config = library_change(&state, config, |config| {
+        added = library::add_root(config, &path)?;
+        Ok(())
+    })?;
+    Ok(LibraryAdded { config, added })
+}
+
+#[tauri::command]
+fn library_remove_root(
+    state: State<'_, Launcher>,
+    config: Config,
+    path: PathBuf,
+) -> Reply<Config> {
+    library_change(&state, config, |config| library::remove_root(config, &path))
+}
+
+#[tauri::command]
+fn library_scan_roots(state: State<'_, Launcher>, config: Config) -> Reply<Config> {
+    library_change(&state, config, |config| {
+        library::scan_roots(config);
+        Ok(())
+    })
+}
+
+#[tauri::command]
 fn library_art(path: PathBuf) -> Reply<library::LibraryArt> {
     Ok(library::art(&path))
 }
@@ -376,6 +408,14 @@ fn library_art(path: PathBuf) -> Reply<library::LibraryArt> {
 fn library_art_image(path: PathBuf, kind: String) -> Reply<tauri::ipc::Response> {
     let (bytes, _) = reply(library::art_image(&path, &kind))?;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn open_library_folder(config: Config, path: PathBuf) -> Reply<()> {
+    reply((|| {
+        let folder = library::open_target(&config, &path)?;
+        open_directory(&folder)
+    })())
 }
 
 /// True when the cache has a pipeline manifest that Full prewarm can replay.
@@ -802,8 +842,117 @@ async fn pc_fix(state: State<'_, Launcher>, config: Config, id: String) -> Reply
 }
 
 #[tauri::command]
-fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSource> {
-    pcsetup::find_saves(&data_dir, extra.as_deref())
+fn find_saves(
+    data_dir: PathBuf,
+    extra: Option<PathBuf>,
+    title_id: Option<String>,
+) -> Vec<pcsetup::SaveSource> {
+    pcsetup::find_saves_for_title(&data_dir, extra.as_deref(), title_id.as_deref())
+}
+
+#[tauri::command]
+fn title_catalog(config: Config) -> Reply<titles::TitleCatalog> {
+    reply(titles::catalog(&config))
+}
+
+#[tauri::command]
+fn register_title(
+    state: State<'_, Launcher>,
+    config: Config,
+    id: String,
+    name: String,
+    executable: Option<String>,
+    game_dir: Option<PathBuf>,
+) -> Reply<titles::TitleCatalog> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(titles::upsert_title(
+        &config,
+        &id,
+        &name,
+        executable.as_deref(),
+        game_dir.as_deref(),
+    ))
+}
+
+#[tauri::command]
+fn remove_title(state: State<'_, Launcher>, config: Config, id: String) -> Reply<titles::TitleCatalog> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(titles::remove_title(&config, &id))
+}
+
+#[tauri::command]
+fn save_title_dlc(
+    state: State<'_, Launcher>,
+    config: Config,
+    title_id: String,
+    id: String,
+    name: String,
+    content_dir: Option<PathBuf>,
+    enabled: Option<bool>,
+) -> Reply<titles::TitleCatalog> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(titles::upsert_dlc(
+        &config,
+        &title_id,
+        &id,
+        &name,
+        content_dir.as_deref(),
+        enabled,
+    ))
+}
+
+#[tauri::command]
+fn toggle_title_dlc(
+    state: State<'_, Launcher>,
+    config: Config,
+    title_id: String,
+    id: String,
+    enabled: bool,
+) -> Reply<titles::TitleCatalog> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(titles::set_dlc_enabled(&config, &title_id, &id, enabled))
+}
+
+#[tauri::command]
+fn remove_title_dlc(
+    state: State<'_, Launcher>,
+    config: Config,
+    title_id: String,
+    id: String,
+) -> Reply<titles::TitleCatalog> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(titles::remove_dlc(&config, &title_id, &id))
+}
+
+#[tauri::command]
+fn toggle_override_pack(
+    state: State<'_, Launcher>,
+    config: Config,
+    title_id: String,
+    name: String,
+    enabled: bool,
+) -> Reply<titles::TitleCatalog> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(titles::set_override_enabled(&config, &title_id, &name, enabled))
+}
+
+#[tauri::command]
+fn open_title_folder(
+    state: State<'_, Launcher>,
+    config: Config,
+    title_id: String,
+    kind: String,
+) -> Reply<()> {
+    let dir = {
+        let _settings = settings_write(&state.settings_io)?;
+        reply(titles::ensure_title_folder(&config, &title_id, &kind))?
+    };
+    reply(open_directory(&dir))
+}
+
+#[tauri::command]
+fn compatibility_report(config: Config) -> Reply<titles::CompatibilityReport> {
+    reply(titles::compatibility_report(&config))
 }
 
 #[tauri::command]
@@ -1040,8 +1189,12 @@ fn main() {
             library_select,
             library_rename,
             library_remove,
+            library_add_root,
+            library_remove_root,
+            library_scan_roots,
             library_art,
             library_art_image,
+            open_library_folder,
             prewarm_start,
             prewarm_control,
             library_prewarm_record,
@@ -1075,6 +1228,15 @@ fn main() {
             open_mods_folder,
             toggle_vise,
             toggle_vise_item,
+            title_catalog,
+            register_title,
+            remove_title,
+            save_title_dlc,
+            toggle_title_dlc,
+            remove_title_dlc,
+            toggle_override_pack,
+            open_title_folder,
+            compatibility_report,
             open_link,
             pc_checks,
             pc_fix,

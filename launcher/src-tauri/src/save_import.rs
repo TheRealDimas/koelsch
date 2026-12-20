@@ -16,6 +16,34 @@ pub(crate) mod save_layout;
 
 pub(crate) const TITLE: &str = "7952987A";
 
+/// Normalizes an optional title ID. `None` or empty means the primary title.
+pub(crate) fn normalize_title_id(title_id: Option<&str>) -> Result<Option<String>> {
+    match title_id.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(None),
+        Some(raw) => Ok(Some(
+            crate::titles::normalize_id(raw)
+                .context("Title ID must be eight hexadecimal characters.")?,
+        )),
+    }
+}
+
+/// Title root for saves, storage, and backups. The primary title and an empty
+/// scope keep the historical `<data>/7952987A` path; other titles live below
+/// `<data>/titles/<TitleId>`.
+pub(crate) fn title_root_for(data_dir: &Path, title_id: Option<&str>) -> Result<PathBuf> {
+    match normalize_title_id(title_id)? {
+        None => Ok(crate::config::data_dir(data_dir)?.join(TITLE)),
+        Some(id) if id == TITLE => Ok(crate::config::data_dir(data_dir)?.join(TITLE)),
+        Some(id) => {
+            let base = crate::config::writable_dir(data_dir)?;
+            let root = base.join("titles").join(id);
+            crate::config::writable_dir(&root)
+                .with_context(|| format!("Checking title data folder {}", root.display()))?;
+            Ok(root)
+        }
+    }
+}
+
 use save_layout::linked;
 use serde::{Deserialize, Serialize};
 
@@ -213,8 +241,12 @@ pub struct CurrentSaves {
 }
 
 fn current_saves(data_dir: &Path) -> Result<CurrentSaves> {
+    current_saves_for_title(data_dir, None)
+}
+
+fn current_saves_for_title(data_dir: &Path, title_id: Option<&str>) -> Result<CurrentSaves> {
     let data_dir = crate::config::data_dir(data_dir)?;
-    let path = data_dir.join(TITLE).join("saves");
+    let path = title_root_for(&data_dir, title_id)?.join("saves");
     if regular_directory(&path)? {
         fs::read_dir(&path).with_context(|| format!("Reading {}", path.display()))?;
     }
@@ -379,15 +411,29 @@ fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
 
 /// Use filesystem identity for case aliases, symlinks, junctions and mapped
 /// drives. Check containment before creating even a staging directory.
+#[allow(dead_code)]
 pub(crate) fn separate_source(source: &Path, data_dir: &Path) -> Result<PathBuf> {
-    let saves = source.join(TITLE).join("saves");
+    separate_source_for_title(source, data_dir, None)
+}
+
+pub(crate) fn separate_source_for_title(
+    source: &Path,
+    data_dir: &Path,
+    title_id: Option<&str>,
+) -> Result<PathBuf> {
+    let scope = normalize_title_id(title_id)?;
+    let (saves, destination_title) = match scope.as_deref() {
+        None | Some(TITLE) => (source.join(TITLE), data_dir.join(TITLE)),
+        Some(id) => (source.join("titles").join(id), data_dir.join("titles").join(id)),
+    };
+    let saves = saves.join("saves");
     ensure!(
         plain_dir(&saves),
         "Choose a data folder with a regular saves directory: {}",
         source.display()
     );
     let from = fs::canonicalize(saves)?;
-    let to = data_dir.join(TITLE).join("saves");
+    let to = destination_title.join("saves");
     let mut parent = to.as_path();
     while !parent.try_exists()? {
         parent = parent.parent().context("Missing destination drive")?;
@@ -437,9 +483,17 @@ fn comparison(
 }
 
 fn preview(source: &Path, data_dir: &Path) -> Result<ImportPreview> {
-    let active = crate::config::data_dir(data_dir)?.join(TITLE).join("saves");
+    preview_for_title(source, data_dir, None)
+}
+
+fn preview_for_title(
+    source: &Path,
+    data_dir: &Path,
+    title_id: Option<&str>,
+) -> Result<ImportPreview> {
+    let active = title_root_for(data_dir, title_id)?.join("saves");
     regular_directory(&active)?;
-    let incoming = inventory(&separate_source(source, data_dir)?);
+    let incoming = inventory(&separate_source_for_title(source, data_dir, title_id)?);
     ensure!(
         !incoming.slots.is_empty(),
         "No story saves in {}",
@@ -492,10 +546,20 @@ fn import(
     confirmed: Option<&ImportPreview>,
     label: Option<&str>,
 ) -> Result<Imported> {
-    let title = crate::config::data_dir(data_dir)?.join(TITLE);
+    import_for_title(source, data_dir, None, confirmed, label)
+}
+
+fn import_for_title(
+    source: &Path,
+    data_dir: &Path,
+    title_id: Option<&str>,
+    confirmed: Option<&ImportPreview>,
+    label: Option<&str>,
+) -> Result<Imported> {
+    let title = title_root_for(data_dir, title_id)?;
     let active = title.join("saves");
     regular_directory(&active)?;
-    let from = separate_source(source, data_dir)?;
+    let from = separate_source_for_title(source, data_dir, title_id)?;
     fs::create_dir_all(&title)?;
     let staging = tempfile::tempdir_in(&title)?;
     let staged = staging.path().join("saves");
@@ -538,6 +602,14 @@ fn import(
 
 pub(crate) fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
     Ok(import(source, data_dir, None, None)?.message)
+}
+
+pub(crate) fn import_saves_for_title(
+    source: &Path,
+    data_dir: &Path,
+    title_id: Option<&str>,
+) -> Result<String> {
+    Ok(import_for_title(source, data_dir, title_id, None, None)?.message)
 }
 
 fn install_or_restore(staged: &Path, to: &Path, backup: Option<&Path>, action: &str) -> Result<()> {
@@ -982,6 +1054,36 @@ mod tests {
         assert!(error.to_string().contains(&backup.display().to_string()));
         assert_eq!(fs::read(backup.join("old")).unwrap(), b"original");
         assert_eq!(fs::read(active.join("new")).unwrap(), b"other");
+    }
+
+    #[test]
+    fn custom_title_saves_and_imports_stay_in_their_own_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let incoming = source.join("titles/1234ABCD/saves/0009000000000001/default");
+        write_version(&incoming, "SARC0001", "v1", &["story"]);
+        let current = temp.path().join("current");
+        write(&current.join(TITLE).join(LEGACY), b"original");
+
+        assert_eq!(current_saves_for_title(&current, Some("1234abcd")).unwrap().slots, 0);
+        write(&current.join("titles/1234ABCD/saves/0009000000000001/default/SARC0001/save"), b"old");
+        let message = import_saves_for_title(&source, &current, Some("1234abcd")).unwrap();
+        assert!(message.contains("Imported 3"), "{message}");
+        let saves = current.join("titles/1234ABCD/saves");
+        let slots = current_saves_for_title(&current, Some("1234ABCD")).unwrap();
+        assert_eq!(slots.slots, 1);
+        assert_eq!(slots.path, saves);
+        // The primary title's saves stay exactly as they were.
+        assert_eq!(fs::read(current.join(TITLE).join(LEGACY)).unwrap(), b"original");
+        assert_eq!(current_saves_for_title(&current, None).unwrap().slots, 1);
+        // Backups created for the custom title live beside its own saves.
+        let backups = fs::read_dir(current.join("titles/1234ABCD"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("saves-backup-"))
+            .count();
+        assert_eq!(backups, 1);
+        assert!(current_saves_for_title(&current, Some("not-an-id")).is_err());
     }
 
     #[cfg(windows)]

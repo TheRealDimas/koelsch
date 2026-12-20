@@ -550,6 +550,13 @@ mod tests {
     }
 
     #[test]
+    fn intel_igcl_rebar_switch_requests_direct_heap_unless_explicitly_overridden() {
+        assert!(super::direct_requested(None, None, true, false));
+        assert!(super::direct_requested(None, None, false, true));
+        assert!(!super::direct_requested(Some(false), None, false, true));
+    }
+
+    #[test]
     fn amd_sam_switch_requests_direct_heap_unless_explicitly_overridden() {
         assert!(super::direct_requested(None, None, true, false));
         assert!(super::direct_requested(None, None, false, true));

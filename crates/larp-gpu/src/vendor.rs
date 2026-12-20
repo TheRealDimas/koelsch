@@ -207,12 +207,8 @@ impl HostPolicy {
         let native_nvidia = vendor == Vendor::Nvidia && !wine;
         let nvidia_wine = vendor == Vendor::Nvidia && wine;
         let setting = |key: &str| read(key).ok();
-        let xe_wave_scheduling = intel_arc
-            && setting("LARP_INTEL_WAVE_SIMD").is_some_and(|value| {
-                let value = value.trim();
-                !value.is_empty()
-                    && !matches!(value.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
-            });
+        let xe_wave_scheduling =
+            crate::intel::wave_scheduling_enabled(intel_arc, setting("LARP_INTEL_WAVE_SIMD").as_deref());
         let driver_version = if !wine && (family == GpuFamily::NvidiaBlackwell || intel) {
             umd()
         } else {

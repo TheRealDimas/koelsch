@@ -4,6 +4,7 @@ import { saveConfig } from '../persistence'
 import { el, isBusyProcess } from '../render'
 import { state } from '../state'
 import { type Page, views } from '../views'
+import { refreshTitles, renderTitleExtensions } from './titles'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 
@@ -73,11 +74,12 @@ async function chooseModFolder(clear: boolean): Promise<void> {
 }
 
 function renderModsPage(): string {
-  return renderMods(state.mods, state.config.paths.modsDir, state.config.launch.disableNativeMods, modsLocked())
+  return renderMods(state.mods, state.config.paths.modsDir, state.config.launch.disableNativeMods, modsLocked()) + renderTitleExtensions()
 }
 
 const modsPage: Page = {
   render: renderModsPage, restoreFocus: true,
+  mounted() { void refreshTitles() },
 }
 
 async function runModAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {

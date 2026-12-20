@@ -34,6 +34,10 @@ export interface GameCopy {
   added: number
   lastPlayed: number
   gameFile?: string
+  executable?: string
+  titleId?: string
+  ready?: boolean
+  scanRoot?: string
   shaders?: PrewarmState
   pipelines?: number
   prepared?: number
@@ -43,6 +47,7 @@ export interface GameCopy {
 }
 
 export interface LibraryArt {
+  cover: string | null
   wide: string | null
   square: string | null
   store: string | null
@@ -195,6 +200,7 @@ export interface Config {
   theme: Theme
   language: Language
   library?: GameCopy[]
+  libraryRoots?: string[]
   prewarmLevel?: PrewarmLevel
   prewarmAuto?: boolean
   prewarmMode?: 'gentle' | 'quiet' | 'fast'

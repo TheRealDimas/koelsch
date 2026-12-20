@@ -152,9 +152,8 @@ pub fn rebar_warning() -> bool {
     is_intel_arc_gpu() && rebar_active() == Some(false)
 }
 
-pub(crate) fn env_on(name: &str) -> bool {
-    std::env::var_os(name).is_some_and(|value| {
-        let value = value.to_string_lossy();
+pub(crate) fn switch_on(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
         let value = value.trim();
         !value.is_empty()
             && !matches!(
@@ -162,6 +161,18 @@ pub(crate) fn env_on(name: &str) -> bool {
                 "0" | "off" | "false" | "no"
             )
     })
+}
+
+pub(crate) fn env_on(name: &str) -> bool {
+    let value = std::env::var_os(name);
+    let value = value.as_deref().map(|v| v.to_string_lossy());
+    switch_on(value.as_deref())
+}
+
+/// Xe wave/SIMD scheduling requires an Arc adapter and an enabled switch.
+/// Shared by the vendor policy (before `prepare_host`) and [`xe_wave_scheduling`].
+pub(crate) fn wave_scheduling_enabled(intel_arc: bool, value: Option<&str>) -> bool {
+    intel_arc && switch_on(value)
 }
 
 pub fn xess_upscaling_requested() -> bool {
@@ -208,7 +219,12 @@ pub fn dstorage_xe_requested() -> bool {
 /// IGCL ReBAR heap tuning: only when the switch is on, IGCL is loaded and
 /// the card reports Resizable BAR active.
 pub fn rebar_heap_tuning() -> bool {
-    igcl_rebar_requested() && has_igcl() && rebar_active() == Some(true)
+    rebar_heap_tuning_for(igcl_rebar_requested(), has_igcl(), rebar_active())
+}
+
+/// Pure ReBAR gate shared by heap feeding and buffer object direct writes.
+pub(crate) fn rebar_heap_tuning_for(requested: bool, has_igcl: bool, rebar: Option<bool>) -> bool {
+    requested && has_igcl && rebar == Some(true)
 }
 
 /// PSO cache identity for an Intel Arc device and driver. Pure so its
@@ -565,5 +581,25 @@ mod tests {
         }
         // SAFETY: test-only variable.
         unsafe { std::env::remove_var(key) };
+    }
+
+    #[test]
+    fn wave_scheduling_needs_an_arc_and_a_truthy_switch() {
+        for value in [Some("1"), Some("on"), Some("true"), Some("auto")] {
+            assert!(wave_scheduling_enabled(true, value), "{value:?}");
+            assert!(!wave_scheduling_enabled(false, value), "{value:?}");
+        }
+        for value in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no")] {
+            assert!(!wave_scheduling_enabled(true, value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn rebar_tuning_needs_the_switch_igcl_and_active_rebar() {
+        assert!(rebar_heap_tuning_for(true, true, Some(true)));
+        assert!(!rebar_heap_tuning_for(false, true, Some(true)));
+        assert!(!rebar_heap_tuning_for(true, false, Some(true)));
+        assert!(!rebar_heap_tuning_for(true, true, Some(false)));
+        assert!(!rebar_heap_tuning_for(true, true, None));
     }
 }

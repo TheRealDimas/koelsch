@@ -141,7 +141,11 @@ try {
     }
     if (Test-Path -LiteralPath $setup) { throw 'Stale installer survived.' }
     $sums = [IO.File]::ReadAllText((Join-Path $fixture 'dist\SHA256SUMS.txt')).Trim()
-    if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  koelsch-win64.zip") { throw 'Incorrect sums.' }
+    $expectedSums = @(
+        "$((Get-FileHash -LiteralPath $zip).Hash)  koelsch-win64.zip"
+        "$((Get-FileHash -LiteralPath (Join-Path $fixture 'dist\koelsch.exe')).Hash)  koelsch.exe"
+    )
+    if ($sums -ne ($expectedSums -join "`n")) { throw 'Incorrect sums.' }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $scripts = @($archive.Entries.FullName -like 'linux/*')
@@ -162,7 +166,11 @@ try {
     $linuxArchive = Join-Path $fixture "dist\$linuxName"
     Set-FixtureFile "dist/$linuxName" 'old archive'
     $sums = @(Get-Content -LiteralPath (Join-Path $fixture 'dist\SHA256SUMS.txt'))
-    if (Compare-Object @("$((Get-FileHash -LiteralPath $zip).Hash)  koelsch-win64.zip") $sums) { throw "Unexpected Windows sums: $sums" }
+    $expectedSums = @(
+        "$((Get-FileHash -LiteralPath $zip).Hash)  koelsch-win64.zip"
+        "$((Get-FileHash -LiteralPath (Join-Path $fixture 'dist\koelsch.exe')).Hash)  koelsch.exe"
+    )
+    if (Compare-Object $expectedSums $sums) { throw "Unexpected Windows sums: $sums" }
 
     foreach ($bad in @(
         @{},
@@ -182,11 +190,12 @@ try {
     $sums = @(Get-Content -LiteralPath (Join-Path $fixture 'dist\SHA256SUMS.txt'))
     $expectedSums = @(
         "$((Get-FileHash -LiteralPath $zip).Hash)  koelsch-win64.zip"
+        "$((Get-FileHash -LiteralPath (Join-Path $fixture 'dist\koelsch.exe')).Hash)  koelsch.exe"
         "$((Get-FileHash -LiteralPath $linuxArchive).Hash)  $linuxName"
     )
     if (Compare-Object $expectedSums $sums) { throw "Incorrect combined sums: $sums" }
     $names = @($sums | ForEach-Object { ($_ -split '  ', 2)[1] })
-    if (Compare-Object @('koelsch-win64.zip', $linuxName) $names) { throw "Unexpected combined sums: $sums" }
+    if (Compare-Object @('koelsch-win64.zip', 'koelsch.exe', $linuxName) $names) { throw "Unexpected combined sums: $sums" }
     $entries = @(python -B -c "import sys, tarfile; print(*tarfile.open(sys.argv[1]).getnames(), sep='\n')" $linuxArchive)
     if ($LASTEXITCODE -or 'koelsch/koelsch-launcher' -notin $entries -or
         @($entries -like '*launcher*').Count -ne 1 -or @($entries -like '*.py').Count -ne 0 -or

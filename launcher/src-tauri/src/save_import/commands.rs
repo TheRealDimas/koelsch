@@ -28,27 +28,34 @@ async fn change<T: Send + 'static>(
     .await
 }
 
-fn title(data_dir: &Path) -> Result<PathBuf> {
-    Ok(crate::config::data_dir(data_dir)?.join(TITLE))
+fn title(data_dir: &Path, title_id: Option<&str>) -> Result<PathBuf> {
+    super::title_root_for(data_dir, title_id)
 }
 
 #[tauri::command]
-pub(crate) async fn current_saves(data_dir: PathBuf) -> Reply<CurrentSaves> {
-    read(move || super::current_saves(&data_dir)).await
+pub(crate) async fn current_saves(
+    data_dir: PathBuf,
+    title_id: Option<String>,
+) -> Reply<CurrentSaves> {
+    read(move || super::current_saves_for_title(&data_dir, title_id.as_deref())).await
 }
 
 #[tauri::command]
-pub(crate) async fn list_save_backups(data_dir: PathBuf) -> Reply<Vec<backup::Backup>> {
-    read(move || backup::list(&title(&data_dir)?)).await
+pub(crate) async fn list_save_backups(
+    data_dir: PathBuf,
+    title_id: Option<String>,
+) -> Reply<Vec<backup::Backup>> {
+    read(move || backup::list(&title(&data_dir, title_id.as_deref())?)).await
 }
 
 #[tauri::command]
 pub(crate) async fn backup_saves(
     state: State<'_, Launcher>,
     data_dir: PathBuf,
+    title_id: Option<String>,
 ) -> Reply<backup::Backup> {
     change(state, SAVE_BUSY, move || {
-        backup::snapshot(&title(&data_dir)?, Reason::Manual)
+        backup::snapshot(&title(&data_dir, title_id.as_deref())?, Reason::Manual)
     })
     .await
 }
@@ -58,9 +65,10 @@ pub(crate) async fn restore_saves(
     state: State<'_, Launcher>,
     data_dir: PathBuf,
     backup_id: String,
+    title_id: Option<String>,
 ) -> Reply<Option<String>> {
     change(state, SAVE_BUSY, move || {
-        backup::restore(&title(&data_dir)?, &backup_id)
+        backup::restore(&title(&data_dir, title_id.as_deref())?, &backup_id)
     })
     .await
 }
@@ -69,8 +77,9 @@ pub(crate) async fn restore_saves(
 pub(crate) async fn preview_save_import(
     source: PathBuf,
     data_dir: PathBuf,
+    title_id: Option<String>,
 ) -> Reply<ImportPreview> {
-    read(move || preview(&source, &data_dir)).await
+    read(move || preview_for_title(&source, &data_dir, title_id.as_deref())).await
 }
 
 #[tauri::command]
@@ -78,11 +87,13 @@ pub(crate) async fn import_save_slots(
     state: State<'_, Launcher>,
     preview: ImportPreview,
     label: Option<String>,
+    title_id: Option<String>,
 ) -> Reply<Imported> {
     change(state, IMPORT_BUSY, move || {
-        import(
+        import_for_title(
             &preview.source,
             &preview.data_dir,
+            title_id.as_deref(),
             Some(&preview),
             label.as_deref(),
         )
@@ -96,17 +107,22 @@ pub(crate) async fn import_saves(
     state: State<'_, Launcher>,
     source: PathBuf,
     data_dir: PathBuf,
+    title_id: Option<String>,
 ) -> Reply<String> {
     change(state, IMPORT_BUSY, move || {
-        super::import_saves(&source, &data_dir)
+        super::import_saves_for_title(&source, &data_dir, title_id.as_deref())
     })
     .await
 }
 
 #[tauri::command]
-pub(crate) async fn open_saves_folder(data_dir: PathBuf, backup_id: Option<String>) -> Reply<()> {
+pub(crate) async fn open_saves_folder(
+    data_dir: PathBuf,
+    backup_id: Option<String>,
+    title_id: Option<String>,
+) -> Reply<()> {
     read(move || {
-        let title = title(&data_dir)?;
+        let title = title(&data_dir, title_id.as_deref())?;
         let path = match backup_id {
             Some(id) => backup::lookup(&title, &id)?.path,
             None => title.join("saves"),

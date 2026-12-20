@@ -1885,4 +1885,6 @@ export default {
   "CPU Boost & Low-Latency Timer Lock": "CPU 加速与低延迟计时器锁定",
   "Prevents Windows core parking and enforces a 1 ms system timer while in-game.": "防止 Windows 核心停泊，并在游戏时强制启用 1 毫秒系统计时器。",
   "CPU optimization": "CPU 优化",
+  "Add Game": "添加游戏",
+  "Scan Folder…": "扫描文件夹…",
 }

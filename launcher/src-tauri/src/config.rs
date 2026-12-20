@@ -34,6 +34,7 @@ pub const THEME_TOKENS: &[&str] = &[
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Paths {
+    #[serde(alias = "game_folder", alias = "gameFolder")]
     pub game_dir: PathBuf,
     pub larp_exe: PathBuf,
     pub data_dir: PathBuf,
@@ -402,6 +403,9 @@ pub struct Config {
     pub language: String,
     #[serde(rename = "rememberWindowState")]
     pub remember_window_state: bool,
+    /// Optional parent folders scanned for valid Xbox Series game folders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_roots: Vec<PathBuf>,
     /// Local library of game copies; `paths.game_dir` points at the active one.
     pub library: Vec<crate::library::GameCopy>,
     /// Prewarm level: `essential` (compute, cull and used pipelines),
@@ -426,6 +430,9 @@ pub struct Config {
     /// later launches send explicit user choices and never re-apply defaults.
     #[serde(rename = "cpuDefaultsApplied")]
     pub cpu_defaults_applied: bool,
+    /// Legacy top-level `game_folder` entry, migrated into the library on load.
+    #[serde(default, rename = "game_folder", alias = "gameFolder", skip_serializing)]
+    pub(crate) legacy_game_folder: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -441,6 +448,7 @@ impl Default for Config {
             theme: Theme::default(),
             language: default_language(),
             remember_window_state: true,
+            library_roots: Vec::new(),
             library: Vec::new(),
             prewarm_level: "complete".into(),
             prewarm_auto: false,
@@ -448,6 +456,7 @@ impl Default for Config {
             prewarm_active: false,
             handheld_chosen: false,
             cpu_defaults_applied: false,
+            legacy_game_folder: None,
         }
     }
 }
@@ -538,8 +547,19 @@ impl Config {
                     config.prewarm_mode = "quiet".into();
                     dirty = true;
                 }
+                if config.paths.game_dir.as_os_str().is_empty() {
+                    if let Some(folder) = config.legacy_game_folder.take()
+                        && !folder.as_os_str().is_empty()
+                    {
+                        config.paths.game_dir = folder;
+                        dirty = true;
+                    }
+                } else {
+                    config.legacy_game_folder = None;
+                }
                 let library_changed = config.sync_library();
-                if config.migrate_profiles() || library_changed || dirty {
+                let roots_changed = crate::library::scan_roots(&mut config);
+                if config.migrate_profiles() || library_changed || roots_changed || dirty {
                     let _ = config.save(base);
                 }
                 Ok(config)
@@ -590,10 +610,9 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         #[cfg(target_os = "linux")]
         self.linux.overrides()?;
-        ensure!(
-            self.library.len() <= crate::library::LIMIT,
-            "The library is full. Remove a copy first."
-        );
+        for root in &self.library_roots {
+            ensure!(!root.as_os_str().is_empty(), "A library root has no folder");
+        }
         for copy in &self.library {
             ensure!(!copy.path.as_os_str().is_empty(), "A game copy has no folder");
             ensure!(
@@ -817,10 +836,8 @@ fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
 pub fn validate_path(key: &str, path: &Path) -> Result<()> {
     match key {
         "gameDir" => {
-            ensure!(
-                absolute(path)?.join(GAME_EXE).is_file(),
-                "Select the folder containing {GAME_EXE}"
-            );
+            let dir = absolute(path)?;
+            crate::library::detect_game_folder(&dir)?;
         }
         "larpExe" => {
             ensure!(

@@ -1690,4 +1690,6 @@ export default {
   "CPU Boost & Low-Latency Timer Lock": "CPU-Boost- & Niederlatent-Timer-Sperre",
   "Prevents Windows core parking and enforces a 1 ms system timer while in-game.": "Verhindert Windows-Core-Parking und erzwingt im Spiel einen 1-ms-Systemtimer.",
   "CPU optimization": "CPU-Optimierung",
+  "Add Game": "Spiel hinzufügen",
+  "Scan Folder…": "Ordner scannen…",
 }

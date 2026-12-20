@@ -1940,4 +1940,6 @@ export default {
   "CPU Boost & Low-Latency Timer Lock": "Блокировка буста CPU и таймера низкой задержки",
   "Prevents Windows core parking and enforces a 1 ms system timer while in-game.": "Не даёт Windows парковать ядра и включает системный таймер 1 мс в игре.",
   "CPU optimization": "Оптимизация CPU",
+  "Add Game": "Добавить игру",
+  "Scan Folder…": "Сканировать папку…",
 }
