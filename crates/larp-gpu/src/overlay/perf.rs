@@ -16,9 +16,10 @@
 //! settings menu, in the middle, shows beside it.
 //!
 //! Hidden, a present reads one atomic here. Shown, each of the title's
-//! frames at the host's present notes its time ([`frame`]), and four times a
+//! frames at the host's present notes its time ([`frame`]), and ten times a
 //! second a worker makes and draws the panel from the recorded times, the
-//! frame line's figures ([`second`]), and the system's memory queries.
+//! frame line's figures ([`second`]), and the system's memory queries, so
+//! the limiter and pipeline rows stay current.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -362,15 +363,16 @@ mod sampler {
     /// pixels of it before scaling ([`GRAPH`] frames).
     const COLUMNS: u16 = 30;
     const GRAPH: usize = COLUMNS as usize * 4;
-    /// How often the panel is made anew.
-    const REFRESH: Duration = Duration::from_millis(250);
+    /// How often the panel is made anew. Matches the advisor's live limiter
+    /// tick so the limiter and pipeline counts feel live.
+    const REFRESH: Duration = super::super::advisor::LIVE_TICK;
     /// The frames the rate and the time are of: the last second's.
     const RATE_OVER_MS: f32 = 1000.0;
     /// The frames the lows and the longest frame are of: the last minute's.
     const LOWS_OVER_MS: f32 = 60_000.0;
     /// The samples of the presents' count the presented rate is over (the
     /// last second's, at [`REFRESH`]).
-    const PRESENT_SAMPLES: usize = 5;
+    const PRESENT_SAMPLES: usize = 11;
 
     /// What the panel is made from, kept while it shows.
     pub(super) struct Sampler {
@@ -722,6 +724,18 @@ mod sampler {
     }
 
     impl Sampler {
+        /// The frames and their summed time of the last [`RATE_OVER_MS`].
+        fn recent_frames(&self) -> (u32, f32) {
+            let (mut n, mut sum) = (0u32, 0.0f32);
+            for &ms in self.minute.iter().rev() {
+                if sum >= RATE_OVER_MS {
+                    break;
+                }
+                (n, sum) = (n + 1, sum + ms);
+            }
+            (n, sum)
+        }
+
         fn panel(&self) -> Panel {
             self.panel_with_limiter(super::super::advisor::latest_with_sample())
         }
@@ -745,14 +759,8 @@ mod sampler {
                 }
                 _ => None,
             };
-            let (mut n, mut sum) = (0u32, 0.0f32);
             // At high frame rates the graph covers less than one second.
-            for &ms in self.minute.iter().rev() {
-                if sum >= RATE_OVER_MS {
-                    break;
-                }
-                (n, sum) = (n + 1, sum + ms);
-            }
+            let (n, sum) = self.recent_frames();
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let mut head = Vec::new();
             if n > 0 {

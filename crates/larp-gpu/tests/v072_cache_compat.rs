@@ -99,7 +99,7 @@ fn translation_inputs() {
     pin(
         "translator",
         larp_shader::sources().iter().copied().chain([SHADER]),
-        "85d3bdc047f5dc667efceaf1ed9dc8c566de0c8037050dcaf65953ecadca85e1",
+        "39981e542e37c16361648ba71d262a29719b5bc0a8fe1a4fb6b6acf2be4297f7",
     );
     // Per-program rules are deliberately excluded from sources().
     let src = repo().join("crates/larp-shader/src/emit");
@@ -144,7 +144,7 @@ fn pipeline_keys() {
                 "fn folder()",
             ),
         ],
-        "159820eaf15639f4ea4dfe516ba2e0de7b13000b628c250ab2c9b10a16fb04be",
+        "5c8a91963b666c2a3bb7f2913a8437c777f4d76baa47d254e3b376968337aa73",
     );
     pin(
         "pipeline keys",
@@ -156,7 +156,7 @@ fn pipeline_keys() {
             section(CREATED, "const FILE:", "const STAGES:").trim(),
             section(HOST, "pub(crate) fn describe(", "#[cfg(test)]"),
         ],
-        "3f88bd2a41c58cf2603f4537b4f6b412052103f0639891dc9adc1b25206f0fc0",
+        "dd31d27b3244e927a02a11c5d66c3b483f315ac34cd1c14df749517ab97c8332",
     );
     // Stage selection, shared SRVs and descriptor flags affect the serialized
     // root even before the first root parameter is pushed. Start at fn build(

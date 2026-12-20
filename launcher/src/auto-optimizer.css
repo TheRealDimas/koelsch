@@ -1,0 +1,115 @@
+.auto-optimizer-card {
+  display: grid;
+  gap: 12px;
+}
+.auto-optimizer-card .section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.optimizer-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--fg-muted);
+  background: var(--bg-elevated);
+}
+.optimizer-badge.custom {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.optimizer-badge.tier {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+.optimizer-readout {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--fg-muted);
+  line-height: 1.45;
+}
+.optimizer-warning {
+  margin: 0.35rem 0 0;
+  color: var(--warn);
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.optimizer-summary {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+.optimizer-tiers {
+  flex-wrap: wrap;
+}
+.optimizer-actions,
+.optimizer-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.optimizer-custom-row .input {
+  flex: 1 1 180px;
+  min-width: 150px;
+}
+.optimizer-custom-controls {
+  display: flex;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+}
+.optimizer-control {
+  display: grid;
+  gap: 6px;
+}
+.optimizer-control-label {
+  font-size: 0.78rem;
+  color: var(--fg-muted);
+}
+.optimizer-meter {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+.optimizer-meter-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+}
+.optimizer-meter-head strong {
+  font-size: 0.86rem;
+}
+.optimizer-meter-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  overflow: hidden;
+}
+.optimizer-meter-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ok);
+  transition: width 160ms ease;
+}
+.optimizer-meter.tight .optimizer-meter-fill { background: var(--warn); }
+.optimizer-meter.over .optimizer-meter-fill { background: var(--danger); }
+.optimizer-meter.tight .optimizer-meter-verdict { color: var(--warn); }
+.optimizer-meter.over .optimizer-meter-verdict { color: var(--danger); }
+.optimizer-meter-detail {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+}

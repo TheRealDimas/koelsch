@@ -88,6 +88,8 @@ pub struct EffectiveSettings {
     pub rdna2: bool,
     pub rx9000: bool,
     pub nvidia: bool,
+    pub intel: bool,
+    pub xe_wave: bool,
     pub float_bits: u32,
     pub view_heap: u32,
     pub view_title: u32,
@@ -121,6 +123,8 @@ pub fn effective_settings() -> EffectiveSettings {
             rdna2: host_is_rdna2(),
             rx9000: host_rx_9000(),
             nvidia: host_nvidia(),
+            intel: host_is_intel(),
+            xe_wave: host_xe_wave(),
             float_bits: host_float_bits(),
             view_heap: view_heap_limit(),
             view_title: view_title_limit(),
@@ -162,6 +166,8 @@ impl EffectiveSettings {
         self.switches.iter().any(|(_, v)| v.is_some())
             || !self.later.is_empty()
             || self.profile_file.is_some()
+            || self.intel
+            || self.xe_wave
             || EMULATION.iter().any(|name| std::env::var_os(name).is_some())
     }
     pub fn encode(&self) -> Vec<u8> {
@@ -173,6 +179,8 @@ impl EffectiveSettings {
             rdna2,
             rx9000,
             nvidia,
+            intel,
+            xe_wave,
             float_bits,
             view_heap,
             view_title,
@@ -253,6 +261,12 @@ impl EffectiveSettings {
         out.push(u8::from(profile_file.is_some()));
         if let Some(hash) = profile_file {
             out.extend(hash)
+        }
+        // Trailing Intel/Xe-Core fields only for Intel hosts: NVIDIA and AMD
+        // translation hashes stay byte-for-byte unchanged.
+        if *intel || *xe_wave {
+            out.push(0x49);
+            out.extend([u8::from(*intel), u8::from(*xe_wave)]);
         }
         out
     }

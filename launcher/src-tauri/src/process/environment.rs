@@ -78,6 +78,17 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_AMD_AGS_WAVE64",
     "LARP_AMD_AGS_DEPTH_BOUNDS_SAM",
     "LARP_AMD_RGD_DIAGNOSTICS",
+    "LARP_INTEL_XESS",
+    "LARP_INTEL_XESS_MFG",
+    "LARP_INTEL_XELL",
+    "LARP_INTEL_IGCL_REBAR",
+    "LARP_INTEL_WAVE_SIMD",
+    "LARP_INTEL_VRS_TIER2",
+    "LARP_INTEL_DSTORAGE_XE",
+    "LARP_AMD_X3D_PINNING",
+    "LARP_AMD_AVX512",
+    "LARP_INTEL_HYBRID_ISOLATION",
+    "LARP_CPU_BOOST_TIMER_LOCK",
     "LARP_XESS_PATH",
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
@@ -121,6 +132,8 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DSTORAGE_CACHE_GB",
     "LARP_HANDHELD",
     "LARP_HANDHELD_PROFILE",
+    "LARP_PREWARM_VRAM_PERCENT",
+    "LARP_PREWARM_RAM_STAGING",
 ];
 
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
@@ -222,6 +235,16 @@ pub(super) fn build(
     };
     child.env("LARP_SHADER_REPLACE", dir);
     let launch = &config.launch;
+    // Before the first successful hardware check, leave the CPU switches
+    // unset so the runtime auto-detects the CPU. After defaults are applied,
+    // send the explicit user choice for Play and prepare-shaders.
+    if config.cpu_defaults_applied {
+        child
+            .env("LARP_AMD_X3D_PINNING", if launch.amd_x3d_pinning { "1" } else { "0" })
+            .env("LARP_AMD_AVX512", if launch.amd_zen_avx512 { "1" } else { "0" })
+            .env("LARP_INTEL_HYBRID_ISOLATION", if launch.intel_hybrid_isolation { "1" } else { "0" })
+            .env("LARP_CPU_BOOST_TIMER_LOCK", if launch.cpu_boost_timer_lock { "1" } else { "0" });
+    }
     // Pipeline compilation switches must match Play so warm manifests and PSO
     // blob identities name the same pipelines. Set them before the Shaders
     // early returns below.
@@ -272,6 +295,33 @@ pub(super) fn build(
     }
     if launch.amd_rgd_crash_diagnostics {
         child.env("LARP_AMD_RGD_DIAGNOSTICS", "1");
+    }
+    if launch.intel_xess_ai_upscaling {
+        child.env("LARP_INTEL_XESS", "1");
+    }
+    if launch.intel_xess_multi_frame_generation {
+        child.env("LARP_INTEL_XESS_MFG", "1");
+    }
+    if launch.intel_xe_low_latency {
+        child.env("LARP_INTEL_XELL", "1");
+    }
+    if launch.intel_igcl_rebar_optimization {
+        child.env("LARP_INTEL_IGCL_REBAR", "1");
+    }
+    if launch.intel_xe_wave_simd_scheduling {
+        child.env("LARP_INTEL_WAVE_SIMD", "1");
+    }
+    if launch.intel_vrs_tier2_execute_indirect {
+        child.env("LARP_INTEL_VRS_TIER2", "1");
+    }
+    if launch.intel_dstorage_xe_decompression {
+        child.env("LARP_INTEL_DSTORAGE_XE", "1");
+    }
+    if let Some(percent) = config.optimizer.prewarm_vram_percent {
+        child.env("LARP_PREWARM_VRAM_PERCENT", percent.to_string());
+    }
+    if let Some(staging) = config.optimizer.ram_texture_staging {
+        child.env("LARP_PREWARM_RAM_STAGING", if staging { "1" } else { "0" });
     }
     if launch.handheld_mode {
         // Handheld profiles cap pipeline and prewarm workers so APU thermals and

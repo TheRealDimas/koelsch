@@ -3813,7 +3813,12 @@ pub(super) fn sync_worker_priority(bulk: bool, current_bulk: &mut Option<bool>) 
         let prio = if bulk { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
         let _ = SetThreadPriority(GetCurrentThread(), prio);
     }
-    crate::host::background_thread(!bulk);
+    // Dedicated CPU policies keep background workers on E-cores or the
+    // secondary CCD even during bulk shader preparation; the legacy policy
+    // only isolates them during gameplay.
+    let always_isolate = larp_formats::cpu::intel_hybrid_isolation_active()
+        || larp_formats::cpu::amd_x3d_pinning_active();
+    crate::host::background_thread(always_isolate || !bulk);
 }
 
 /// Opt-in driver shader compiler thread throttling (`LARP_THROTTLE_NV_COMPILER=1`).

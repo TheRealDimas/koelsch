@@ -17,6 +17,7 @@ import {
   settingValue,
   tx,
 } from '../render'
+import { optimizerCardHost } from '../auto-optimizer'
 import { state } from '../state'
 import { type Package, type SetupCheck } from '../types'
 import { esc } from '../ui'
@@ -477,6 +478,7 @@ function renderSetup(): string {
   return `
     <div class="runtimes-stack system-page">
       ${renderHardware()}
+      ${typeof optimizerCardHost === 'function' ? optimizerCardHost('system-optimizer-card') : ''}
       ${state.boot?.platform?.runnerChoices.length ? renderRunnerSetup() : ''}
       <section aria-labelledby="recommendations-heading">
         <div class="card-head">

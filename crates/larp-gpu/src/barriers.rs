@@ -393,9 +393,11 @@ pub(crate) fn resolve_subresource_layout(
 /// it back: none for a subresource whose layout holds the access. One in
 /// no layout (the title's last barrier left it UNDEFINED) is taken from
 /// and back to UNDEFINED with no access, as the specification asks.
-pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (Vec<Texture>, Vec<Texture>) {
-    let mut there = Vec::new();
-    let mut back = Vec::new();
+pub(crate) type BarrierTextures = smallvec::SmallVec<[Texture; 4]>;
+
+pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (BarrierTextures, BarrierTextures) {
+    let mut there = BarrierTextures::new();
+    let mut back = BarrierTextures::new();
     append_bracket(texture, access, &mut there, &mut back);
     (there, back)
 }
@@ -413,8 +415,8 @@ pub(crate) fn scoped_barriers() -> bool {
 pub(crate) fn append_bracket(
     texture: &crate::resource::HostTexture,
     access: u32,
-    there: &mut Vec<Texture>,
-    back: &mut Vec<Texture>,
+    there: &mut BarrierTextures,
+    back: &mut BarrierTextures,
 ) {
     #[cfg(feature = "diagnostics")]
     let start = there.len();

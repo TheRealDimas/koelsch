@@ -2,6 +2,7 @@ import { editRunner, resolvePendingImport, runRunnerAction } from './runner-acti
 import type { DiagnosticLogLine, DiagnosticStatus } from './api/diagnostics'
 import { listenForProcessStatus } from './api/launcherShell'
 import { backendText } from './backend-text'
+import { vendor } from './runtimePlan'
 import { confirmAction } from './confirm'
 import { fovSetting, hdrSliderFields, pathsReady, percentageKeys, titleSwitchOff } from './controls'
 import { setNotice } from './feedback'
@@ -858,7 +859,7 @@ function wireEvents(): void {
   window.setInterval(() => {
     if (state.hardwarePending || (!state.config.launch.handheldMode && !state.hardware?.handheld)) return
     if (handheldOnBattery() && ++statusTick % 3 !== 0) return
-    void invoke<Hardware>('hardware_info').then(hw => {
+    void invoke<Hardware>('hardware_info', { config: state.config }).then(hw => {
       state.hardware = hw
       applyHandheldUi()
       updateHandheldPill()
@@ -1006,7 +1007,25 @@ function maybeAutoHandheld(attempt = 0): void {
 
 async function detectHardware(): Promise<void> {
   try {
-    state.hardware = await invoke<Hardware>('hardware_info')
+    state.hardware = await invoke<Hardware>('hardware_info', { config: state.config })
+    const hw = state.hardware
+    if (hw?.cpuVendor && !state.config.cpuDefaultsApplied) {
+      const launch = state.config.launch
+      const defaults = {
+        amdX3dPinning: hw.cpuVendor === 'amd' && (hw.cpuZen ?? 0) >= 3,
+        amdZenAvx512: hw.cpuVendor === 'amd' && hw.cpuAvx512 === true,
+        intelHybridIsolation: hw.cpuVendor === 'intel' && hw.cpuHybrid === true,
+        cpuBoostTimerLock: true,
+      }
+      Object.assign(launch, defaults)
+      state.config.cpuDefaultsApplied = true
+      // Auto defaults are the Default profile baseline, not a user fork.
+      if (state.boot?.defaultLaunch) Object.assign(state.boot.defaultLaunch, defaults)
+      void saveConfig().catch(() => undefined)
+    }
+    if (!state.settingsTabUserChosen && state.settingsTab === 'graphics' && vendor(state.hardware) === 'intel') {
+      state.settingsTab = 'intel'
+    }
   } finally {
     state.hardwarePending = false
     if (state.tab === 'Play') {

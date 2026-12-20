@@ -56,8 +56,9 @@
 //! avoids SMT siblings for audio alone and `all` leaves layer audio workers unbound.
 //! With `LARP_CORES=title`, title audio threads keep their translated masks
 //! even when `LARP_AUDIO_CORES=primary` is set.
-//! `LARP_AUDIO_MMCSS=1` opts APU, DSP and time-critical title threads into
-//! Pro Audio. XMA decoders retain their separate `LARP_AUDIO_PRIORITY` policy.
+//! `LARP_AUDIO_MMCSS` defaults to the CPU boost & timer lock setting: APU, DSP
+//! and time-critical title threads register as Pro Audio unless it is `0`.
+//! XMA decoders retain their separate `LARP_AUDIO_PRIORITY` policy.
 #![allow(non_snake_case)]
 // Title code calls this through its import table, passing pointers the real
 // API would trust.
@@ -220,28 +221,90 @@ fn fastest_mask(cores: &[(u8, u64)]) -> Option<u64> {
     Some(cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1))
 }
 
+/// Third-level cache domains over the fastest core class: `(size, mask)`.
+fn l3_caches(fast: u64) -> Vec<(u64, u64)> {
+    /// A cache's entry: its level at 8, its size at 12, its processors'
+    /// mask at 40 and their group at 48.
+    const ENTRY: usize = 56;
+    described(CACHE)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry.len() >= ENTRY && entry[8] == 3 && word(entry, 48, 2) == 0)
+        .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
+        .filter(|cache| cache.1 & fast != 0)
+        .collect()
+}
+
 /// The host's better cores, as a mask of their processors: of its cores of
 /// the fastest class, those under the largest third-level cache where cache
 /// sizes differ, or one sufficiently large domain when equal-sized L3 caches
 /// span multiple CCDs; otherwise all of that class. `None` where the host
 /// does not describe its cores or has several processor groups.
 fn better(cores: &[(u8, u64)]) -> Option<(u64, u64)> {
-    /// A cache's entry: its level at 8, its size at 12, its processors'
-    /// mask at 40 and their group at 48.
-    const ENTRY: usize = 56;
     let fast = fastest_mask(cores)?;
-    // (size, the processors under it) of each third-level cache over them.
-    let caches: Vec<(u64, u64)> = described(CACHE)
-        .unwrap_or_default()
-        .iter()
-        .filter(|entry| entry.len() >= ENTRY && entry[8] == 3 && word(entry, 48, 2) == 0)
-        .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
-        .filter(|cache| cache.1 & fast != 0)
-        .collect();
+    let caches = l3_caches(fast);
     let under = largest_cache_mask(&caches, fast);
     let preferred = if under & fast != 0 { under & fast } else { fast };
     // A second equal-class cache domain is not an efficiency core.
     Some((preferred, fast))
+}
+
+/// Dedicated AMD Ryzen X3D / CCD selection.
+///
+/// On dual-CCD Ryzen CPUs the biggest L3 domain (3D V-Cache CCD0 on X3D
+/// parts) keeps the game and render threads; the other CCD takes background
+/// work. Equal-sized domains prefer the lowest-numbered CCD (CCD0). On a
+/// single-CCD chip with at least eight physical fast cores, the last two
+/// physical cores are secondary cores kept for background work.
+fn amd_ccd_selection(cores: &[(u8, u64)], allowed: u64, fast: u64) -> Option<(u64, u64)> {
+    amd_ccd_selection_from(cores, allowed, fast, &l3_caches(fast))
+}
+
+fn amd_ccd_selection_from(
+    cores: &[(u8, u64)],
+    allowed: u64,
+    fast: u64,
+    caches: &[(u64, u64)],
+) -> Option<(u64, u64)> {
+    let fastest = cores.iter().map(|core| core.0).max()?;
+    let mut domains: Vec<(u64, u64)> = caches
+        .iter()
+        .copied()
+        .map(|(size, mask)| (size, mask & allowed & fast))
+        .filter(|(_, mask)| *mask != 0)
+        .collect();
+    domains.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.trailing_zeros().cmp(&b.1.trailing_zeros()))
+    });
+    domains.dedup_by_key(|(_, mask)| *mask);
+    if domains.len() >= 2 {
+        let frame = domains[0].1;
+        let background = allowed & fast & !frame;
+        if frame.count_ones() >= 4 && background.count_ones() >= 4 {
+            return Some((frame, background));
+        }
+    }
+    // Single CCD: keep the last two physical fast cores for background work.
+    let mut physical: Vec<u64> = cores
+        .iter()
+        .filter(|(class, mask)| *class == fastest && *mask & fast & allowed != 0)
+        .map(|(_, mask)| mask & fast & allowed)
+        .collect();
+    physical.sort_unstable_by_key(|mask| mask.trailing_zeros());
+    physical.dedup();
+    if physical.len() >= 6 {
+        let background = physical[physical.len() - 2..]
+            .iter()
+            .fold(0, |all, mask| all | mask);
+        let frame = allowed & fast & !background;
+        // Six-core X3D parts keep four cores for the title and two for
+        // background work; SMT-off hosts still have 4 and 2 logical CPUs.
+        if frame.count_ones() >= 4 && background != 0 {
+            return Some((frame, background));
+        }
+    }
+    None
 }
 
 /// What `LARP_CORES` asks for (the module's text).
@@ -310,7 +373,12 @@ fn background_ecores_mask() -> Option<usize> {
         return None;
     }
     let bg = BACKGROUND_MASK.load(Relaxed);
-    if bg.count_ones() >= 4 {
+    // Dedicated CPU policies use every available E-core / secondary CCD core,
+    // even on small hybrid parts with fewer than four E-core threads.
+    let dedicated = larp_formats::cpu::intel_hybrid_isolation_active()
+        || larp_formats::cpu::amd_x3d_pinning_active();
+    let minimum = if dedicated { 1 } else { 4 };
+    if bg.count_ones() >= minimum {
         Some(bg as usize)
     } else {
         None
@@ -341,10 +409,16 @@ pub(crate) fn bind_background_ecores(ecores_only: bool) {
     OLD.set(if ecores_only { old } else { 0 });
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if ecores_only && !LOGGED.swap(true, Relaxed) {
+        let target = if larp_formats::cpu::intel_hybrid_isolation_active() {
+            "E-cores"
+        } else {
+            "secondary cores"
+        };
         tracing::info!(
             ecores = listed(bg_mask as u64),
             count = bg_mask.count_ones(),
-            "thread placement: background decompression & in-world pipeline workers offloaded to E-cores (LARP_BG_ECORES=1)"
+            target,
+            "thread placement: background workers offloaded to {target}"
         );
     }
 }
@@ -388,7 +462,12 @@ fn select_cores(cores: &[(u8, u64)], allowed: u64, preferred: u64, fast: u64, mo
         all | (available & available.wrapping_neg())
     });
     let restrict = |mask: u64| (mask != 0 && mask != allowed).then_some(mask as usize);
+    // Intel hybrid isolation: keep render, Present and audio threads on one
+    // hardware thread per physical P-core, so they never compete with an SMT
+    // sibling during heavy scenes.
+    let hybrid_primary = larp_formats::cpu::intel_hybrid_isolation_active();
     let bound = match mode {
+        Mode::Fast if hybrid_primary => restrict(primary).or_else(|| restrict(frame)),
         Mode::Fast => restrict(frame),
         Mode::Primary => restrict(primary).or_else(|| restrict(frame)),
         Mode::Title | Mode::Free => None,
@@ -405,6 +484,21 @@ fn chosen() -> Placement {
     if matches!(mode(), Mode::Title | Mode::Free) && !cores.is_empty() {
         larp_gpu::list::set_stream_topology(cores.len(), 0);
     }
+    let cpu = larp_formats::cpu::cpu_info();
+    tracing::info!(
+        vendor = cpu.vendor.as_str(),
+        brand = %cpu.brand,
+        zen = cpu.zen_name().unwrap_or("unknown"),
+        x3d = cpu.x3d,
+        avx512 = cpu.avx512f,
+        avx_vnni = cpu.avx_vnni,
+        thread_director = cpu.thread_director,
+        amd_x3d_pinning = larp_formats::cpu::amd_x3d_pinning_active(),
+        amd_avx512 = larp_formats::cpu::amd_avx512_active(),
+        intel_hybrid_isolation = larp_formats::cpu::intel_hybrid_isolation_active(),
+        boost_timer_lock = larp_formats::cpu::boost_timer_lock_active(),
+        "cpu topology: detected CPU and active optimization policies"
+    );
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
     let (mut allowed, mut system) = (0usize, 0usize);
@@ -412,12 +506,23 @@ fn chosen() -> Placement {
         tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
         return Placement::default();
     }
-    let Some((better, fast)) = better(&cores) else {
+    let Some((preferred, fast)) = better(&cores) else {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
         return Placement::default();
     };
-    let selected = select_cores(&cores, allowed as u64, better, fast, mode());
-    if matches!(mode(), Mode::Title | Mode::Free) {
+    let mode_now = mode();
+    let amd_pinning = larp_formats::cpu::amd_x3d_pinning_active()
+        && matches!(mode_now, Mode::Fast | Mode::Primary);
+    let (better, amd_background) = if amd_pinning {
+        match amd_ccd_selection(&cores, allowed as u64, fast) {
+            Some((frame, background)) => (frame, Some(background)),
+            None => (preferred, None),
+        }
+    } else {
+        (preferred, None)
+    };
+    let selected = select_cores(&cores, allowed as u64, better, fast, mode_now);
+    if matches!(mode_now, Mode::Title | Mode::Free) {
         return selected;
     }
     let physical = selected.physical;
@@ -429,7 +534,19 @@ fn chosen() -> Placement {
         );
         return selected;
     };
-    BACKGROUND_MASK.store(spare_cores(allowed as u64, fast), Relaxed);
+    let background = amd_background.unwrap_or_else(|| {
+        let spare = spare_cores(allowed as u64, fast);
+        if spare != 0 {
+            spare
+        } else if larp_formats::cpu::intel_hybrid_isolation_active() {
+            // Dedicated Intel isolation uses every E-core thread, even on
+            // small hybrid parts with fewer than four E-core threads.
+            allowed as u64 & !fast
+        } else {
+            0
+        }
+    });
+    BACKGROUND_MASK.store(background, Relaxed);
     larp_gpu::list::set_stream_topology(physical, background_ecores_count());
     tracing::info!(
         bound = listed(wanted as u64),
@@ -479,6 +596,7 @@ enum AudioCores {
 }
 
 impl AudioCores {
+    #[cfg(test)]
     fn parse(value: Option<&str>) -> Self {
         match value.map(str::trim) {
             Some("primary") => Self::Primary,
@@ -489,7 +607,18 @@ impl AudioCores {
 
     fn get() -> Self {
         static POLICY: OnceLock<AudioCores> = OnceLock::new();
-        *POLICY.get_or_init(|| Self::parse(std::env::var("LARP_AUDIO_CORES").ok().as_deref()))
+        *POLICY.get_or_init(|| {
+            let raw = std::env::var("LARP_AUDIO_CORES").ok();
+            match raw.as_deref().map(str::trim) {
+                Some("primary") => Self::Primary,
+                Some("all") => Self::All,
+                Some("fast") => Self::Fast,
+                // Intel hybrid isolation keeps audio on distinct physical
+                // P-cores (one hardware thread per core) unless overridden.
+                _ if larp_formats::cpu::intel_hybrid_isolation_active() => Self::Primary,
+                _ => Self::Fast,
+            }
+        })
     }
 
     fn mask(self, selected: Placement) -> Option<usize> {
@@ -545,7 +674,7 @@ impl Drop for ProAudio {
 }
 
 #[cfg(windows)]
-fn register_pro_audio() -> Option<ProAudio> {
+fn register_mmcss(task: *const u16) -> Option<ProAudio> {
     type Set = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
     type Revert = unsafe extern "system" fn(*mut c_void) -> i32;
     // Resolve both exports before acquiring anything. The host caches the DLL.
@@ -560,7 +689,7 @@ fn register_pro_audio() -> Option<ProAudio> {
     }).as_ref()?;
     let mut index = 0;
     // SAFETY: NUL-terminated task name and a writable task index.
-    let handle = unsafe { set(windows_sys::w!("Pro Audio"), &mut index) };
+    let handle = unsafe { set(task, &mut index) };
     if handle.is_null() {
         None
     } else {
@@ -568,16 +697,34 @@ fn register_pro_audio() -> Option<ProAudio> {
     }
 }
 
+#[cfg(windows)]
+fn register_pro_audio() -> Option<ProAudio> {
+    register_mmcss(windows_sys::w!("Pro Audio"))
+}
+
+#[cfg(windows)]
+fn register_games() -> Option<ProAudio> {
+    register_mmcss(windows_sys::w!("Games"))
+}
+
 #[cfg(not(windows))]
 fn register_pro_audio() -> Option<ProAudio> {
     None
 }
 
-// Keep real-time MMCSS scheduling opt-in on hybrid and small CPUs, where
-// boosting more workers can starve the threads they depend on.
+#[cfg(not(windows))]
+fn register_games() -> Option<ProAudio> {
+    None
+}
+
+// Pro Audio MMCSS follows the CPU boost & timer lock setting by default; an
+// explicit LARP_AUDIO_MMCSS value still overrides it (0/off disables).
 pub(crate) fn audio_mmcss() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| priority_opt_in(std::env::var("LARP_AUDIO_MMCSS").ok().as_deref()))
+    *ON.get_or_init(|| match std::env::var("LARP_AUDIO_MMCSS").ok() {
+        Some(value) => priority_opt_in(Some(value.as_str())),
+        None => larp_formats::cpu::boost_timer_lock_active(),
+    })
 }
 
 /// Keep the returned guard for the whole worker loop. XMA can opt out of
@@ -617,6 +764,32 @@ fn ensure_title_audio(priority: i32, register: impl FnOnce() -> Option<ProAudio>
 pub fn title_thread() {
     console_float_mode();
     bind(current_thread(), Side::Title);
+}
+
+fn games_mmcss_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("LARP_MMCSS_RELAY").ok().as_deref().map(str::trim) {
+        Some("1" | "on" | "true" | "ON" | "TRUE") => true,
+        Some("0" | "off" | "false" | "OFF" | "FALSE") => false,
+        _ => larp_formats::cpu::boost_timer_lock_active(),
+    })
+}
+
+thread_local! {
+    static TITLE_GAMES: Cell<Option<ProAudio>> = const { Cell::new(None) };
+}
+
+/// Title main thread start: ordinary title placement plus automatic MMCSS
+/// `"Games"` registration while the CPU boost & timer lock is active. The
+/// thread-local guard reverts the registration when the thread exits.
+pub fn title_main_thread() {
+    title_thread();
+    if games_mmcss_enabled() {
+        let guard = register_games();
+        static LOGGED: OnceLock<()> = OnceLock::new();
+        LOGGED.get_or_init(|| tracing::info!(mmcss = guard.is_some(), "title main thread: Games MMCSS registration"));
+        TITLE_GAMES.set(guard);
+    }
 }
 
 /// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
@@ -1071,7 +1244,10 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{AudioCores, CONSOLE_PROCESSORS, Mode, fastest_mask, largest_cache_mask, select_cores};
+    use super::{
+        AudioCores, CONSOLE_PROCESSORS, Mode, amd_ccd_selection_from, fastest_mask, largest_cache_mask,
+        select_cores,
+    };
 
     pub(crate) fn frame_counts(physical: usize, smt: bool, efficiency: usize) -> (usize, usize) {
         let width = if smt { 2 } else { 1 };
@@ -1213,15 +1389,16 @@ pub(crate) mod tests {
             u32::from(super::TITLE_ATTEMPTED.get())
         }
 
-        // Each process reads the opt-in once. Exercise all settings without
-        // changing the environment under other tests.
-        let Ok(expected) = std::env::var("VODKA_TEST_AUDIO_MMCSS") else {
-            for value in [None, Some("0"), Some("1")] {
+        // Each process reads the setting once. Exercise explicit off/on and
+        // the default (follows CPU boost & timer lock) without changing the
+        // environment under other tests.
+        let Ok(setting) = std::env::var("VODKA_TEST_AUDIO_MMCSS") else {
+            for value in ["0", "1", "default"] {
                 let mut child = std::process::Command::new(std::env::current_exe().unwrap());
                 child.args(["--exact", std::thread::current().name().unwrap()])
-                    .env("VODKA_TEST_AUDIO_MMCSS", value.unwrap_or("0"))
+                    .env("VODKA_TEST_AUDIO_MMCSS", value)
                     .env_remove("LARP_AUDIO_MMCSS");
-                if let Some(value) = value {
+                if value != "default" {
                     child.env("LARP_AUDIO_MMCSS", value);
                 }
                 let output = child.output().unwrap();
@@ -1233,6 +1410,11 @@ pub(crate) mod tests {
                 );
             }
             return;
+        };
+        let expected = match setting.as_str() {
+            "1" => true,
+            "default" => larp_formats::cpu::boost_timer_lock_active(),
+            _ => false,
         };
         for priority in [0, super::THREAD_PRIORITY_TIME_CRITICAL] {
             let thread = super::CreateThread(
@@ -1254,7 +1436,7 @@ pub(crate) mod tests {
             assert_eq!(resumed, 1);
             assert_eq!(wait, WAIT_OBJECT_0);
             assert_ne!(read, 0);
-            assert_eq!(attempted, u32::from(expected == "1" && priority == super::THREAD_PRIORITY_TIME_CRITICAL));
+            assert_eq!(attempted, u32::from(expected && priority == super::THREAD_PRIORITY_TIME_CRITICAL));
             assert!(!super::TITLE_ATTEMPTED.get());
         }
     }
@@ -1416,5 +1598,61 @@ pub(crate) mod tests {
     #[test]
     fn no_l3_cache_data_returns_an_empty_mask() {
         assert_eq!(largest_cache_mask(&[], u64::MAX), 0);
+    }
+
+    #[test]
+    fn amd_ccd_selection_prefers_vcache_or_lowest_ccd_and_isolates_background() {
+        // Single-CCD 8-core/16-thread Ryzen: reserve the last two physical cores.
+        let single: Vec<(u8, u64)> = (0..8).map(|i| (1, 3u64 << (2 * i))).collect();
+        let (frame, background) =
+            amd_ccd_selection_from(&single, 0xffff, 0xffff, &[(32, 0xffff)]).unwrap();
+        assert_eq!(frame, 0x0fff);
+        assert_eq!(background, 0xf000);
+        assert_eq!(frame & background, 0);
+
+        // Dual-CCD Ryzen where CCD1 has the larger 3D V-Cache L3 cache.
+        let dual: Vec<(u8, u64)> = (0..16).map(|i| (1, 3u64 << (2 * i))).collect();
+        let (frame, background) = amd_ccd_selection_from(
+            &dual,
+            0xffff_ffff,
+            0xffff_ffff,
+            &[(32, 0xffff), (96, 0xffff_0000)],
+        )
+        .unwrap();
+        assert_eq!(frame, 0xffff_0000);
+        assert_eq!(background, 0xffff);
+
+        // Two equal-sized L3 domains: CCD0 (lowest numbered) is preferred.
+        let (frame, background) = amd_ccd_selection_from(
+            &dual,
+            0xffff_ffff,
+            0xffff_ffff,
+            &[(32, 0xffff_0000), (32, 0xffff)],
+        )
+        .unwrap();
+        assert_eq!(frame, 0xffff);
+        assert_eq!(background, 0xffff_0000);
+
+        // Six-core single-CCD X3D chips keep four cores for the title and
+        // reserve the last two physical cores for background work.
+        let six: Vec<(u8, u64)> = (0..6).map(|i| (1, 3u64 << (2 * i))).collect();
+        let (frame, background) =
+            amd_ccd_selection_from(&six, 0xfff, 0xfff, &[(32, 0xfff)]).unwrap();
+        assert_eq!(frame, 0xff);
+        assert_eq!(background, 0xf00);
+    }
+
+    #[test]
+    fn amd_single_ccd_background_stays_in_fast_class() {
+        let hybrid: Vec<(u8, u64)> = (0..8)
+            .map(|i| (1, 3u64 << (2 * i)))
+            .chain((0..4).map(|i| (0, 1u64 << (16 + i))))
+            .collect();
+        let fast = fastest_mask(&hybrid).unwrap();
+        let (frame, background) =
+            amd_ccd_selection_from(&hybrid, 0xf_ffff, fast, &[(32, 0xffff)]).unwrap();
+        assert_eq!(frame, 0x0fff);
+        assert_eq!(background, 0xf000);
+        assert_eq!(background & !fast, 0);
     }
 }

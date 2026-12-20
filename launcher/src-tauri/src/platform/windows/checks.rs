@@ -8,7 +8,7 @@ use crate::{
     process::command,
 };
 use anyhow::{Context, Result, bail};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows::{
     Wdk::Graphics::Direct3D::{
         D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO,
@@ -99,12 +99,17 @@ fn adapter_facts(
         ..Facts::default()
     };
     if let Some(card) = adapters.into_iter().next() {
+        let intel_arc = card.vendor == 0x8086
+            && crate::hardware::is_intel_arc(Some(card.device_id), &card.gpu);
         facts.gpu = card.gpu;
         facts.vendor = card.vendor;
         facts.vram_gb = card.vram as f64 / (1u64 << 30) as f64;
         if card.vendor == 0x10de {
             facts.nvidia_driver = card.umd.and_then(nvidia_version);
             facts.hags = query(card.luid);
+        } else if card.vendor == 0x8086 {
+            facts.intel_arc = intel_arc;
+            facts.intel_rebar = if intel_arc { card.probe.intel_rebar } else { None };
         }
     }
     facts
@@ -164,8 +169,37 @@ pub(crate) fn check_gpu(facts: &Facts) -> Check {
             Status::Info,
             format!("{vram} · AMD Radeon (Experimental)"),
         ),
+        0x8086 if facts.intel_arc => Check::new("gpu", title, Status::Ok, vram),
+        0x8086 => Check::new(
+            "gpu",
+            title,
+            Status::Info,
+            format!("{vram} · Intel Graphics"),
+        ),
         _ => Check::new("gpu", title, Status::Warn, vram),
     }
+}
+
+/// Intel Arc Resizable BAR guardrail: IGCL reported ReBAR off. `None` for
+/// non-Arc adapters (including Intel integrated graphics), or when IGCL could
+/// not be queried.
+pub(crate) fn check_intel_rebar(facts: &Facts) -> Option<Check> {
+    if facts.vendor != 0x8086 || !facts.intel_arc {
+        return None;
+    }
+    let title = "Intel Arc Resizable BAR";
+    let (status, detail) = match facts.intel_rebar {
+        Some(true) => (
+            Status::Ok,
+            "On: Resizable BAR gives the Intel Arc GPU full memory access.",
+        ),
+        Some(false) => (
+            Status::Warn,
+            "Off: enable Resizable BAR in BIOS or Intel Graphics Software for full Arc performance.",
+        ),
+        None => (Status::Info, "Could not be checked."),
+    };
+    Some(Check::new("intelrebar", title, status, detail))
 }
 
 pub(crate) fn check_driver(facts: &Facts) -> Option<Check> {
@@ -575,6 +609,7 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
     let facts = facts();
     let procs = processes();
     let mut checks = vec![check_gpu(&facts)];
+    checks.extend(check_intel_rebar(&facts));
     checks.extend(check_driver(&facts));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile(&facts));
@@ -591,6 +626,11 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
     checks.push(check_shader_replace(config, root));
     checks.push(check_controllers(&procs));
     checks.extend(check_overlays(&procs));
+    let defender_dirs = defender_dirs(config, root);
+    let exclusions = defender_exclusions();
+    if let Some(check) = defender_check(exclusions.as_deref(), &defender_dirs) {
+        checks.push(check);
+    }
     checks.push(check_memory(&facts, &config.paths.cache_dir));
     checks
 }
@@ -601,6 +641,7 @@ pub(crate) enum SetupFix<'a> {
     NvProfile(&'a Path),
     GpuPref(&'a Path),
     Shaders,
+    Defender,
 }
 
 // An explicit fix can arrive independently of the last automatic check.
@@ -611,8 +652,138 @@ pub(crate) fn setup_fix<'a>(id: &str, exe: &'a Path) -> Result<SetupFix<'a>> {
         "nvprofile" => Ok(SetupFix::NvProfile(setup_runner(exe)?)),
         "gpupref" => Ok(SetupFix::GpuPref(setup_runner(exe)?)),
         "shaders" => Ok(SetupFix::Shaders),
+        "defender" => Ok(SetupFix::Defender),
         other => bail!("Nothing to apply for {other}"),
     }
+}
+
+/// Folders Windows Defender should not scan during play and prewarm.
+fn defender_dirs(config: &Config, root: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for path in [root, config.paths.cache_dir.as_path(), config.paths.game_dir.as_path()] {
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        let key = normalize_defender_path(&path.to_string_lossy());
+        if key.is_empty()
+            || dirs
+                .iter()
+                .any(|seen| normalize_defender_path(&seen.to_string_lossy()) == key)
+        {
+            continue;
+        }
+        dirs.push(path.to_path_buf());
+    }
+    dirs
+}
+
+fn normalize_defender_path(path: &str) -> String {
+    let mut normalized = path
+        .trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if let Some(rest) = normalized.strip_prefix("\\\\?\\") {
+        normalized = rest.to_owned();
+    }
+    while normalized.len() > 3 && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    normalized
+}
+
+fn defender_path_covered(target: &Path, exclusions: &[String]) -> bool {
+    let target = normalize_defender_path(&target.to_string_lossy());
+    if target.is_empty() {
+        return true;
+    }
+    exclusions.iter().any(|exclusion| {
+        let exclusion = normalize_defender_path(exclusion);
+        if exclusion.is_empty() {
+            return false;
+        }
+        if exclusion.ends_with('\\') {
+            target.starts_with(&exclusion)
+        } else {
+            target == exclusion || target.starts_with(&format!("{exclusion}\\"))
+        }
+    })
+}
+
+fn defender_check(exclusions: Option<&[String]>, dirs: &[PathBuf]) -> Option<Check> {
+    let dirs: Vec<&PathBuf> = dirs.iter().filter(|dir| !dir.as_os_str().is_empty()).collect();
+    if dirs.is_empty() {
+        return None;
+    }
+    let title = "Windows Defender folder exclusions";
+    let Some(exclusions) = exclusions else {
+        return Some(Check::new(
+            "defender",
+            title,
+            Status::Info,
+            "Windows Defender exclusions could not be checked.",
+        ));
+    };
+    let missing: Vec<&PathBuf> = dirs
+        .iter()
+        .copied()
+        .filter(|dir| !defender_path_covered(dir, exclusions))
+        .collect();
+    if missing.is_empty() {
+        return Some(Check::new(
+            "defender",
+            title,
+            Status::Ok,
+            "Koelsch install, cache and game folders are excluded from Windows Defender real-time scanning.",
+        ));
+    }
+    let list = missing
+        .iter()
+        .map(|dir| format!("\"{}\"", dir.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(
+        Check::new(
+            "defender",
+            title,
+            Status::Warn,
+            format!(
+                "Real-time scanning can slow the 100,000+ pipeline and texture prewarm. Add an exclusion for: {list}"
+            ),
+        )
+        .fix("Add Windows Defender Folder Exclusion", true, false),
+    )
+}
+
+fn defender_fix_script(dirs: &[PathBuf]) -> String {
+    let paths = dirs
+        .iter()
+        .map(|dir| super::profile::ps_single_quote(&dir.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("$paths = @({paths}); Add-MpPreference -ExclusionPath $paths -ErrorAction Stop")
+}
+
+/// Current Windows Defender exclusion paths, or `None` when Defender does not
+/// expose them (for example when a third-party antivirus is active).
+fn defender_exclusions() -> Option<Vec<String>> {
+    let script = "$ErrorActionPreference='SilentlyContinue'; $p = Get-MpPreference; if ($null -eq $p) { exit 4 }; Write-Output 'KOELSCH_DEFENDER_OK'; foreach ($x in @($p.ExclusionPath)) { if ($x) { Write-Output ('KOELSCH_PATH:' + $x) } }";
+    let output = command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    if !text.lines().any(|line| line.trim() == "KOELSCH_DEFENDER_OK") {
+        return None;
+    }
+    Some(
+        text.lines()
+            .filter_map(|line| line.trim().strip_prefix("KOELSCH_PATH:").map(str::to_owned))
+            .collect(),
+    )
 }
 
 fn pagefile_fix_script(sys_drive: &str) -> String {
@@ -661,6 +832,17 @@ pub(crate) fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
             Ok("koelsch.exe now runs on the High performance GPU.".into())
         }
         SetupFix::Shaders => crate::pcsetup::shaders::clean_shaders(config, root),
+        SetupFix::Defender => {
+            let dirs = defender_dirs(config, root);
+            if dirs.is_empty() {
+                bail!("No Koelsch folders to exclude.");
+            }
+            elevated_powershell(&defender_fix_script(&dirs))?;
+            Ok(
+                "Windows Defender folder exclusions added for the Koelsch install, cache and game folders."
+                    .into(),
+            )
+        }
     }
 }
 
@@ -677,8 +859,10 @@ mod tests {
             },
             gpu: format!("Card {id}"),
             vendor,
+            device_id: 0,
             vram: 8 << 30,
             umd,
+            probe: Default::default(),
         };
         let second = || card(2, 0x10de, Some((32u64 << 48) | (15 << 16) | 7242));
         let facts = adapter_facts(vec![card(1, 0x10de, None), second()], |luid| {
@@ -700,6 +884,30 @@ mod tests {
             let facts = adapter_facts(cards, |_| panic!("unexpected live query"));
             assert!(check_hags(&facts).is_none());
         }
+    }
+
+    #[test]
+    fn intel_rebar_guard_warns_only_for_arc_adapters_reporting_off() {
+        let mut facts = Facts {
+            vendor: 0x8086,
+            intel_arc: true,
+            ..Facts::default()
+        };
+        assert_eq!(check_intel_rebar(&facts).unwrap().status, Status::Info);
+        facts.intel_arc = false;
+        assert!(check_intel_rebar(&facts).is_none());
+        facts.intel_arc = true;
+        facts.intel_rebar = Some(true);
+        let on = check_intel_rebar(&facts).unwrap();
+        assert_eq!((on.status, on.fix), (Status::Ok, None));
+        facts.intel_rebar = Some(false);
+        let off = check_intel_rebar(&facts).unwrap();
+        assert_eq!((off.status, off.fix), (Status::Warn, None));
+        assert!(off.detail.contains("Resizable BAR"));
+        facts.vendor = 0x10de;
+        assert!(check_intel_rebar(&facts).is_none());
+        facts.vendor = 0x1002;
+        assert!(check_intel_rebar(&facts).is_none());
     }
 
     #[test]
@@ -794,5 +1002,55 @@ mod tests {
         let outer = elevated_powershell_command("Write-Host 'a' \u{2019}b");
         assert!(outer.contains("''a''"), "{outer}");
         assert!(outer.contains("\u{2019}\u{2019}b"), "{outer}");
+    }
+
+    #[test]
+    fn defender_check_detects_missing_folders_and_accepts_parent_exclusions() {
+        let dirs = vec![
+            PathBuf::from(r"C:\Games\Koelsch"),
+            PathBuf::from(r"D:\KoelschCache"),
+            PathBuf::from(r"E:\Games\LARP"),
+        ];
+        let partial = vec![
+            r"c:\games\koelsch\".to_owned(),
+            r"D:/KoelschCache".to_owned(),
+        ];
+        let check = defender_check(Some(&partial), &dirs).unwrap();
+        assert_eq!(check.id, "defender");
+        assert_eq!(check.status, Status::Warn);
+        assert_eq!(
+            check.fix.as_deref(),
+            Some("Add Windows Defender Folder Exclusion")
+        );
+        assert!(check.admin);
+        assert!(!check.reboot);
+        assert!(check.detail.contains(r"E:\Games\LARP"));
+
+        let covering = vec![
+            r"C:\Games".to_owned(),
+            r"D:\KoelschCache".to_owned(),
+            r"E:\".to_owned(),
+        ];
+        let covered = defender_check(Some(&covering), &dirs).unwrap();
+        assert_eq!((covered.status, covered.fix), (Status::Ok, None));
+
+        let unknown = defender_check(None, &dirs).unwrap();
+        assert_eq!((unknown.status, unknown.fix), (Status::Info, None));
+        assert!(defender_check(None, &[]).is_none());
+
+        let verbatim = vec![r"\\?\C:\Games".to_owned()];
+        assert_eq!(
+            defender_check(Some(&verbatim), &dirs[..1]).unwrap().status,
+            Status::Ok
+        );
+    }
+
+    #[test]
+    fn defender_fix_script_quotes_paths_and_escapes_unicode_quotes() {
+        let script = defender_fix_script(&[PathBuf::from(r"C:\Games\O'Brien\Koelsch")]);
+        assert!(script.contains(r"'C:\Games\O''Brien\Koelsch'"), "{script}");
+        assert!(script.contains("Add-MpPreference -ExclusionPath $paths"));
+        let unicode = defender_fix_script(&[PathBuf::from("C:\\x\u{2019}y")]);
+        assert!(unicode.contains("\u{2019}\u{2019}"), "{unicode}");
     }
 }

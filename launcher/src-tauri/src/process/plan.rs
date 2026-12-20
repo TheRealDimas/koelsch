@@ -110,6 +110,9 @@ pub(super) fn configure_for_vendor(
     if vendor_id != Some(0x1002) {
         config.launch.clear_amd();
     }
+    if vendor_id != Some(0x8086) {
+        config.launch.clear_intel();
+    }
     Ok(nvidia)
 }
 
@@ -177,7 +180,7 @@ pub(crate) fn export_playtest_plan() -> Result<()> {
     let config = Config::read_saved(Path::new(&args[0]))?.context("No saved settings")?;
     let hardware = crate::hardware::detect();
     let vendor = hardware.vendor_id.context("Unknown graphics adapter")?;
-    ensure!(matches!(vendor, 0x10de | 0x1002), "Unsupported vendor");
+    ensure!(matches!(vendor, 0x10de | 0x1002 | 0x8086), "Unsupported vendor");
     let command = |kind| -> Result<_> {
         let cmd = playtest_command(config.clone(), kind, vendor)?;
         let utf8 = |s: &std::ffi::OsStr| s.to_str().map(str::to_owned).context("Non-UTF8 plan");

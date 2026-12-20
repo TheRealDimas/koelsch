@@ -274,10 +274,12 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs run build }
 
-    # koelsch.exe: fat LTO and one codegen unit, as the published builds are.
+    # Both programs use x86-64-v3 (AVX2, FMA, BMI2). koelsch.exe also has fat
+    # LTO and one codegen unit, as the published builds are.
+    $simdFlags = '-C target-cpu=x86-64-v3 -C target-feature=+avx2,+fma,+bmi2'
     Invoke-Build $repo @{
         DXC = $dxc
-        RUSTFLAGS = '-C target-cpu=x86-64-v3'
+        RUSTFLAGS = $simdFlags
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'
@@ -287,7 +289,7 @@ if ($SkipBuild) {
 
     # Embed the web UI built above.
     Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
-        RUSTFLAGS = $null
+        RUSTFLAGS = $simdFlags
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $launcherTargetDir
         VODKA_BUILD_ID = $buildId
@@ -367,6 +369,21 @@ $zipName = "$package.zip"
 $setupName = 'KOELSCH-Setup.exe'
 $linuxName = 'koelsch-linux-x86_64.tar.gz'
 $dist = Join-Path $repo 'dist'
+# Crash diagnostics use the external PDBs; keep them beside the release files
+# and out of the shipped zip. Older toolchains may not emit one.
+$symbols = Join-Path $dist 'symbols'
+if (-not $SkipBuild -and (Test-Path -LiteralPath $symbols)) {
+    Remove-Item -LiteralPath $symbols -Recurse -Force
+}
+foreach ($pdb in @(
+    (Join-Path $TargetDir "$targetTriple\release\koelsch.pdb"),
+    (Join-Path $launcherTargetDir 'release\larp-launcher.pdb')
+)) {
+    if (Test-Path -LiteralPath $pdb -PathType Leaf) {
+        [void][IO.Directory]::CreateDirectory($symbols)
+        Copy-Item -LiteralPath $pdb -Destination (Join-Path $symbols (Split-Path -Leaf $pdb)) -Force
+    }
+}
 $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
 $payload = Join-Path $stage $package

@@ -406,6 +406,12 @@ pub(crate) struct Facts {
     /// NVIDIA's driver version (e.g. 572.16), from the user-mode driver version.
     #[cfg(windows)]
     pub(crate) nvidia_driver: Option<(u32, u32)>,
+    /// Intel Arc Resizable BAR state reported by the IGCL adapter probe.
+    #[cfg(windows)]
+    pub(crate) intel_rebar: Option<bool>,
+    /// The selected Intel adapter is an Arc GPU (not UHD/Iris integrated).
+    #[cfg(windows)]
+    pub(crate) intel_arc: bool,
     /// Hardware (non-software) adapters.
     #[cfg(windows)]
     pub(crate) adapters: usize,

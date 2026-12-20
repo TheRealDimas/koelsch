@@ -292,7 +292,7 @@ pub fn run(
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::modules::kernel::save_pipelines_on_console_close();
-    larp_hle::runtime::use_console_timers();
+    let _console_timers = larp_hle::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
     larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
     #[cfg(feature = "diagnostics")]
@@ -347,6 +347,8 @@ pub fn run(
         Ok(None) => {}
         Err(error) => tracing::warn!(%error, "texture prewarm: Detailed Texture Manifest not loaded"),
     }
+    // Keep critical shader/pipeline cache pages resident when RAM is plentiful.
+    larp_gpu::cache_residency::warm_cache(&cfg.cache_dir);
     crate::translate::activate_startup_journal(temp.with_file_name("crashes.log"))?;
     apply_denoiser_patches(&hash, image.base(), rr_at_start);
     crate::hooks::view_pool_free(&hash, image.base());
@@ -378,7 +380,7 @@ pub fn run(
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
     // SAFETY: imports are bound; from here on we run title code.
-    let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
+    let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_main_thread)? };
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;

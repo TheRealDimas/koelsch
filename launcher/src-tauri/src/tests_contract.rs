@@ -76,7 +76,7 @@ fn empty_config_has_the_windows_wire_defaults() {
         "theme": {"preset": "ember", "colors": {}},
         "library": [],
         "prewarmLevel": "complete", "prewarmAuto": false, "prewarmMode": "quiet",
-        "handheldChosen": false,
+        "handheldChosen": false, "cpuDefaultsApplied": false,
         "paths": {
             "gameDir": "", "larpExe": "", "dataDir": "", "cacheDir": "",
             "bindings": "", "shaderReplace": "", "modsDir": ""
@@ -105,6 +105,12 @@ fn empty_config_has_the_windows_wire_defaults() {
             "amdFsrFrameGen": false, "amdAntiLag2": false,
             "amdRayDenoiserVrs": false, "amdAgsWave64": false,
             "amdAgsDepthBoundsSam": false, "amdRgdCrashDiagnostics": false,
+            "intelXessAiUpscaling": false, "intelXessMultiFrameGeneration": false,
+            "intelXeLowLatency": false, "intelIgclRebarOptimization": false,
+            "intelXeWaveSimdScheduling": false, "intelVrsTier2ExecuteIndirect": false,
+            "intelDstorageXeDecompression": false,
+            "amdX3dPinning": false, "amdZenAvx512": false,
+            "intelHybridIsolation": false, "cpuBoostTimerLock": true,
             "handheldMode": false, "handheldProfile": "balanced"
         }
     }"#,
@@ -139,6 +145,32 @@ fn amd_toggles_round_trip_through_config() {
     }
     let loaded: Config = serde_json::from_value(saved).unwrap();
     assert_eq!(loaded, config);
+}
+
+#[test]
+fn intel_toggles_round_trip_through_config() {
+    let mut config = Config::default();
+    config.launch.intel_xess_ai_upscaling = true;
+    config.launch.intel_xess_multi_frame_generation = true;
+    config.launch.intel_xe_low_latency = true;
+    config.launch.intel_igcl_rebar_optimization = true;
+    config.launch.intel_xe_wave_simd_scheduling = true;
+    config.launch.intel_vrs_tier2_execute_indirect = true;
+    config.launch.intel_dstorage_xe_decompression = true;
+    let saved = to_value(&config).unwrap();
+    for key in [
+        "intelXessAiUpscaling", "intelXessMultiFrameGeneration", "intelXeLowLatency",
+        "intelIgclRebarOptimization", "intelXeWaveSimdScheduling",
+        "intelVrsTier2ExecuteIndirect", "intelDstorageXeDecompression",
+    ] {
+        assert_eq!(saved["launch"][key], true, "{key}");
+    }
+    let loaded: Config = serde_json::from_value(saved).unwrap();
+    assert_eq!(loaded, config);
+    let mut cleared = config.clone();
+    cleared.launch.clear_intel();
+    assert!(!cleared.launch.intel_xess_ai_upscaling);
+    assert!(!cleared.launch.intel_dstorage_xe_decompression);
 }
 
 #[test]

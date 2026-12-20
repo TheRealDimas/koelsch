@@ -392,7 +392,17 @@ pub mod dstorage {
 
     /// Loads the first runtime that exports a DirectStorage entry point.
     pub fn load() -> Option<DStorageApi> {
-        for &name in DLL_NAMES {
+        load_from(DLL_NAMES)
+    }
+
+    /// Intel Arc path: Microsoft DirectStorage first (GPU compute
+    /// decompression through the Xe compute engine), never NVIDIA RTX IO.
+    pub fn load_xe() -> Option<DStorageApi> {
+        load_from(&["dstorage.dll", "dstoragecore.dll"])
+    }
+
+    fn load_from(names: &[&'static str]) -> Option<DStorageApi> {
+        for &name in names {
             let Some((module, library)) = load_module(&[name], Some("LARP_RTXIO_PATH")) else {
                 continue;
             };
@@ -516,21 +526,30 @@ pub fn aftermath_library_present() -> bool {
 }
 
 /// Logs which optional RTX runtimes are available. Called once before the
-/// first NVIDIA host device is made. Missing libraries are normal and never
-/// stop the game from starting. No NVIDIA runtime is loaded unless the
-/// selected host adapter is NVIDIA.
-fn should_probe(nvidia: bool, handheld: bool) -> bool {
-    nvidia || handheld
+/// first NVIDIA host device is made, and on Intel Arc after the host device
+/// and IGCL probe are ready. Missing libraries are normal and never stop the
+/// game from starting. No NVIDIA runtime is loaded on a non-NVIDIA adapter.
+fn should_probe(nvidia: bool, handheld: bool, intel_dstorage: bool) -> bool {
+    nvidia || handheld || intel_dstorage
 }
 
 pub fn probe() {
     let nvidia = crate::vendor::on_nvidia();
+    let intel = crate::vendor::on_intel();
     let handheld = std::env::var_os("LARP_HANDHELD")
         .is_some_and(|value| value == "1");
+    let intel_dstorage = crate::intel::dstorage_xe_requested();
     // DirectStorage / RTX IO is an explicit opt-in on non-NVIDIA adapters.
-    let rtx_io_requested = handheld
-        || std::env::var_os("LARP_RTX_IO").is_some_and(|value| !value.is_empty());
-    if !should_probe(nvidia, handheld) && !rtx_io_requested {
+    // On an Intel host only the Microsoft DirectStorage Xe path may load;
+    // NVIDIA RTX IO is never probed on Intel adapters.
+    let rtx_io_requested = if intel {
+        intel_dstorage
+    } else {
+        handheld
+            || intel_dstorage
+            || std::env::var_os("LARP_RTX_IO").is_some_and(|value| !value.is_empty())
+    };
+    if !should_probe(nvidia, handheld && !intel, intel_dstorage) && !rtx_io_requested {
         return;
     }
     static ONCE: OnceLock<()> = OnceLock::new();
@@ -556,11 +575,20 @@ pub fn probe() {
             }
         }
 
-        let rtx_io = handheld
-            || crate::nvidia::env_or_active("LARP_RTX_IO", false, crate::nvidia::Switch::RtxIo);
+        let rtx_io = if intel {
+            intel_dstorage
+        } else {
+            handheld
+                || intel_dstorage
+                || crate::nvidia::env_or_active("LARP_RTX_IO", false, crate::nvidia::Switch::RtxIo)
+        };
         if !rtx_io {
             tracing::debug!("RTX runtime: RTX IO / DirectStorage disabled by setting");
-        } else if let Some(api) = dstorage::load() {
+        } else if let Some(api) = if intel_dstorage {
+            dstorage::load_xe()
+        } else {
+            dstorage::load()
+        } {
             // Zero-initialized configuration selects the SDK defaults and
             // leaves the GPU decompression path enabled.
             let configuration = DStorageConfiguration::default();
@@ -574,8 +602,15 @@ pub fn probe() {
                     get_factory = api.get_factory.is_some(),
                     create_codec = api.create_compression_codec.is_some(),
                     handheld = handheld,
+                    intel_xe = intel_dstorage,
                     "RTX runtime: RTX IO / DirectStorage configured with GPU decompression enabled; compressed texture chunks use priority scheduling with CPU worker fallback"
                 );
+                if intel_dstorage {
+                    tracing::info!(
+                        library = api.library,
+                        "DirectStorage Xe: GPU compute decompression enabled on Intel Arc"
+                    );
+                }
             } else {
                 tracing::warn!(
                     library = api.library,
@@ -584,8 +619,13 @@ pub fn probe() {
                 );
             }
         } else {
+            let candidates = if intel_dstorage {
+                "dstorage.dll, dstoragecore.dll".to_owned()
+            } else {
+                dstorage::DLL_NAMES.join(", ")
+            };
             tracing::debug!(
-                candidates = dstorage::DLL_NAMES.join(", "),
+                candidates = candidates.as_str(),
                 "RTX runtime: RTX IO / DirectStorage not found"
             );
         }
@@ -645,10 +685,11 @@ mod tests {
     }
 
     #[test]
-    fn handheld_probes_directstorage_without_nvidia() {
-        assert!(should_probe(true, false));
-        assert!(should_probe(false, true));
-        assert!(!should_probe(false, false));
+    fn handheld_and_intel_probe_directstorage_without_nvidia() {
+        assert!(should_probe(true, false, false));
+        assert!(should_probe(false, true, false));
+        assert!(should_probe(false, false, true));
+        assert!(!should_probe(false, false, false));
     }
 
     #[test]

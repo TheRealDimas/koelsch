@@ -134,17 +134,21 @@ fn asked_upscaler() -> u32 {
             crate::amd::fsr_frame_generation_enabled(),
             ready(DLSS),
             ready(FSR),
+            crate::intel::xess_upscaling_requested() && ready(XESS),
         ),
         u if ready(u) => u,
         _ => OWN,
     }
 }
 
-/// The default upscaler: AMD's launcher switch prefers FSR when its runtime
-/// is ready, else the existing DLSS-then-FSR order. An explicit setting still
-/// wins in [`asked_upscaler`].
-fn default_upscaler(amd_fsr: bool, dlss_ready: bool, fsr_ready: bool) -> u32 {
-    if amd_fsr && fsr_ready {
+/// The default upscaler: Intel Arc's XeSS switch prefers XeSS when its
+/// runtime is ready, else AMD's launcher switch prefers FSR when ready, else
+/// the existing DLSS-then-FSR order. An explicit setting still wins in
+/// [`asked_upscaler`].
+fn default_upscaler(amd_fsr: bool, dlss_ready: bool, fsr_ready: bool, intel_xess: bool) -> u32 {
+    if intel_xess {
+        XESS
+    } else if amd_fsr && fsr_ready {
         FSR
     } else if dlss_ready {
         DLSS
@@ -2749,14 +2753,15 @@ mod tests {
     }
 
     #[test]
-    fn amd_fsr_switch_prefers_fsr_only_when_its_runtime_is_ready() {
-        use super::{DLSS, FSR, OWN, default_upscaler};
-        assert_eq!(default_upscaler(true, true, true), FSR);
-        assert_eq!(default_upscaler(true, true, false), DLSS);
-        assert_eq!(default_upscaler(true, false, false), OWN);
-        assert_eq!(default_upscaler(false, true, true), DLSS);
-        assert_eq!(default_upscaler(false, false, true), FSR);
-        assert_eq!(default_upscaler(false, false, false), OWN);
+    fn amd_fsr_and_intel_xess_switches_prefer_their_ready_runtime() {
+        use super::{DLSS, FSR, OWN, XESS, default_upscaler};
+        assert_eq!(default_upscaler(false, true, true, true), XESS);
+        assert_eq!(default_upscaler(true, true, true, false), FSR);
+        assert_eq!(default_upscaler(true, true, false, false), DLSS);
+        assert_eq!(default_upscaler(true, false, false, false), OWN);
+        assert_eq!(default_upscaler(false, true, true, false), DLSS);
+        assert_eq!(default_upscaler(false, false, true, false), FSR);
+        assert_eq!(default_upscaler(false, false, false, false), OWN);
     }
 
     /// Each mode's render width on the title's grid, at the common output

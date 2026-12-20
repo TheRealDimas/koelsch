@@ -17,6 +17,7 @@ type Views = {
   drawSettingsTabContent(): void
   syncSettingsCounts(): void
   refreshSettingsViewPreservingFocus(): void
+  updateOptimizerCards(): void
 }
 
 let views: Views

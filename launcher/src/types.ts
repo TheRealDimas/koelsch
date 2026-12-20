@@ -17,7 +17,7 @@ export type Language =
   | 'ko'
 export type Tab = 'Play' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
-export type SettingsTab = 'graphics' | 'upscaling' | 'nvidia' | 'amd' | 'quality' | 'effects' | 'keybinds' | 'controller' | 'game' | 'folders' | 'advanced' | 'experimental'
+export type SettingsTab = 'graphics' | 'upscaling' | 'nvidia' | 'amd' | 'intel' | 'quality' | 'effects' | 'keybinds' | 'controller' | 'game' | 'folders' | 'advanced' | 'experimental'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
@@ -118,6 +118,17 @@ export interface LaunchOptions {
   amdAgsWave64: boolean
   amdAgsDepthBoundsSam: boolean
   amdRgdCrashDiagnostics: boolean
+  intelXessAiUpscaling: boolean
+  intelXessMultiFrameGeneration: boolean
+  intelXeLowLatency: boolean
+  intelIgclRebarOptimization: boolean
+  intelXeWaveSimdScheduling: boolean
+  intelVrsTier2ExecuteIndirect: boolean
+  intelDstorageXeDecompression: boolean
+  amdX3dPinning: boolean
+  amdZenAvx512: boolean
+  intelHybridIsolation: boolean
+  cpuBoostTimerLock: boolean
   handheldMode: boolean
   handheldProfile: 'balanced' | 'battery-saver' | 'plugged-in'
 }
@@ -162,13 +173,25 @@ export interface PlatformFacts {
   messages: [string, string][]
 }
 
+export type OptimizerTier = 'low' | 'mid' | 'high'
+export type OptimizerMode = '' | OptimizerTier | 'custom'
+
+export interface OptimizerState {
+  mode: OptimizerMode
+  baseTier: '' | OptimizerTier
+  prewarmVramPercent: number | null
+  ramTextureStaging: boolean | null
+  customName: string | null
+}
+
 export interface Config {
   linux?: LinuxOptions
   rememberWindowState: boolean
   paths: Paths
   launch: LaunchOptions
   activeProfile: string
-  profiles: Record<string, { launch: LaunchOptions; settings: Values }>
+  profiles: Record<string, { launch: LaunchOptions; settings: Values; optimizer?: OptimizerState }>
+  optimizer?: OptimizerState
   theme: Theme
   language: Language
   library?: GameCopy[]
@@ -176,6 +199,7 @@ export interface Config {
   prewarmAuto?: boolean
   prewarmMode?: 'gentle' | 'quiet' | 'fast'
   handheldChosen?: boolean
+  cpuDefaultsApplied?: boolean
 }
 
 export interface Definition {
@@ -239,6 +263,36 @@ export interface Hardware {
   thermalC?: number
   apuWatts?: number
   memoryBytes?: number
+  availableMemoryBytes?: number
+  physicalCores?: number
+  deviceId?: number
+  raytracingTier?: string
+  enhancedBarriers?: boolean
+  rebarActive?: boolean
+  samActive?: boolean
+  nvapiGeneration?: string
+  agsGeneration?: string
+  shaderCores?: number
+  rtCores?: number
+  gameDriveType?: string
+  cacheDriveType?: string
+  tier?: OptimizerTier
+  tierReason?: string
+  vramSafeLimitBytes?: number
+  cpuVendor?: 'amd' | 'intel' | 'other'
+  cpuModel?: string
+  cpuZen?: number
+  cpuX3d?: boolean
+  cpuDualCcd?: boolean
+  cpuAvx512?: boolean
+  cpuAvx2?: boolean
+  cpuVnni?: boolean
+  cpuHybrid?: boolean
+  cpuThreadDirector?: boolean
+  cpuPCores?: number
+  cpuECores?: number
+  cpuPMask?: string
+  cpuEMask?: string
 }
 
 export interface ProcessStatus {

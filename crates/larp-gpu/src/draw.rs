@@ -12440,6 +12440,15 @@ impl State {
             }
             self.sent.forget(true, param);
         } else {
+            if crate::vendor::on_intel_arc() {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!(
+                        hardware = crate::intel::hardware_execute_indirect(),
+                        "Intel Arc: ExecuteIndirect uses the hardware dispatch path"
+                    );
+                });
+            }
             unsafe {
                 list.list.ExecuteIndirect(
                     signature,

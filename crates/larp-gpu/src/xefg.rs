@@ -174,7 +174,16 @@ fn asked() -> u32 {
             .ok()
             .filter(|n| (2..=4).contains(n))
             .unwrap_or(0),
-        _ => crate::dlssfg::asked_xess_multiplier(),
+        _ => {
+            let selected = crate::dlssfg::asked_xess_multiplier();
+            if selected > 0 {
+                selected
+            } else if crate::intel::xess_mfg_requested() {
+                2
+            } else {
+                0
+            }
+        }
     })
 }
 
@@ -349,6 +358,10 @@ struct Running {
     tagged: bool,
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
+    /// The frame id whose simulation start/end marker was already sent by
+    /// the simulation/input tick hooks (or by `tag` as a fallback).
+    sim_started: Option<u32>,
+    sim_ended: Option<u32>,
     meter: Meter,
 }
 
@@ -495,7 +508,13 @@ fn build(
     let latency = Owned(xell, api.xell_destroy);
     // SAFETY: XeLL owns a live context. Bit zero enables latency reduction.
     checked("XeLL sleep mode", unsafe {
-        (api.xell_sleep_mode)(xell, &SleepParams { minimum_interval_us: 0, bits: 1 })
+        (api.xell_sleep_mode)(
+            xell,
+            &SleepParams {
+                minimum_interval_us: 0,
+                bits: u32::from(crate::intel::xell_latency_reduction()),
+            },
+        )
     })?;
     let mut fg = null_mut();
     // SAFETY: as above.
@@ -554,7 +573,7 @@ fn build(
     );
     let running = Running {
         fg: generation.transfer(), xell: latency.transfer(), id: 0, flags, enabled: false,
-        tagged: false, slept: None, meter: Meter::new(),
+        tagged: false, slept: None, sim_started: None, sim_ended: None, meter: Meter::new(),
     };
     Ok((swap_chain, running, interpolated + 1))
 }
@@ -590,11 +609,20 @@ pub(crate) fn tag(
     let api = api()?;
     let id = r.id;
     sleep(api, r);
-    // SAFETY: a live XeLL context; markers of the frame's id.
+    // SAFETY: a live XeLL context; markers of the frame's id. The simulation
+    // markers come from the input/simulation tick hooks when those ran; they
+    // are sent here only as a fallback (for example while a loading screen
+    // presents without a simulation tick).
     unsafe {
-        for marker in [XELL_SIMULATION_START, XELL_SIMULATION_END, XELL_RENDERSUBMIT_START] {
-            (api.xell_marker)(r.xell, id, marker);
+        if r.sim_started != Some(id) {
+            (api.xell_marker)(r.xell, id, XELL_SIMULATION_START);
+            r.sim_started = Some(id);
         }
+        if r.sim_ended != Some(id) {
+            (api.xell_marker)(r.xell, id, XELL_SIMULATION_END);
+            r.sim_ended = Some(id);
+        }
+        (api.xell_marker)(r.xell, id, XELL_RENDERSUBMIT_START);
     }
     r.tagged = false;
     let Some(input) = crate::dlssfg::take_for_xefg() else {
@@ -667,6 +695,9 @@ fn claim_sleep(slept: &mut Option<u32>, id: u32) -> bool {
 
 /// XeLL's wait before the frame of `r.id`, once per id: the first XeLL call with a new id while latency reduction is on.
 fn sleep(api: &Api, r: &mut Running) {
+    if !crate::intel::xell_latency_reduction() {
+        return;
+    }
     if claim_sleep(&mut r.slept, r.id) {
         let started = std::time::Instant::now();
         // SAFETY: a live XeLL context.
@@ -677,6 +708,34 @@ fn sleep(api: &Api, r: &mut Running) {
         let ms = started.elapsed().as_secs_f32() * 1000.0;
         r.meter.sleep_ms += f64::from(ms);
         r.meter.sleep_longest_ms = r.meter.sleep_longest_ms.max(ms);
+    }
+}
+
+/// The simulation/input poll begins: XeLL wait and simulation-start marker
+/// for the current frame, once per frame id.
+pub fn tick_begin() {
+    let mut running = held();
+    let Some(r) = running.as_mut() else { return };
+    let Some(api) = api() else { return };
+    let id = r.id;
+    sleep(api, r);
+    if r.sim_started != Some(id) {
+        // SAFETY: a live XeLL context and the current frame's id.
+        unsafe { (api.xell_marker)(r.xell, id, XELL_SIMULATION_START) };
+        r.sim_started = Some(id);
+    }
+}
+
+/// The simulation/input poll ends: simulation-end marker for this frame.
+pub fn tick_end() {
+    let mut running = held();
+    let Some(r) = running.as_mut() else { return };
+    let Some(api) = api() else { return };
+    let id = r.id;
+    if r.sim_ended != Some(id) {
+        // SAFETY: a live XeLL context and the current frame's id.
+        unsafe { (api.xell_marker)(r.xell, id, XELL_SIMULATION_END) };
+        r.sim_ended = Some(id);
     }
 }
 
@@ -718,6 +777,8 @@ pub(crate) fn after_present() {
         (api.last_status)(r.fg, &mut status);
     }
     r.id = r.id.wrapping_add(1);
+    r.sim_started = None;
+    r.sim_ended = None;
     r.meter.presented(status.frames_presented);
     // The next frame starts here on the presenting thread: XeLL's wait for it.
     sleep(api, r);

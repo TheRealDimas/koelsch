@@ -867,6 +867,8 @@ mod kernels {
         #[cfg(target_arch = "x86_64")]
         avx2_fma: bool,
         #[cfg(target_arch = "x86_64")]
+        avx512: bool,
+        #[cfg(target_arch = "x86_64")]
         pcm: Pcm,
     }
 
@@ -893,9 +895,15 @@ mod kernels {
             } else {
                 Pcm::Sse2 // Baseline on x86-64.
             };
+            #[cfg(target_arch = "x86_64")]
+            let avx2_fma = pcm == Pcm::Avx2 && is_x86_feature_detected!("fma");
             Self {
                 #[cfg(target_arch = "x86_64")]
-                avx2_fma: pcm == Pcm::Avx2 && is_x86_feature_detected!("fma"),
+                avx2_fma,
+                #[cfg(target_arch = "x86_64")]
+                avx512: _setting.map(str::trim) != Some("0")
+                    && avx2_fma
+                    && crate::cpu::amd_avx512_active(),
                 #[cfg(target_arch = "x86_64")]
                 pcm,
             }
@@ -907,9 +915,22 @@ mod kernels {
         }
 
         #[cfg(all(test, target_arch = "x86_64"))]
+        pub(super) fn uses_avx512(self) -> bool {
+            self.avx512
+        }
+
+        #[cfg(all(test, target_arch = "x86_64"))]
+        pub(super) fn avx512_test() -> Self {
+            let mut kernels = Self::select(Some("1"));
+            kernels.avx512 = kernels.avx2_fma && is_x86_feature_detected!("avx512f");
+            kernels
+        }
+
+        #[cfg(all(test, target_arch = "x86_64"))]
         pub(super) fn sse2() -> Self {
             Self {
                 avx2_fma: false,
+                avx512: false,
                 pcm: Pcm::Sse2,
             }
         }
@@ -937,6 +958,11 @@ mod kernels {
 
         pub(super) fn late_stages(self, plan: &Rotations, re: &mut [f64], im: &mut [f64]) {
             #[cfg(target_arch = "x86_64")]
+            if self.avx512 {
+                // SAFETY: select checked AVX-512 support before enabling this path.
+                return unsafe { fft_avx512(plan, re, im) };
+            }
+            #[cfg(target_arch = "x86_64")]
             if self.avx2_fma {
                 // SAFETY: select checked both features before enabling this path.
                 return unsafe { fft_avx2(plan, re, im) };
@@ -945,6 +971,11 @@ mod kernels {
         }
 
         pub(super) fn window_overlap(self, block: &mut [f32], window: &[f32]) {
+            #[cfg(target_arch = "x86_64")]
+            if self.avx512 {
+                // SAFETY: AVX-512 support was checked by select.
+                return unsafe { window_avx512(block, window) };
+            }
             #[cfg(target_arch = "x86_64")]
             if self.avx2_fma {
                 // SAFETY: same feature check as for the FFT.
@@ -1072,6 +1103,80 @@ mod kernels {
                 }
             }
         });
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    unsafe fn fft_avx512(plan: &Rotations, re: &mut [f64], im: &mut [f64]) {
+        plan.late_stages(re, im, |ar, ai, br, bi, wr, wi| {
+            for (((((ar, ai), br), bi), wr), wi) in ar
+                .chunks_exact_mut(8)
+                .zip(ai.chunks_exact_mut(8))
+                .zip(br.chunks_exact_mut(8))
+                .zip(bi.chunks_exact_mut(8))
+                .zip(wr.chunks_exact(8))
+                .zip(wi.chunks_exact(8))
+            {
+                // SAFETY: each chunk contains exactly eight doubles, and
+                // the mutable halves are disjoint. No alignment required.
+                unsafe {
+                    let a = _mm512_loadu_pd(ar.as_ptr());
+                    let b = _mm512_loadu_pd(ai.as_ptr());
+                    let c = _mm512_loadu_pd(br.as_ptr());
+                    let d = _mm512_loadu_pd(bi.as_ptr());
+                    let r = _mm512_loadu_pd(wr.as_ptr());
+                    let i = _mm512_loadu_pd(wi.as_ptr());
+                    // Preserve exact scalar f64 rounding across multiply and add/sub.
+                    let tr = _mm512_sub_pd(_mm512_mul_pd(c, r), _mm512_mul_pd(d, i));
+                    let ti = _mm512_add_pd(_mm512_mul_pd(c, i), _mm512_mul_pd(d, r));
+                    _mm512_storeu_pd(br.as_mut_ptr(), _mm512_sub_pd(a, tr));
+                    _mm512_storeu_pd(bi.as_mut_ptr(), _mm512_sub_pd(b, ti));
+                    _mm512_storeu_pd(ar.as_mut_ptr(), _mm512_add_pd(a, tr));
+                    _mm512_storeu_pd(ai.as_mut_ptr(), _mm512_add_pd(b, ti));
+                }
+            }
+            // Stage length 8 has four points per half; keep that small
+            // stage scalar just as the AVX2 path does.
+            let len = ar.len().min(ai.len()).min(br.len()).min(bi.len());
+            if len % 8 != 0 {
+                super::butterfly_block(ar, ai, br, bi, wr, wi);
+            }
+        });
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    unsafe fn window_avx512(block: &mut [f32], window: &[f32]) {
+        let half = block.len() / 2;
+        let (left, right) = block[..2 * half].split_at_mut(half);
+        let (wl, wr) = window[..2 * half].split_at(half);
+        let reverse = _mm512_setr_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+        for (((l, r), wi), wj) in left
+            .chunks_exact_mut(16)
+            .zip(right.rchunks_exact_mut(16))
+            .zip(wl.chunks_exact(16))
+            .zip(wr.rchunks_exact(16))
+        {
+            // SAFETY: four full 16-float chunks, disjoint outputs,
+            // unaligned loads and stores. Read both sides before writing.
+            unsafe {
+                let a = _mm512_loadu_ps(l.as_ptr());
+                let b = _mm512_permutexvar_ps(reverse, _mm512_loadu_ps(r.as_ptr()));
+                let i = _mm512_loadu_ps(wi.as_ptr());
+                let j = _mm512_permutexvar_ps(reverse, _mm512_loadu_ps(wj.as_ptr()));
+                // Preserve scalar f32 rounding immediately before PCM conversion.
+                let lo = _mm512_sub_ps(_mm512_mul_ps(a, j), _mm512_mul_ps(b, i));
+                let hi = _mm512_add_ps(_mm512_mul_ps(a, i), _mm512_mul_ps(b, j));
+                _mm512_storeu_ps(l.as_mut_ptr(), lo);
+                _mm512_storeu_ps(r.as_mut_ptr(), _mm512_permutexvar_ps(reverse, hi));
+            }
+        }
+        // Unpaired edges stay scalar, just as in the AVX2 path.
+        if !half.is_multiple_of(16) {
+            let done = half / 16 * 16;
+            let middle = done..2 * half - done;
+            super::window_overlap(&mut block[middle.clone()], &window[middle]);
+        }
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1975,6 +2080,29 @@ mod tests {
                     (sample - expected as f32 * scale).abs() < 1e-5,
                     "n={n}, sample={j}"
                 );
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx512_imdct_matches_scalar_and_avx2_when_supported() {
+        let kernels = Kernels::avx512_test();
+        if !kernels.uses_avx512() {
+            return;
+        }
+        let scalar = Kernels::select(Some("0"));
+        for n in [128, 256, 512] {
+            let input: Vec<_> = (0..n)
+                .map(|i| ((i * 19 + 3) as f32 * 0.0431).sin())
+                .collect();
+            let mut want = vec![0.0; n];
+            let mut got = vec![0.0; n];
+            let scale = 0.125;
+            imdct_half(&input, &mut want, scale, scalar, &mut [[0.0; FRAME_SAMPLES / 2]; 2]);
+            imdct_half(&input, &mut got, scale, kernels, &mut [[0.0; FRAME_SAMPLES / 2]; 2]);
+            for (j, (a, b)) in want.iter().zip(&got).enumerate() {
+                assert!((a - b).abs() < 1e-5, "n={n} sample {j}: {a} vs {b}");
             }
         }
     }

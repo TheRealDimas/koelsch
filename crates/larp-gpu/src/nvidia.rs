@@ -3,8 +3,10 @@
 //! The options are read once at startup by `larp-hle::settings::load`,
 //! where each supported option asks [`ask`] for the value of this run.
 //! Raw `LARP_*` environment overrides keep their place: the consumers read
-//! them first, then these values. A switch left at default is `None` and
-//! leaves the adapter's normal path alone.
+//! them first, then these values. Async Queue Priority is the exception: the
+//! F10/file choice overrides the launcher's `LARP_ASYNC_PRIORITY`, which is
+//! used only when the setting is left at default. A switch left at default is
+//! `None` and leaves the adapter's normal path alone.
 
 use std::sync::atomic::{AtomicI8, Ordering};
 
@@ -144,6 +146,19 @@ pub fn active(switch: Switch) -> Option<bool> {
 /// Raw environment override first, then F10/file on an NVIDIA host.
 pub(crate) fn env_or_active(var: &str, auto: bool, switch: Switch) -> bool {
     env_value(var, auto).or_else(|| active(switch)).unwrap_or(false)
+}
+
+/// The launcher's `LARP_ASYNC_PRIORITY` value, if set and valid.
+pub fn async_priority_launcher_default() -> Option<bool> {
+    env_value("LARP_ASYNC_PRIORITY", false)
+}
+
+/// Async queue priority: the F10/file choice first, else the launcher's raw
+/// `LARP_ASYNC_PRIORITY`. Default lets the launcher decide; On or Off overrides it.
+pub fn async_priority_requested() -> bool {
+    configured(Switch::AsyncPriority)
+        .or_else(async_priority_launcher_default)
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

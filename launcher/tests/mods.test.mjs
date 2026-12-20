@@ -58,7 +58,7 @@ test('busy state prevents changes but leaves browsing and refresh available', ()
 })
 
 const packages = ['agility', 'sdl', 'dlss', 'dlss-int8', 'dlss-rr', 'dlss-latewarp', 'streamline', 'mfg', 'fsr',
-  'amd-fidelityfx', 'amd-antilag2', 'amd-ags-rgd', 'xess']
+  'amd-fidelityfx', 'amd-antilag2', 'amd-ags-rgd', 'xess', 'intel-igcl']
   .map(id => ({ id, status: 'Verified' }))
 const settings = { upscaler: 'default', generator: 'default', generation: 'off', int8: false, rr: 'off', unlocker: false, frameWarp: 'off' }
 test('only recommend packages needed by the selected GPU and features', () => {
@@ -66,7 +66,10 @@ test('only recommend packages needed by the selected GPU and features', () => {
   assert.deepEqual(plan(0x1002), ['agility', 'sdl', 'fsr', 'amd-fidelityfx', 'amd-antilag2', 'amd-ags-rgd'])
   assert.deepEqual(plan(0x1002, { upscaler: 'dlss', generator: 'dlss', generation: '2x', unlocker: true, frameWarp: 'on' }),
     ['agility', 'sdl', 'fsr', 'amd-fidelityfx', 'amd-antilag2', 'amd-ags-rgd'])
-  assert.deepEqual(plan(0x8086, { upscaler: 'xess' }), ['agility', 'sdl', 'xess'])
+  const intelArc = { vendorId: 0x8086, deviceId: 0xE20B, gpu: 'Intel(R) Arc(TM) B580 Graphics' }
+  assert.deepEqual(runtimePlan(packages, intelArc, { ...settings, upscaler: 'xess' }).recommended.map(p => p.id), ['agility', 'sdl', 'xess', 'intel-igcl'])
+  assert.deepEqual(runtimePlan(packages, intelArc, settings).recommended.map(p => p.id), ['agility', 'sdl', 'xess', 'intel-igcl'])
+  assert.deepEqual(runtimePlan(packages, { vendorId: 0x8086, deviceId: 0x9A49, gpu: 'Intel(R) Iris(R) Xe Graphics' }, settings).recommended.map(p => p.id), ['agility', 'sdl', 'fsr'])
   assert.deepEqual(plan(0x10de, { upscaler: 'off' }), ['agility', 'sdl'])
   assert.deepEqual(plan(0x10de, { rr: 'on', int8: true, frameWarp: 'on', generation: '3x', unlocker: true }),
     ['agility', 'sdl', 'dlss', 'dlss-int8', 'dlss-rr', 'dlss-latewarp', 'streamline', 'mfg'])

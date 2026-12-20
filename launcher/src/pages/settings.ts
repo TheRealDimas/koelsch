@@ -4,6 +4,7 @@ import { fitBadges, icons, launchFields, settingsTabs } from '../controls'
 import { currentFit, renderFitBar } from '../vram-fit'
 import { setNotice, updateSyncPill } from '../feedback'
 import { t } from '../i18n'
+import { markOptimizerCustom } from '../optimizer-core'
 import { flushSettingWrites, saveConfig } from '../persistence'
 import {
   el, focusPath, formatChoiceLabel, formatSliderReadout, launchChoiceLabel, matchesVendorTab, replaceContent, settingValue, tx,
@@ -70,6 +71,7 @@ function refreshSettingsViewPreservingFocus(): void {
 
 function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean | number | null): void {
   Object.assign(state.config.launch, { [key]: value })
+  if (typeof markOptimizerCustom === 'function') markOptimizerCustom()
   const field = launchFields.find(f => f.key === key)
   const label = key === 'resolution' ? t('Resolution') : t(field?.label ?? key)
   const choice = field?.choices?.find(([id]) => id === String(value))
@@ -269,6 +271,7 @@ export function selectSettingsSection(section: SettingsTab, selectTab: (tab: 'Se
   state.capturingBind = null
   state.search = ''
   state.changedOnly = false
+  state.settingsTabUserChosen = true
   state.settingsTab = path ? 'folders' : section
   if (state.tab === 'Settings') drawSettingsTabContent()
   else selectTab('Settings')

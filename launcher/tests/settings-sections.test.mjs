@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { launcherScript, statements } from './launcher-source.mjs'
 import {
-  amdFields, dualsenseFields, friendlyDescriptions, launchFields, nvidiaFields, pathFields, percentageKeys, percentageSlider,
+  amdFields, dualsenseFields, friendlyDescriptions, intelFields, launchFields, nvidiaFields, pathFields, percentageKeys, percentageSlider,
   segmentedTitleControls, titleRowOverrides, titleSwitchOff,
 } from '../src/controls.ts'
 import { LAUNCHER_LANGUAGES, setLanguage, t } from '../src/i18n.ts'
@@ -35,7 +35,7 @@ const definitions = [
 
 test('each editable launcher, title, path and binding setting has exactly one section', () => {
   const sections = settingsSections(definitions)
-  assert.equal(sections.length, 12)
+  assert.equal(sections.length, 13)
   assert.equal(raw.length, 81)
   assert.deepEqual(sections.find(s => s.id === 'experimental').keys, raw.map(m => m[1]))
   const actions = [...bindings.match(/const ACTION_KEYS:[^=]+= &(\[[^;]+\]);/)[1].matchAll(/"(\w+)"/g)].map(m => m[1])
@@ -126,6 +126,58 @@ test('AMD Radeon lists all six feature switches with their plain-English explana
     assert.equal(field.label, label, key)
     assert.equal(field.description, description, key)
   }
+})
+
+test('Intel Arc lists all 7 feature switches with their explanations', () => {
+  const intel = settingsSections(definitions).find(s => s.id === 'intel')
+  assert.equal(intel.label, 'Intel Arc')
+  assert.deepEqual(intel.keys, intelFields)
+  const expected = [
+    ['intelXessAiUpscaling', 'Intel XeSS AI Upscaling (XMX)', 'Uses Arc XMX matrix cores to reconstruct sharp high-resolution frames from lower internal resolutions.'],
+    ['intelXessMultiFrameGeneration', 'Intel XeSS Multi-Frame Generation (2×–4×)', 'Generates up to 3 extra frames per rendered frame on Arc GPUs for smoother motion.'],
+    ['intelXeLowLatency', 'Intel Xe Low Latency (XeLL)', 'Synchronizes CPU input polling with GPU rendering to cut controller and mouse lag.'],
+    ['intelIgclRebarOptimization', 'IGCL Driver & ReBAR Heap Optimization', 'Maps unified console memory straight into Arc VRAM via Resizable BAR and warns if ReBAR is off.'],
+    ['intelXeWaveSimdScheduling', 'Xe-Core Wave & SIMD Shader Scheduling', 'Tunes translated Xbox shaders for Intel Xe SIMD lanes to prevent register spills and stutters.'],
+    ['intelVrsTier2ExecuteIndirect', 'Arc Hardware VRS Tier 2 & ExecuteIndirect', 'Uses hardware variable-rate shading and GPU indirect draw dispatch to boost FPS in dense scenes.'],
+    ['intelDstorageXeDecompression', 'DirectStorage GPU Decompression (Xe Compute)', 'Decompresses game assets on Arc compute units to eliminate fast-driving texture pop-in.'],
+  ]
+  assert.deepEqual(intel.keys, expected.map(([key]) => key))
+  for (const [key, label, description] of expected) {
+    const field = launchFields.find(f => f.key === key)
+    assert.equal(field.control, 'toggle', key)
+    assert.equal(field.tab, 'intel', key)
+    assert.equal(field.label, label, key)
+    assert.equal(field.description, description, key)
+  }
+})
+
+test('Intel launch toggles save their boolean state and flash label', () => {
+  const names = ['handleLaunchInput', 'setLaunchOptionValue']
+  const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  const config = { launch: {} }
+  const saved = []
+  class FakeInput {}
+  const state = {
+    config, launchFields, HTMLInputElement: FakeInput,
+    t: text => text, refreshSettingsViewPreservingFocus() {},
+    saveConfig: async label => { saved.push(label) },
+  }
+  runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), state)
+  const toggle = key => Object.assign(new FakeInput(), { type: 'checkbox', reportValidity: () => true, key })
+  for (const field of launchFields.filter(f => f.control === 'toggle' && f.tab === 'intel')) {
+    config.launch[field.key] = false
+    const on = toggle(field.key)
+    on.checked = true
+    state.handleLaunchInput(on, field.key)
+    assert.equal(config.launch[field.key], true, field.key)
+    assert.equal(saved.at(-1), field.label + ': On', field.key)
+    const off = toggle(field.key)
+    off.checked = false
+    state.handleLaunchInput(off, field.key)
+    assert.equal(config.launch[field.key], false, field.key)
+    assert.equal(saved.at(-1), field.label + ': Off', field.key)
+  }
+  assert.equal(saved.length, 14)
 })
 
 test('AMD launch toggles save their boolean state and flash label', () => {

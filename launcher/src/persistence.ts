@@ -3,6 +3,7 @@ import { flashSaved, setNotice, updateSyncPill } from './feedback'
 import { t } from './i18n'
 import { el, formatChoiceLabel, frameGenerationOptions, isLaunchModified, settingValue } from './render'
 import { vendor } from './runtimePlan'
+import { markOptimizerCustom } from './optimizer-core'
 import { state } from './state'
 import type { Config, LaunchOptions, LinuxOptions, PrewarmState, Values } from './types'
 import { views } from './views'
@@ -158,6 +159,9 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   if (nextValue === 'default') delete state.values[key]
   else state.values[key] = nextValue
   state.pendingSettingWrites[key] = nextValue
+  if (typeof markOptimizerCustom === 'function' && markOptimizerCustom()) {
+    if (typeof saveConfig === 'function') void saveConfig().catch(() => undefined)
+  }
 
   // An unidentified GPU may still support DLSS. Preserve its multiplier on Auto.
   if (key === 'frame_generator' && !state.config?.linux?.pins.frame_generation && (nextValue !== 'default' || vendor(state.hardware) !== 'unknown')) {

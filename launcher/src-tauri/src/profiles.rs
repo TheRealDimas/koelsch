@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::{Config, LaunchOptions, SettingsProfile},
+    config::{Config, LaunchOptions, OptimizerState, SettingsProfile},
     settings::{self, Values},
 };
 
@@ -22,6 +22,7 @@ pub(crate) enum Action {
     Create(String),
     Import(PathBuf),
     Rename(String),
+    Duplicate(String),
     Select(String),
     Delete,
 }
@@ -36,6 +37,8 @@ struct ProfileFile {
     launch: LaunchOptions,
     #[serde(deserialize_with = "unique_fields")]
     settings: Values,
+    #[serde(default, skip_serializing_if = "OptimizerState::is_empty")]
+    optimizer: OptimizerState,
 }
 
 // Reject ambiguous objects instead of silently keeping only the last value.
@@ -201,6 +204,7 @@ pub(crate) fn edit(base: &Path, mut config: Config, action: Action) -> Result<(C
                 SettingsProfile {
                     launch: config.launch.portable(),
                     settings: values.clone(),
+                    optimizer: config.optimizer.clone(),
                 },
             );
         }
@@ -234,7 +238,40 @@ pub(crate) fn edit(base: &Path, mut config: Config, action: Action) -> Result<(C
             Some(SettingsProfile {
                 launch: imported.launch,
                 settings: imported.settings,
+                optimizer: imported.optimizer,
             })
+        }
+        Action::Duplicate(source) => {
+            let copy = if source == "Default" {
+                SettingsProfile::default()
+            } else if source == config.active_profile {
+                SettingsProfile {
+                    launch: config.launch.portable(),
+                    settings: values.clone(),
+                    optimizer: config.optimizer.clone(),
+                }
+            } else {
+                config
+                    .profiles
+                    .get(&source)
+                    .cloned()
+                    .context("Profile not found.")?
+            };
+            let base = if source == "Default" { "Profile" } else { source.as_str() };
+            let target = (1..)
+                .map(|index| {
+                    let suffix = if index == 1 {
+                        " copy".to_string()
+                    } else {
+                        format!(" copy {index}")
+                    };
+                    let prefix: String = base.chars().take(40 - suffix.chars().count()).collect();
+                    format!("{prefix}{suffix}")
+                })
+                .find(|candidate| available_name(&config, candidate).is_ok())
+                .expect("a free profile name");
+            switch(&mut config, target);
+            Some(copy)
         }
         Action::Create(name) => {
             let name = available_name(&config, &name)?.to_owned();
@@ -279,6 +316,7 @@ pub(crate) fn edit(base: &Path, mut config: Config, action: Action) -> Result<(C
         // Even a stale local snapshot cannot change or clear machine-local
         // paths, DLC ownership, language, mod, window or crash-diag choices.
         config.launch = selected.launch.with_local_from(&config.launch);
+        config.optimizer = selected.optimizer;
         validate_selection(&config).context("invalid-profile")?;
         config.sync_library();
         let before = original.as_deref().unwrap_or_default();
@@ -339,12 +377,14 @@ pub(crate) fn export(config: Config, path: &Path) -> Result<()> {
         SettingsProfile {
             launch: config.launch.portable(),
             settings,
+            optimizer: config.optimizer.clone(),
         }
     };
     let mut json = serde_json::to_vec_pretty(&ProfileFile {
         name: config.active_profile,
         launch: profile.launch,
         settings: profile.settings,
+        optimizer: profile.optimizer,
     })?;
     json.push(b'\n');
     settings::atomic_write(path, &json)

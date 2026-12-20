@@ -151,6 +151,7 @@ where
             let _ = super::worker_builder()
                 .name(format!("larp-warm-{worker}"))
                 .spawn_scoped(scope, move || {
+                    crate::host::background_thread(true);
                     // Offline preparation waits briefly for the writers' queue
                     // so compiled blobs are flushed to disk, not dropped.
                     super::mark_offline_worker();

@@ -9,7 +9,7 @@ mod fov;
 
 use std::time::{Duration, Instant};
 
-use larp_game::settings::{Page, Target, When};
+use larp_game::settings::{NvidiaSwitch, Page, Target, When};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone, advisor};
 
 use crate::modules::gameinput::mnk;
@@ -1166,13 +1166,26 @@ fn build_panel(s: &mut State) -> Panel {
                     When::Start(_) => Tone::Later,
                 };
                 let status = super::ours_status(o.def);
+                let launcher_default = matches!(
+                    o.def.target,
+                    Target::NvidiaSwitch(NvidiaSwitch::AsyncPriority)
+                )
+                .then(|| {
+                    let on = larp_gpu::nvidia::async_priority_launcher_default().unwrap_or(false);
+                    format!("Launcher default: {}.", if on { "on" } else { "off" })
+                });
                 let running = if o.wanted != o.running
                     && !matches!(when, When::Now | When::Reset)
-                    && status.is_empty()
                 {
-                    format!("This run: {}.", o.text(o.running))
+                    if let Some(launcher) = &launcher_default {
+                        format!("This run: {}. {launcher}", o.text(o.running))
+                    } else if status.is_empty() {
+                        format!("This run: {}.", o.text(o.running))
+                    } else {
+                        status
+                    }
                 } else {
-                    status
+                    launcher_default.unwrap_or(status)
                 };
                 (file::when(when), tone, running)
             }
@@ -1353,7 +1366,23 @@ mod tests {
             .find(|&i| s.opts[i].def.key == "nvidia_async_priority")
             .unwrap();
         assert!(matches!(s.opts[async_row].def.when, When::Start(_)));
-        assert_eq!(s.opts[async_row].def.env, Some("LARP_ASYNC_PRIORITY"));
+        assert_eq!(s.opts[async_row].def.env, None, "the environment must not lock the toggle");
+        assert_eq!(s.opts[async_row].def.target.layer_default(), Some("launcher"));
+        assert_eq!(s.opts[async_row].env, None);
+        let async_at = list.iter().position(|&i| i == async_row).unwrap();
+        s.menu.page = NVIDIA_PAGE;
+        s.menu.cursor[NVIDIA_PAGE] = async_at;
+        s.menu.top[NVIDIA_PAGE] = 0;
+        let panel = build_panel(&mut s);
+        let text: String = panel
+            .rows
+            .iter()
+            .flat_map(|row| row.spans.iter())
+            .map(|span| span.text.as_str())
+            .collect();
+        assert!(text.contains("default (launcher)"), "{text}");
+        assert!(text.contains("Launcher default: off."), "{text}");
+        assert!(!text.contains("Fixed by LARP_ASYNC_PRIORITY"), "{text}");
         change(&mut s, async_row, Some(1));
         assert_eq!(s.opts[async_row].wanted, Some(1));
         assert_eq!(s.opts[async_row].running, None);

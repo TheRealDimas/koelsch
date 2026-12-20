@@ -79,6 +79,8 @@ The **AMD Radeon** settings tab exposes these switches for RDNA 2+ cards (AMD su
 - **AGS Depth Bounds & Smart Access Memory (SAM)** - skips out-of-bounds light pixels and maps unified memory directly into Radeon VRAM.
 - **Radeon GPU Detective (RGD) Crash Diagnostics** - captures RDNA execution markers and hardware DRED details on GPU hangs to locate faulty shaders.
 
+Optional Intel Arc runtimes install from **System → Runtimes**: Intel XeSS 3 SDK (AI Upscaling, Multi-Frame Gen & XeLL with `libxess.dll`, `libxess_fg.dll` and `libxell.dll`), and Intel Graphics Control Library (IGCL) & D3D12 Extensions, which verifies the Intel driver's `ControlLib.dll` in `System32` and installs Agility `D3D12/D3D12Core.dll`. Each download is SHA-256 verified and does not redistribute Intel driver files.
+
 Optional AMD runtimes are the FidelityFX 2.4.0 package, FidelityFX SDK runtime (FSR 3.1/4, frame generation, denoiser and Brixelizer), Anti-Lag 2 SDK, and AGS with RGD.
 
 ### Display, HDR, world and camera

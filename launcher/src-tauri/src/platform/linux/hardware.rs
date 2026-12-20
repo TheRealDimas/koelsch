@@ -321,6 +321,7 @@ fn probe() -> (Hardware, usize) {
             .os
             .push_str(&format!(" (kernel {})", kernel.trim()));
     }
+    crate::hardware::apply_cpu_facts(&mut hardware);
     apply_handheld_facts(&mut hardware, root);
     (hardware, count)
 }

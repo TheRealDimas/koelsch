@@ -330,11 +330,26 @@ impl View {
         if !position.iter().all(|p| p.is_finite()) {
             return None;
         }
-        let mut world_to_view = rotation;
         // Row-vector convention (`v_row * M`): row 3 holds `-pos * R` so `[pos, 1] * WTV == [0, 0, 0, 1]`.
-        for j in 0..3 {
-            world_to_view[3][j] = -(position[0] * rotation[0][j] + position[1] * rotation[1][j] + position[2] * rotation[2][j]);
-        }
+        // Zen 4/5 AVX-512 multiplies the translation matrix with the rotation.
+        let mut world_to_view = if larp_formats::cpu::amd_avx512_active() {
+            let translation = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [-position[0], -position[1], -position[2], 1.0],
+            ];
+            larp_formats::cpu::mat4_mul_f32(&translation, &rotation)
+        } else {
+            let mut matrix = rotation;
+            for j in 0..3 {
+                matrix[3][j] = -(position[0] * rotation[0][j]
+                    + position[1] * rotation[1][j]
+                    + position[2] * rotation[2][j]);
+            }
+            matrix[3][3] = 1.0;
+            matrix
+        };
         world_to_view[3][3] = 1.0;
         Some(View { world_to_view, view_to_world: inverse, position, scale })
     }

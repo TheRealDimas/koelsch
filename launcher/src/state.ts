@@ -94,6 +94,7 @@ class LauncherState {
   autoScroll = true
   search = ''
   settingsTab: SettingsTab = 'graphics'
+  settingsTabUserChosen = false
   changedOnly = false
   paletteOpen = false
   tokensOpen = false

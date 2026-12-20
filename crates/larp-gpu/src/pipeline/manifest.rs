@@ -173,6 +173,12 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_OVERLAY_THEME",
     "LARP_DLSS_PRESET",
     "LARP_XESS_FG",
+    "LARP_INTEL_XESS",
+    "LARP_INTEL_XESS_MFG",
+    "LARP_INTEL_XELL",
+    "LARP_INTEL_IGCL_REBAR",
+    "LARP_INTEL_VRS_TIER2",
+    "LARP_INTEL_DSTORAGE_XE",
     // Frame pacing and memory reporting do not change pipeline descriptions.
     "LARP_FRAME_RATE",
     "LARP_MEM_LOG",
@@ -243,6 +249,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_XESS_PATH",
     "LARP_LATEWARP_PATH",
     // CPU scheduling, audio, streaming and promoted-stage cache knobs.
+    "LARP_AMD_X3D_PINNING",
+    "LARP_AMD_AVX512",
+    "LARP_INTEL_HYBRID_ISOLATION",
+    "LARP_CPU_BOOST_TIMER_LOCK",
     "LARP_DISABLE_ECOQOS",
     "LARP_PROMOTED_STAGE_CACHE",
     "LARP_HEAP_PASS_DEFER_WAIT",
@@ -739,6 +749,9 @@ struct Parts {
     samplers: &'static [u8],
     /// The loaded D3D12 runtime's modules: path and bytes.
     modules: [Vec<u8>; 2],
+    /// Intel Arc architecture, device id and driver versions; `None` for
+    /// NVIDIA and AMD hosts so their manifest identities stay unchanged.
+    host: Option<Vec<u8>>,
     /// The `LARP_` and `VKD3D_` variables that may change a description.
     env: Vec<(Vec<u8>, Vec<u8>)>,
 }
@@ -761,6 +774,9 @@ impl Parts {
         part(self.samplers);
         for module in &self.modules {
             part(module);
+        }
+        if let Some(host) = &self.host {
+            part(host);
         }
         part(&(self.env.len() as u64).to_le_bytes());
         for (key, value) in &self.env {
@@ -795,6 +811,7 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
         // After the host is made: its device primes the samplers.
         samplers: super::samplers::identity(),
         modules: [module("d3d12.dll"), module("D3D12Core.dll")],
+        host: crate::vendor::pso_identity(),
         env: blob_env(std::env::vars_os()),
     };
     Some(parts.identity())
@@ -919,6 +936,7 @@ mod tests {
             replacements: [3; 32],
             samplers: b"title places",
             modules: [b"d3d12.dll: C:/w/d3d12.dll".to_vec(), b"D3D12Core.dll: not loaded".to_vec()],
+            host: None,
             env: vec![(b"LARP_X".to_vec(), b"1".to_vec())],
         }
     }
@@ -939,7 +957,7 @@ mod tests {
     #[test]
     fn every_part_changes_the_identity() {
         type Flip = fn(&mut Parts);
-        let flips: [(&str, Flip); 16] = [
+        let flips: [(&str, Flip); 17] = [
             ("dir", |p| p.dir.push(b'2')),
             ("exe", |p| p.exe[31] ^= 1),
             ("translation settings", |p| p.translation[0] ^= 1),
@@ -953,6 +971,7 @@ mod tests {
             ("samplers unordered", |p| p.samplers = b"unordered"),
             ("d3d12", |p| p.modules[0].push(b'!')),
             ("d3d12core", |p| p.modules[1] = b"D3D12Core.dll: C:/w/D3D12Core.dll".to_vec()),
+            ("intel host key", |p| p.host = Some(b"intel-battlemage|e20b|dxgi-1|igcl-1".to_vec())),
             ("env value", |p| p.env[0].1 = b"2".to_vec()),
             ("env added", |p| p.env.push((b"VKD3D_CONFIG".to_vec(), b"fault".to_vec()))),
             ("env split", |p| p.env[0] = (b"LARP_X1".to_vec(), Vec::new())),
@@ -1039,7 +1058,8 @@ mod tests {
             "LARP_TRANSITION_RUNS", "LARP_COALESCE_LIST_BARRIERS",
             "LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_XESS_PATH",
             "LARP_STRIPED_SWEEP", "LARP_UPLOAD_TAILS",
-            "LARP_DISABLE_ECOQOS", "LARP_PROMOTED_STAGE_CACHE",
+            "LARP_DISABLE_ECOQOS", "LARP_AMD_X3D_PINNING", "LARP_AMD_AVX512", "LARP_INTEL_HYBRID_ISOLATION",
+            "LARP_CPU_BOOST_TIMER_LOCK", "LARP_PROMOTED_STAGE_CACHE",
             "LARP_HEAP_PASS_DEFER_WAIT", "LARP_ENTRY_BUSY_DIRECT", "LARP_HEAP_SCATTER", "LARP_HEAP_GAP",
             "LARP_ASYNC_PRELUDE_SPLIT", "LARP_CARD_CLOCK",
             "LARP_DSTORAGE_STORE_ZLIB", "LARP_DSTORAGE_ZLIB_CAP_MB", "LARP_INFLATE", "LARP_DSTORAGE_CACHE_CHECK",

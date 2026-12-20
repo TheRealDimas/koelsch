@@ -47,7 +47,7 @@ function launcher(hardware, saved) {
   return state
 }
 
-const intel = { vendorId: 0x8086 }, amd = { vendorId: 0x1002 }, nvidia = { vendorId: 0x10de }
+const intel = { vendorId: 0x8086, deviceId: 0xE20B, gpu: 'Intel(R) Arc(TM) B580 Graphics' }, amd = { vendorId: 0x1002 }, nvidia = { vendorId: 0x10de }
 
 function detecting(tab, saved) {
   const app = launcher(undefined, saved)

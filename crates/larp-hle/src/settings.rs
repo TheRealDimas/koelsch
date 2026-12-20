@@ -298,8 +298,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             _ => None,
         },
         // NVIDIA RTX switches: the launcher's values or a raw override win
-        // over this file. `LARP_AFTERMATH` is a folder path; any non-empty
-        // value asks for it.
+        // over this file. Async Queue Priority is `env: None` and lets the
+        // F10/file choice override `LARP_ASYNC_PRIORITY`. `LARP_AFTERMATH` is
+        // a folder path; any non-empty value asks for it.
         Target::NvidiaSwitch(switch) => {
             let t = text.trim();
             if t.is_empty() {
@@ -650,7 +651,8 @@ fn vram_choices() -> Option<std::collections::BTreeMap<&'static str, String>> {
 }
 
 /// The last valid file choice wins, with environment overrides taking
-/// precedence through `Opt::written` on both startup paths.
+/// precedence through `Opt::written` on both startup paths, except for
+/// settings without a locking variable (Async Queue Priority, Rain Fix).
 fn options(path: &Path, file: &file::File) -> Vec<Opt> {
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
@@ -2230,12 +2232,82 @@ mod tests {
     }
 
     #[test]
-    fn nvidia_f10_settings_load_into_runtime_switches_and_env_wins() {
+    fn async_priority_f10_toggle_overrides_the_launcher_environment() {
+        use larp_gpu::nvidia::{async_priority_requested, configured, Switch};
+        const CHILD: &str = "LARP_TEST_ASYNC_F10";
+        let Ok(_) = std::env::var(CHILD) else {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .env("LARP_ASYNC_PRIORITY", "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+
+        let path = std::env::temp_dir().join(format!("larp-async-f10-{}.ini", std::process::id()));
+        std::fs::write(&path, "[nvidia]\nnvidia_async_priority = default\n").unwrap();
+        load(path.clone());
+        assert_eq!(configured(Switch::AsyncPriority), None);
+        assert!(async_priority_requested(), "default follows LARP_ASYNC_PRIORITY=1");
+
+        let press = |action| {
+            assert!(input(action, true));
+            input(0, false);
+        };
+        let open_async_row = || {
+            press(TOGGLE);
+            press(NEXT_PAGE);
+            press(NEXT_PAGE);
+            for _ in 0..10 {
+                press(DOWN);
+            }
+            press(CONFIRM);
+        };
+
+        open_async_row();
+        press(DOWN); // default -> off
+        press(DOWN); // off -> on
+        press(CONFIRM);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("nvidia_async_priority = on"));
+
+        load(path.clone());
+        assert_eq!(configured(Switch::AsyncPriority), Some(true));
+        assert!(async_priority_requested(), "the file overrides LARP_ASYNC_PRIORITY=1");
+
+        open_async_row();
+        press(LEFT); // on -> off
+        press(CONFIRM);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("nvidia_async_priority = off"));
+
+        load(path.clone());
+        assert_eq!(configured(Switch::AsyncPriority), Some(false));
+        assert!(!async_priority_requested(), "Off overrides LARP_ASYNC_PRIORITY=1");
+
+        open_async_row();
+        press(LEFT); // off -> default
+        press(CONFIRM);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("nvidia_async_priority = default"));
+
+        load(path.clone());
+        assert_eq!(configured(Switch::AsyncPriority), None);
+        assert!(async_priority_requested(), "default follows LARP_ASYNC_PRIORITY=1 again");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn nvidia_f10_settings_load_into_runtime_switches_and_async_choice_overrides_env() {
         use std::fs;
         use larp_game::settings::NvidiaSwitch;
         const CHILD: &str = "LARP_TEST_NVIDIA_F10";
         let Ok(case) = std::env::var(CHILD) else {
-            for case in ["file", "env", "invalid"] {
+            for case in ["file", "env", "invalid", "default-env-on", "default-env-off"] {
                 let mut command = std::process::Command::new(std::env::current_exe().unwrap());
                 command
                     .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
@@ -2260,10 +2332,12 @@ mod tests {
                 ] {
                     command.env_remove(key);
                 }
-                if case == "env" {
+                if case == "env" || case == "default-env-off" {
                     command.env("LARP_ASYNC_PRIORITY", "0");
                 } else if case == "invalid" {
                     command.env("LARP_ASYNC_PRIORITY", "banana");
+                } else if case == "default-env-on" {
+                    command.env("LARP_ASYNC_PRIORITY", "1");
                 }
                 let output = command.output().unwrap();
                 let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2279,6 +2353,8 @@ mod tests {
         assert!(defaults.contains("[nvidia]\n"));
         assert!(defaults.contains("nvidia_aftermath_diagnostics = default\n"));
         let async_def = SETTINGS.iter().find(|s| s.key == "nvidia_async_priority").unwrap();
+        assert_eq!(async_def.env, None, "the launcher env must not lock the F10 toggle");
+        assert_eq!(async_def.target.layer_default(), Some("launcher"));
         assert_eq!(parse(async_def, "on"), Some(Some(1)));
         assert_eq!(parse(async_def, "off"), Some(Some(0)));
         assert_eq!(parse(async_def, "default"), Some(None));
@@ -2294,21 +2370,34 @@ mod tests {
         assert!(ours_status(rtx_io).contains("Guarded hook"));
 
         let path = std::env::temp_dir().join(format!("larp-nvidia-f10-{}-{case}.ini", std::process::id()));
+        let async_line = if case.starts_with("default-") {
+            "nvidia_async_priority = default"
+        } else {
+            "nvidia_async_priority = on"
+        };
         fs::write(
             &path,
-            "[nvidia]\nnvidia_rebar_heap_tuning = on\nnvidia_drs_auto_tuning = on\n\
-             nvidia_async_priority = on\nnvidia_virtual_memory_aliasing = on\n\
-             nvidia_aftermath_diagnostics = on\nnvidia_ntc = on\nnvidia_rtx_io = on\n\
-             nvidia_work_graphs = on\nnvidia_ser = on\nnvidia_mega_geometry = on\n\
-             nvidia_omm_dmm = on\nnvidia_direct_queue_pso = on\n\
-             nvidia_fast_clear_depth_bounds = on\nnvidia_vrs_tier2 = on\n",
+            format!(
+                "[nvidia]\nnvidia_rebar_heap_tuning = on\nnvidia_drs_auto_tuning = on\n\
+                 {async_line}\nnvidia_virtual_memory_aliasing = on\n\
+                 nvidia_aftermath_diagnostics = on\nnvidia_ntc = on\nnvidia_rtx_io = on\n\
+                 nvidia_work_graphs = on\nnvidia_ser = on\nnvidia_mega_geometry = on\n\
+                 nvidia_omm_dmm = on\nnvidia_direct_queue_pso = on\n\
+                 nvidia_fast_clear_depth_bounds = on\nnvidia_vrs_tier2 = on\n"
+            ),
         )
         .unwrap();
         load(path.clone());
-        use larp_gpu::nvidia::{configured, Switch};
+        use larp_gpu::nvidia::{async_priority_requested, configured, Switch};
         assert_eq!(configured(Switch::RebarHeapTuning), Some(true));
         assert_eq!(configured(Switch::DrsAutoTuning), Some(true));
-        assert_eq!(configured(Switch::AsyncPriority), Some(case != "env"));
+        let default_async = case.starts_with("default-");
+        assert_eq!(configured(Switch::AsyncPriority), if default_async { None } else { Some(true) });
+        assert_eq!(
+            async_priority_requested(),
+            case != "default-env-off",
+            "the file choice overrides the launcher env; default follows it"
+        );
         assert_eq!(configured(Switch::VirtualMemoryAliasing), Some(true));
         assert_eq!(configured(Switch::AftermathDiagnostics), Some(true));
         for switch in [

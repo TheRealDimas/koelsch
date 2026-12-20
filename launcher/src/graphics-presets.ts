@@ -2,8 +2,9 @@ import { t } from './i18n'
 import {
   activeHandheldProfile, handheldOffEdit, handheldPreset, type HandheldProfile,
 } from './handheld'
+import { markOptimizerCustom } from './optimizer-core'
 import { flushSettingWrites, forkDefaultProfile, saveConfig } from './persistence'
-import { formatChoiceLabel, isNvidiaGpu, settingValue } from './render'
+import { formatChoiceLabel, isIntelGpu, isNvidiaGpu, settingValue } from './render'
 import { state } from './state'
 import type { LaunchOptions, Values } from './types'
 import { views } from './views'
@@ -105,26 +106,44 @@ export function consoleProfileEdit(id: string, from = activeConsoleProfile()): G
     }
   }
   const pro = id === 'ps5-pro'
+  const intel = typeof isIntelGpu === 'function' && isIntelGpu()
+  const intelLaunch: Partial<LaunchOptions> = intel ? {
+    intelXessAiUpscaling: true,
+    intelXessMultiFrameGeneration: true,
+    intelXeLowLatency: true,
+    intelIgclRebarOptimization: true,
+    intelXeWaveSimdScheduling: true,
+    intelVrsTier2ExecuteIndirect: true,
+    intelDstorageXeDecompression: true,
+  } : {}
+  // Intel Arc: Series X keeps XeSS 2x Multi-Frame Generation, PS5 Pro uses 4x.
+  const intelUpscale: Values = intel ? {
+    upscaler: 'xess',
+    frame_generator: 'xess',
+    frame_generation: pro ? '4x' : '2x',
+  } : {}
   if (!pro && from !== 'ps5-pro') {
     return {
-      launch: { console: id },
-      settings: id === 'series-x' ? { ...seriesXDetail } : {},
+      launch: { console: id, ...intelLaunch },
+      settings: id === 'series-x' ? { ...seriesXDetail, ...intelUpscale } : { ...intelUpscale },
     }
   }
   const nvidia = isNvidiaGpu()
   const dlss = nvidia && ['default', 'dlss'].includes(settingValue('upscaler'))
   const settings: Values = {
     ...proDetail,
+    ...intelUpscale,
     ray_reconstruction: nvidia ? 'on' : 'default',
     reflex: nvidia ? 'boost' : 'default',
   }
   if (!pro) {
     for (const [key, value] of Object.entries(settings)) {
+      if (key === 'upscaler' || key === 'frame_generator' || key === 'frame_generation') continue
       if (settingValue(key) !== value) delete settings[key]
       else settings[key] = key === 'reflex' && dlss ? 'on' : 'default'
     }
   }
-  return { launch: { console: pro ? 'series-x' : id }, settings }
+  return { launch: { console: pro ? 'series-x' : id, ...intelLaunch }, settings }
 }
 
 export function presetOverrides() {
@@ -132,8 +151,8 @@ export function presetOverrides() {
   return (['upscaler', 'upscaler_mode', 'frame_generation'] as const).filter(key => pins?.[key])
 }
 
-function upscalingPreset(nvidia: boolean, mode: string): GraphicsPreset {
-  const provider = nvidia ? 'dlss' : 'fsr'
+function upscalingPreset(nvidia: boolean, mode: string, intel = false): GraphicsPreset {
+  const provider = nvidia ? 'dlss' : intel ? 'xess' : 'fsr'
   const settings: Values = {
     upscaler: provider, upscaler_mode: mode, frame_generator: provider, frame_generation: '2x',
   }
@@ -145,23 +164,24 @@ function upscalingPreset(nvidia: boolean, mode: string): GraphicsPreset {
 
 export function smartFrameGeneration(enabled = true): GraphicsPreset {
   if (!enabled) return { launch: {}, settings: { frame_generation: 'default' } }
-  return upscalingPreset(isNvidiaGpu(), 'quality')
+  return upscalingPreset(isNvidiaGpu(), 'quality', typeof isIntelGpu === 'function' && isIntelGpu())
 }
 
 export function graphicsPresets() {
   const nvidia = isNvidiaGpu()
+  const intel = typeof isIntelGpu === 'function' && isIntelGpu()
   return profiles.map(profile => {
-    const { launch, settings } = upscalingPreset(nvidia, profile.mode)
+    const { launch, settings } = upscalingPreset(nvidia, profile.mode, intel)
     Object.assign(settings, {
       texture_detail: profile.id === 'max-fps' ? '1 level down' : 'full',
       draw_scale: profile.draw, lod_scale: 'default',
       crowd_density: profile.density, traffic_density: profile.density,
     })
-    const mode = profile.mode === 'native' && !nvidia ? t('Native') : formatChoiceLabel(profile.mode)
+    const mode = profile.mode === 'native' && !nvidia && !intel ? t('Native') : formatChoiceLabel(profile.mode)
     const description = [
       ...(presetOverrides().length
-        ? [upscalingPresetLabel(nvidia, profile.mode)]
-        : [t('{0} {1} + {0} FG 2×', nvidia ? 'DLSS' : 'FSR', mode)]),
+        ? [upscalingPresetLabel(nvidia, profile.mode, intel)]
+        : [t('{0} {1} + {0} FG 2×', nvidia ? 'DLSS' : intel ? 'XeSS' : 'FSR', mode)]),
       t('Textures {0}', formatChoiceLabel(profile.id === 'max-fps' ? '1 level down' : 'full')),
       t('Draw distance {0}', profile.draw), t('Crowds and traffic {0}', profile.density),
       t(profile.hint),
@@ -183,21 +203,25 @@ export function needsMoreVram(id: string): boolean {
 }
 
 export function applyPreset({ launch, settings }: GraphicsPreset, label?: string): void {
+  const marked = typeof markOptimizerCustom === 'function' && markOptimizerCustom()
   if (Object.keys(launch).length) {
     Object.assign(state.config.launch, launch)
     void saveConfig(Object.keys(settings).length ? undefined : label).catch(() => undefined) // saveConfig reports the error.
-  }
+  } else if (marked) void saveConfig(label).catch(() => undefined)
   void applyPresetSettings(settings, label)
 }
 
 export function applyPresetSettings(settings: Values, label?: string): Promise<void> {
   if (!Object.keys(settings).length) return Promise.resolve()
+  const marked = typeof markOptimizerCustom === 'function' && markOptimizerCustom()
   for (const [key, value] of Object.entries(settings)) {
     state.pendingSettingWrites[key] = value
     if (value === 'default') delete state.values[key]
     else state.values[key] = value
   }
-  return flushSettingWrites(label)
+  const flushed = flushSettingWrites(label)
+  if (marked && typeof saveConfig === 'function') void saveConfig(label).catch(() => undefined)
+  return flushed
 }
 
 let historyEntry: { profile: string; dataDir: string; id?: string; undo?: GraphicsPreset } | undefined
@@ -273,10 +297,10 @@ export function undoGraphicsPreset(): void {
   views.refreshSettingsViewPreservingFocus()
 }
 
-export function upscalingPresetLabel(nvidia: boolean, mode = 'quality'): string {
+export function upscalingPresetLabel(nvidia: boolean, mode = 'quality', intel = typeof isIntelGpu === 'function' && isIntelGpu()): string {
   const overrides = presetOverrides()
   if (overrides.length) {
-    const { settings } = upscalingPreset(nvidia, mode)
+    const { settings } = upscalingPreset(nvidia, mode, intel)
     const applied = ['upscaler', 'upscaler_mode', 'frame_generator', 'frame_generation']
       .filter(key => key in settings)
       .map(key => t('{0}: {1}', t(state.definitions.get(key)?.label ?? key), formatChoiceLabel(settings[key])))
@@ -284,14 +308,17 @@ export function upscalingPresetLabel(nvidia: boolean, mode = 'quality'): string 
       t('{0}: {1}', t(state.definitions.get(key)?.label ?? key), formatChoiceLabel(state.config.linux?.pins?.[key] ?? '')))
     return [...applied, t('Unchanged by preset · {0}', excluded.join(', '))].join(' · ')
   }
-  return nvidia ? t('{0} {1} + {0} FG 2×', 'DLSS', formatChoiceLabel(mode)) : t('FSR Quality + FSR FG 2×')
+  if (nvidia) return t('{0} {1} + {0} FG 2×', 'DLSS', formatChoiceLabel(mode))
+  if (intel) return t('{0} {1} + {0} FG 2×', 'XeSS', formatChoiceLabel(mode))
+  return t('FSR Quality + FSR FG 2×')
 }
 
 // The Settings shortcut changes only upscaling and frame generation.
 export function applyBestPreset(): void {
   if (state.hardwarePending) return
   const nvidia = isNvidiaGpu()
-  applyWithUndo(upscalingPreset(nvidia, 'quality'), upscalingPresetLabel(nvidia))
+  const intel = typeof isIntelGpu === 'function' && isIntelGpu()
+  applyWithUndo(upscalingPreset(nvidia, 'quality', intel), upscalingPresetLabel(nvidia, 'quality', intel))
 }
 
 export function experimentalOverrides(): string[] {

@@ -2385,9 +2385,10 @@ mod device_startup_tests {
     #[test]
     fn amd_toggles_reach_vrs_and_dred_decisions() {
         use super::{dred_marks_requested, hardware_dred_requested, vrs_requested};
-        assert!(vrs_requested(false, true));
-        assert!(vrs_requested(true, false));
-        assert!(!vrs_requested(false, false));
+        assert!(vrs_requested(false, true, false));
+        assert!(vrs_requested(true, false, false));
+        assert!(vrs_requested(false, false, true));
+        assert!(!vrs_requested(false, false, false));
         let empty: Option<&std::ffi::OsStr> = None;
         let hw = Some(std::ffi::OsStr::new("hw"));
         let on = Some(std::ffi::OsStr::new("1"));
@@ -2810,6 +2811,10 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             }
         };
         let policy = crate::vendor::init(desc.VendorId, desc.DeviceId, name, wave, || umd);
+        if crate::vendor::on_intel() {
+            crate::intel::prepare_host(&device, desc.DeviceId, name, umd, desc.AdapterLuid);
+            crate::rtx_runtime::probe();
+        }
         let (driver_umd, release) = driver_labels(desc.VendorId, umd);
         if usage == HostUse::Gameplay && umd.is_some_and(|v| v != 0) {
             let version = release.as_ref().map_or_else(|| driver_umd.clone(), |v| format!("{driver_umd} (NVIDIA {v})"));
@@ -2840,6 +2845,12 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         }
         if crate::vendor::on_amd() {
             crate::amd::prepare_host(&device, wave);
+        }
+        if crate::vendor::on_intel_arc() && crate::intel::hardware_execute_indirect() {
+            tracing::info!(
+                architecture = crate::intel::architecture().label(),
+                "Intel Arc: hardware ExecuteIndirect dispatch active"
+            );
         }
         // The runtime's background work (the driver compiling shaders again
         // on the "D3D Background Thread"s, for minutes after pipelines were
@@ -4248,9 +4259,9 @@ fn hardware_dred_requested(dred: Option<&std::ffi::OsStr>, rgd: bool) -> bool {
     dred.is_some() || rgd
 }
 
-/// Whether either vendor's switch asks the existing Tier 2 VRS path on.
-fn vrs_requested(nvidia: bool, amd: bool) -> bool {
-    nvidia || amd
+/// Whether any vendor's switch asks the existing Tier 2 VRS path on.
+fn vrs_requested(nvidia: bool, amd: bool, intel: bool) -> bool {
+    nvidia || amd || intel
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -4422,6 +4433,9 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 /// lists put a few constants or a rectangle's corners there, and every
 /// list that did took 4 MiB of the PC's memory for it.
 const SCRATCH_FIRST: u64 = 256 << 10;
+// Both chunk sizes are multiples of the 64 KiB upload-ring alignment, so every
+// constant-buffer sub-allocation stays aligned without an extra copy.
+const _: () = assert!(SCRATCH_FIRST % (64 << 10) == 0 && SCRATCH_CHUNK % (64 << 10) == 0);
 /// The most bytes of chunks kept while no list holds them (capped at 64 MiB
 /// so idle `Pool::Bind` scratch never bloats VRAM).
 const SPARE_MOST: u64 = 64 << 20;
@@ -8855,16 +8869,16 @@ impl Drop for MmcssGuard {
     }
 }
 
-/// Elevates the current worker thread (`larp-relay` / `larp-land`): defaults
-/// to `THREAD_PRIORITY_ABOVE_NORMAL` on all CPUs to avoid Windows MMCSS
-/// real-time priority inversions (especially on hybrid P+E CPUs; credit:
-/// Xmarc / @recompdev). Set `LARP_MMCSS_RELAY=1` to opt into `avrt.dll`
-/// MMCSS `"Games"` registration.
+/// Elevates the current worker thread (`larp-relay` / `larp-land`): registers
+/// with `avrt.dll` MMCSS `"Games"` by default while the CPU boost & timer lock
+/// is active, and falls back to `THREAD_PRIORITY_ABOVE_NORMAL` when MMCSS is
+/// unavailable or `LARP_MMCSS_RELAY=0` disables it (credit: Xmarc / @recompdev).
 fn boost_mmcss_games() -> MmcssGuard {
     static USE_MMCSS: OnceLock<bool> = OnceLock::new();
     let use_mmcss = *USE_MMCSS.get_or_init(|| match std::env::var("LARP_MMCSS_RELAY").ok().as_deref().map(str::trim) {
         Some("1" | "on" | "true" | "ON" | "TRUE") => true,
-        _ => false,
+        Some("0" | "off" | "false" | "OFF" | "FALSE") => false,
+        _ => larp_formats::cpu::boost_timer_lock_active(),
     });
     use windows::Win32::System::Threading::{
         GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
@@ -9770,6 +9784,7 @@ impl Host {
             vrs_requested(
                 crate::nvidia::env_or_active("LARP_VRS_TIER2", false, crate::nvidia::Switch::VrsTier2),
                 crate::amd::ray_denoiser_vrs_enabled(),
+                crate::intel::vrs_tier2_enabled(),
             )
         });
         if !on {
@@ -11318,8 +11333,8 @@ impl Host {
         self.graphics_send(crate::queues::SEND_OBJECT_TEXTURES, |t| uploads.iter().any(|u| t.textures.contains_key(&(std::sync::Arc::as_ptr(&u.host) as usize))));
         // Each texture is taken once to the copy layout and once out of it.
         let mut seen = FastSet::default();
-        let mut to_copy = Vec::new();
-        let mut back = Vec::new();
+        let mut to_copy = crate::barriers::BarrierTextures::new();
+        let mut back = crate::barriers::BarrierTextures::new();
         for u in &uploads {
             if !seen.insert(std::sync::Arc::as_ptr(&u.host) as usize) {
                 continue;
@@ -18384,7 +18399,7 @@ impl Host {
         };
         // The planes laid over the first, each with the format it is read
         // in: its own as the window has it.
-        let over: Vec<(&crate::resource::HostTexture, DXGI_FORMAT, u32, u32)> = over
+        let over: smallvec::SmallVec<[(&crate::resource::HostTexture, DXGI_FORMAT, u32, u32); 2]> = over
             .iter()
             .filter_map(|plane| {
                 // SAFETY: a live resource.
@@ -18494,7 +18509,7 @@ impl Host {
         let photo = crate::capture::photo::claim_pending();
         let diagnostic_capture = crate::capture::wanted(frame);
         let read_now = diagnostic_capture || crate::capture::listed(frame) || photo.is_some();
-        let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
+        let laid: smallvec::SmallVec<[crate::dlssfg::Over; 2]> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
         let dlssfg_t0 = std::time::Instant::now();
         let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);

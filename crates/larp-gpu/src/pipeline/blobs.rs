@@ -313,14 +313,47 @@ fn describe_calls(calls: &[DriverCall], omitted: usize) -> String {
 }
 
 /// A pipeline's name on disk: the hash of what its host
-/// description holds.
+/// description holds, plus the Intel Arc device/driver identity when the
+/// selected host is Intel. NVIDIA and AMD hosts keep their existing names.
 pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> String {
+    let identity = crate::vendor::pso_identity();
+    name_with_identity(identity.as_deref(), kind, root, code, state)
+}
+
+fn name_with_identity(
+    identity: Option<&[u8]>,
+    kind: &str,
+    root: &[u8],
+    code: &[&[u8]],
+    state: &str,
+) -> String {
     let mut h = blake3::Hasher::new();
+    if let Some(identity) = identity {
+        h.update(&(identity.len() as u64).to_le_bytes());
+        h.update(identity);
+    }
     for part in [kind.as_bytes(), root].into_iter().chain(code.iter().copied()).chain([state.as_bytes()]) {
         h.update(&(part.len() as u64).to_le_bytes());
         h.update(part);
     }
     h.finalize().to_hex()[..32].to_owned()
+}
+
+#[cfg(test)]
+mod intel_name_tests {
+    use super::*;
+
+    #[test]
+    fn intel_device_and_driver_identity_changes_the_blob_name_only_when_present() {
+        let legacy = name_with_identity(None, "compute", b"root", &[b"code"], "state");
+        let a = name_with_identity(Some(b"intel-battlemage|e20b|dxgi-1|igcl-1"), "compute", b"root", &[b"code"], "state");
+        let other_device = name_with_identity(Some(b"intel-battlemage|e20c|dxgi-1|igcl-1"), "compute", b"root", &[b"code"], "state");
+        let other_driver = name_with_identity(Some(b"intel-battlemage|e20b|dxgi-9|igcl-1"), "compute", b"root", &[b"code"], "state");
+        assert_ne!(a, legacy);
+        assert_ne!(a, other_device);
+        assert_ne!(a, other_driver);
+        assert_eq!(a, name_with_identity(Some(b"intel-battlemage|e20b|dxgi-1|igcl-1"), "compute", b"root", &[b"code"], "state"));
+    }
 }
 
 /// The entry's file for the pipeline named `name` ([`name`], 32 hex
@@ -1146,6 +1179,9 @@ fn send(job: Job) -> bool {
                 // (`super::make::sync_worker_priority`).
                 let mut current_bulk = None;
                 super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
+                // Disk cache writers always run on secondary/E-cores so they
+                // never take frame-time cycles from the title.
+                crate::host::background_thread(true);
                 run_writer(
                     jobs,
                     &CREATED_WANTED,

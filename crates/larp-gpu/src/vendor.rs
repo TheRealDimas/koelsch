@@ -8,6 +8,7 @@ use larp_shader::emit;
 pub(crate) const AMD: u32 = 0x1002;
 pub(crate) const NVIDIA: u32 = 0x10de;
 const INTEL: u32 = 0x8086;
+pub(crate) const VENDOR_INTEL: u32 = INTEL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Vendor {
@@ -158,7 +159,11 @@ pub(crate) struct HostPolicy {
     pub vendor: Vendor,
     pub device_id: u32,
     pub family: GpuFamily,
-    // Queried only for the native Blackwell shadow workaround.
+    /// Exact Intel Arc architecture (Unknown for non-Intel adapters).
+    pub intel_arch: crate::intel::IntelArch,
+    pub is_intel_arc: bool,
+    pub xe_wave_scheduling: bool,
+    // Queried for the native Blackwell shadow workaround and Intel PSO keys.
     pub driver_version: Option<u64>,
     pub shadow_od: bool,
     pub journal_startup_psos: bool,
@@ -195,9 +200,20 @@ impl HostPolicy {
     ) -> Self {
         let family = GpuFamily::detect(vendor, device_id, name);
         let amd = vendor == Vendor::Amd;
+        let intel = vendor == Vendor::Intel;
+        let classified = intel.then(|| crate::intel::classify(device_id, name)).flatten();
+        let intel_arc = classified.is_some();
+        let intel_arch = classified.unwrap_or(crate::intel::IntelArch::Unknown);
         let native_nvidia = vendor == Vendor::Nvidia && !wine;
         let nvidia_wine = vendor == Vendor::Nvidia && wine;
-        let driver_version = if !wine && family == GpuFamily::NvidiaBlackwell {
+        let setting = |key: &str| read(key).ok();
+        let xe_wave_scheduling = intel_arc
+            && setting("LARP_INTEL_WAVE_SIMD").is_some_and(|value| {
+                let value = value.trim();
+                !value.is_empty()
+                    && !matches!(value.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+            });
+        let driver_version = if !wine && (family == GpuFamily::NvidiaBlackwell || intel) {
             umd()
         } else {
             None
@@ -210,7 +226,6 @@ impl HostPolicy {
         } else {
             (None, "n/a")
         };
-        let setting = |key: &str| read(key).ok();
         // Native AMD remains opt-in. Pool layout also checks both hardware tiers.
         let asked_tiled = setting("LARP_ALIAS_TILED")
             .as_deref()
@@ -228,11 +243,15 @@ impl HostPolicy {
             translation_supported: match vendor {
                 Vendor::Nvidia => name.split_ascii_whitespace().any(|s| s.eq_ignore_ascii_case("RTX")),
                 Vendor::Amd => matches!(family, GpuFamily::Rdna2 | GpuFamily::Rdna3 | GpuFamily::Rdna4),
-                _ => false,
+                Vendor::Intel => intel_arc,
+                Vendor::Other(_) => false,
             },
             vendor,
             device_id,
             family,
+            intel_arch,
+            is_intel_arc: intel_arc,
+            xe_wave_scheduling,
             driver_version,
             shadow_od: affected_shadow_driver(driver_version),
             journal_startup_psos: amd && wine,
@@ -328,6 +347,8 @@ impl HostPolicy {
         let active: Vec<_> = quirks.into_iter().filter_map(|(on, name)| on.then_some(name)).collect();
         tracing::info!(
             vendor = ?self.vendor, family = ?self.family,
+            intel_arch = self.intel_arch.label(), is_intel_arc = self.is_intel_arc,
+            xe_wave_scheduling = self.xe_wave_scheduling,
             vendor_id = format_args!("{:#06x}", self.vendor.id()),
             device = format_args!("{:#06x}", self.device_id),
             driver = driver.as_deref(), quirks = %active.join(","),
@@ -367,6 +388,8 @@ pub(crate) fn vram_model_uncompacted_pool(arch: &str, observed_vendor: Option<u3
 fn publish_translator_facts(policy: &HostPolicy, wave: Option<u32>, null_slot: Option<u32>) {
     emit::set_host_nvidia(policy.vendor == Vendor::Nvidia);
     emit::set_host_amd(policy.vendor == Vendor::Amd);
+    emit::set_host_intel(policy.is_intel_arc);
+    emit::set_host_xe_wave(policy.xe_wave_scheduling);
     emit::set_host_rdna2(policy.family == GpuFamily::Rdna2);
     let rx_9000 = emit::set_host_rx_9000(policy.vendor.id(), policy.device_id);
     debug_assert_eq!(rx_9000, policy.family == GpuFamily::Rdna4);
@@ -424,6 +447,35 @@ pub(crate) fn on_nvidia() -> bool {
 /// Whether the selected host policy is an AMD adapter (native or Wine).
 pub(crate) fn on_amd() -> bool {
     policy().vendor == Vendor::Amd
+}
+
+/// Whether the selected host policy is an Intel adapter.
+pub(crate) fn on_intel() -> bool {
+    policy().vendor == Vendor::Intel
+}
+
+/// Whether the selected host policy is an Intel Arc adapter.
+pub(crate) fn on_intel_arc() -> bool {
+    policy().is_intel_arc
+}
+
+/// Vendor-keyed PSO cache identity. Only Intel Arc adapters add a tag (their
+/// architecture, device id and driver versions); NVIDIA and AMD keep their
+/// existing names and manifest identities unchanged.
+pub(crate) fn pso_identity() -> Option<Vec<u8>> {
+    let policy = policy();
+    if !policy.is_intel_arc {
+        return None;
+    }
+    Some(
+        crate::intel::pso_identity(
+            policy.intel_arch,
+            policy.device_id,
+            policy.driver_version,
+            crate::intel::igcl_driver_version(),
+        )
+        .into_bytes(),
+    )
 }
 
 /// Pre-device probes and offline WARP must not initialize or lock in a real host.
@@ -1374,6 +1426,12 @@ mod tests {
             ("shader/emit/shader.rs", "pub fn set_view_heap_limit(null_slot: u32) {"),
             ("shader/emit/shader.rs", "pub fn set_view_title_limit(null_slot: u32) {"),
             ("pipeline/samplers.rs", ".is_ok_and(|d| d.VendorId == 0x10de)"),
+            ("shader/emit/lower.rs", "pub fn set_host_intel(on: bool) {"),
+            ("shader/emit/lower.rs", "pub fn set_host_xe_wave(on: bool) {"),
+            (
+                "shader/emit/mod.rs",
+                "host_is_intel, host_xe_wave, set_host_intel, set_host_xe_wave, xe_wave_hint,",
+            ),
             ("shader_replace.rs", "larp_shader::emit::host_is_amd(),"),
             // Guest adapter identity, candidate selection and device setup.
             ("dxgi.rs", "vendor: crate::vendor::AMD,"),

@@ -8,11 +8,12 @@
 //!    of the discovered detailed texture blocks are prepared on disk.
 //! 2. Startup residency pass (`startup_preload`): query the live DXGI local
 //!    budget, cap combined Core + Detailed VRAM residency at 42% of available
-//!    VRAM (inside the strict 40%–45% guardrail, leaving 55%–60% headroom),
+//!    VRAM (inside the 30%–45% guardrail, leaving 55%–70% headroom; the
+//!    launcher's Auto-Optimizer can select 35%–40% through the environment),
 //!    pin the highest-priority detailed textures first (NPCs, water, shared
 //!    interior materials, building detail maps), and stage secondary
-//!    interior/district detail textures into pinned System RAM only when free
-//!    physical RAM is above 12 GiB.
+//!    interior/district detail textures into pinned System RAM above the
+//!    configured free-RAM threshold (12 GiB default, 16 GiB for High-End).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -29,11 +30,29 @@ pub use detailed::{
 };
 
 /// Target share of live available VRAM for the combined Core + Detailed pool.
-/// The hard guardrail keeps this inside 40%–45%, leaving 55%–60% headroom.
+/// The guardrail keeps this inside 30%–45%, leaving 55%–70% headroom.
 pub const CORE_VRAM_PERCENT: u64 = 42;
 /// Minimum and maximum allowed combined VRAM shares.
-pub const VRAM_PERCENT_MIN: u64 = 40;
+pub const VRAM_PERCENT_MIN: u64 = 30;
 pub const VRAM_PERCENT_MAX: u64 = 45;
+/// High-End profile enables RAM staging only above this much free RAM.
+pub const RAM_CACHE_HIGH_MIN_FREE: u64 = 16 << 30;
+
+fn configured_vram_percent() -> u64 {
+    std::env::var("LARP_PREWARM_VRAM_PERCENT")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(|percent| percent.clamp(VRAM_PERCENT_MIN, VRAM_PERCENT_MAX))
+        .unwrap_or(CORE_VRAM_PERCENT)
+}
+
+fn configured_ram_min_free() -> u64 {
+    match std::env::var("LARP_PREWARM_RAM_STAGING").as_deref() {
+        Ok("0") => u64::MAX,
+        Ok("1") => RAM_CACHE_HIGH_MIN_FREE,
+        _ => RAM_CACHE_MIN_FREE,
+    }
+}
 
 /// Free physical RAM must be strictly above this value to pin the optional
 /// RAM staging cache (12 GiB).
@@ -100,7 +119,7 @@ pub struct CategoryPlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CorePoolPlan {
     pub available_vram: u64,
-    /// 42% of live available VRAM (inside the 40%–45% guardrail).
+    /// 42% of live available VRAM (inside the 30%–45% guardrail).
     pub vram_cap_bytes: u64,
     /// Bytes left for gameplay streaming after the pool cap.
     pub vram_headroom_bytes: u64,
@@ -122,12 +141,13 @@ pub fn plan(sample: MemorySample) -> Option<CorePoolPlan> {
     if available == 0 {
         return None;
     }
-    let cap = available.saturating_mul(CORE_VRAM_PERCENT) / 100;
+    let percent = configured_vram_percent();
+    let cap = available.saturating_mul(percent) / 100;
     if cap == 0 {
         return None;
     }
     debug_assert!(cap <= available * VRAM_PERCENT_MAX / 100);
-    let ram_cache = sample.free_ram > RAM_CACHE_MIN_FREE;
+    let ram_cache = sample.free_ram > configured_ram_min_free();
     let ram_cache_bytes = if ram_cache {
         cap.min(sample.free_ram / 4).min(RAM_CACHE_MAX)
     } else {
@@ -148,7 +168,7 @@ pub fn plan(sample: MemorySample) -> Option<CorePoolPlan> {
         available_vram: available,
         vram_cap_bytes: cap,
         vram_headroom_bytes: available.saturating_sub(cap),
-        combined_vram_percent: CORE_VRAM_PERCENT as u32,
+        combined_vram_percent: percent as u32,
         free_ram: sample.free_ram,
         ram_cache,
         ram_cache_bytes,
@@ -445,7 +465,7 @@ fn preload_with_sample(
         return Ok(None);
     }
     let plan = plan(sample).context("combined Core + Detailed Texture Pool has no VRAM budget")?;
-    // Re-check the strict guardrail. A cap outside 40%–45% is refused, not
+    // Re-check the strict guardrail. A cap outside 30%–45% is refused, not
     // silently reduced, so a device-removal risk can never be ignored.
     let min_cap = plan.available_vram * VRAM_PERCENT_MIN / 100;
     let max_cap = plan.available_vram * VRAM_PERCENT_MAX / 100;
@@ -555,7 +575,7 @@ fn preload_with_sample(
     // Secondary interior/district detail textures go into locked System RAM
     // only when free physical RAM is strictly above 12 GiB.
     let mut staging = PinnedStaging::new();
-    if plan.ram_cache && sample.free_ram > RAM_CACHE_MIN_FREE {
+    if plan.ram_cache {
         if let Some(detailed) = &detailed_manifest {
             let cache_file = File::open(DetailedManifest::cache_path(cache_dir));
             if let Ok(mut cache) = cache_file {
@@ -618,7 +638,8 @@ fn preload_with_sample(
         selected_mb = selected_bytes >> 20,
         detailed_vram_entries = status.detailed_vram_entries,
         ram_staged_entries = status.ram_staged_entries,
-        "texture prewarm: combined Core + Detailed pool configured (42% cap, 40%-45% guardrail)"
+        "texture prewarm: combined Core + Detailed pool configured ({}% cap, 30%-45% guardrail)",
+        plan.combined_vram_percent
     );
     *ACTIVE.lock().unwrap_or_else(|error| error.into_inner()) = Some(Runtime {
         status: status.clone(),

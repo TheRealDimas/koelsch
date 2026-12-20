@@ -1,6 +1,7 @@
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
 import { applyGraphicsPreset, undoGraphicsPreset } from './graphics-presets'
+import { runOptimizerAction, updateOptimizerCards } from './auto-optimizer'
 import { applyHandheldUi, updateHandheldPill } from './handheld'
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
@@ -333,6 +334,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   }
 
   scheduleColorSave()
+  updateOptimizerCards()
 }
 
 function renderPane(): void {
@@ -574,6 +576,19 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'graphics-preset':
       clearTrimUndo()
       applyGraphicsPreset(triggerBtn?.dataset.profile ?? '')
+      break
+    case 'optimizer-apply':
+    case 'optimizer-tier':
+    case 'optimizer-custom':
+    case 'optimizer-undo':
+    case 'optimizer-save':
+    case 'optimizer-rename':
+    case 'optimizer-duplicate':
+    case 'optimizer-import':
+    case 'optimizer-export':
+    case 'optimizer-prewarm':
+    case 'optimizer-staging':
+      await runOptimizerAction(name, triggerBtn)
       break
     case 'undo-preset':
       clearTrimUndo()
@@ -824,6 +839,7 @@ connectViews({
   drawSettingsTabContent,
   syncSettingsCounts,
   refreshSettingsViewPreservingFocus,
+  updateOptimizerCards,
 })
 
 export {

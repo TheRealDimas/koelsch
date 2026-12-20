@@ -15,8 +15,9 @@
 //! Cost: a present adds one relaxed counter ([`frame`], by
 //! `super::perf::frame`). A worker thread, started from the frame line's
 //! once-a-second call (`super::perf::second`), samples every [`TICK`]
-//! while frames are presented: the system's memory figures and the
-//! layer's own atomics, never on the recording threads. Healthy with
+//! while frames are presented and every [`LIVE_TICK`] while F9 or F10
+//! shows: the system's memory figures and the layer's own atomics, never on
+//! the recording threads. Healthy with
 //! `perf_alerts = auto` (the default) nothing is shown, so the present
 //! still reads one flag. An alert shows only after its problem lasted
 //! [`SUSTAIN`] ([`SHADERS_SUSTAIN`] for pending pipelines) and clears
@@ -54,8 +55,10 @@ pub(crate) mod vram;
 /// by the pass recorder; F5, F6, F7, F9 and F10 are VODKA's too.
 pub const DISMISS_KEY: &str = "F11";
 
-/// How often the worker samples and decides.
+/// How often the worker samples and decides with no watcher.
 pub const TICK: Duration = Duration::from_millis(500);
+/// How often the worker refreshes the limiter while F9 or F10 watches it.
+pub const LIVE_TICK: Duration = Duration::from_millis(100);
 /// A memory problem lasts this long before its alert shows.
 pub const SUSTAIN: Duration = Duration::from_secs(5);
 /// A large pipeline backlog lasts this long before its alert shows.
@@ -680,9 +683,16 @@ pub enum AlertKind {
     Memory = 1,
     SharedMemory = 2,
     Shaders = 3,
+    IntelRebar = 4,
 }
 
-const KINDS: [AlertKind; 4] = [AlertKind::Vram, AlertKind::Memory, AlertKind::SharedMemory, AlertKind::Shaders];
+const KINDS: [AlertKind; 5] = [
+    AlertKind::Vram,
+    AlertKind::Memory,
+    AlertKind::SharedMemory,
+    AlertKind::Shaders,
+    AlertKind::IntelRebar,
+];
 
 impl AlertKind {
     fn sustain(self) -> Duration {
@@ -701,6 +711,8 @@ pub enum Cause {
     SharedFull { usage: Usage },
     /// Pipelines queued.
     Shaders { left: u64 },
+    /// Intel Arc Resizable BAR is disabled in firmware/driver.
+    IntelRebar,
 }
 
 /// Which alerts' problems `s` has, by [`AlertKind`], and their figures.
@@ -713,7 +725,8 @@ pub fn conditions(s: &AdvisorSample) -> [Option<Cause>; KINDS.len()] {
     let shared = shared_full(s).map(|usage| Cause::SharedFull { usage });
     let heavy = s.compiling >= FLOOD_COMPILE || (s.compiling >= HEAVY_COMPILE && impaired(s));
     let shaders = (!s.startup && heavy).then_some(Cause::Shaders { left: s.compiling });
-    [vram, memory, shared, shaders]
+    let rebar = crate::intel::rebar_warning().then_some(Cause::IntelRebar);
+    [vram, memory, shared, shaders, rebar]
 }
 
 /// One alert's problem over time.
@@ -897,6 +910,10 @@ pub fn alert_lines(cause: Cause) -> [String; 3] {
             format!("PREPARING PIPELINES ({left} left) - brief stutters or pop-in possible"),
             "Tip: The queue clears automatically. Shader Preparation may help on the next run.",
         ),
+        Cause::IntelRebar => (
+            "INTEL ARC RESIZABLE BAR IS OFF - lower FPS and stutters in heavy scenes".to_owned(),
+            "Fix: Enable Resizable BAR in BIOS or Intel Graphics Software, then restart Windows",
+        ),
     };
     [what, fix.to_owned(), format!("{DISMISS_KEY} to dismiss  |  F10 -> HDR & FX -> Perf Alerts to disable")]
 }
@@ -905,7 +922,7 @@ pub fn alert_lines(cause: Cause) -> [String; 3] {
 pub(super) fn alert_panel(cause: Cause) -> Panel {
     let first = match cause {
         Cause::Vram { .. } | Cause::LowCommit { .. } | Cause::SharedFull { .. } => Tone::Rgb(super::danger_rgb()),
-        Cause::Shaders { .. } => Tone::Rgb(super::warn_rgb()),
+        Cause::Shaders { .. } | Cause::IntelRebar => Tone::Rgb(super::warn_rgb()),
     };
     let tones = [first, Tone::Rgb(super::ok_rgb()), Tone::Dim];
     let rows = alert_lines(cause)
@@ -1029,19 +1046,38 @@ pub(crate) fn start() {
 }
 
 fn run() {
-    let mut last = (Instant::now(), FRAMES.load(Ordering::Relaxed));
+    let mut last_alert = Instant::now();
+    // `(when, FRAMES)` samples for the frame rate over about [`TICK`].
+    // Watched, the window fills with [`LIVE_TICK`] samples.
+    let mut history = std::collections::VecDeque::new();
+    history.push_back((last_alert, FRAMES.load(Ordering::Relaxed)));
     let stamped = std::sync::OnceLock::new();
     loop {
-        std::thread::sleep(TICK);
+        std::thread::sleep(LIVE_TICK);
         let now = Instant::now();
+        let watched = super::menu_shown() || super::perf::panel_open();
+        let step_alerts = now.duration_since(last_alert) >= TICK;
+        if !watched && !step_alerts {
+            continue;
+        }
+        if step_alerts {
+            last_alert = now;
+        }
         let frames = FRAMES.load(Ordering::Relaxed);
-        let presented = frames.saturating_sub(last.1);
-        let seconds = now.duration_since(last.0).as_secs_f32();
-        last = (now, frames);
+        history.push_back((now, frames));
+        while history.len() > 2 && now.duration_since(history[1].0) >= TICK {
+            history.pop_front();
+        }
+        let (since, from) = *history.front().expect("history has a sample");
+        let presented = frames.saturating_sub(from);
+        let seconds = now.duration_since(since).as_secs_f32();
+        let fps = (presented > 0 && seconds > 0.0).then(|| presented as f32 / seconds);
         let result = std::panic::catch_unwind(|| {
             if presented == 0 {
                 // Nothing presented: nothing to draw on, nothing queried.
-                STATE.lock().unwrap_or_else(|e| e.into_inner()).alerts.pause();
+                if step_alerts {
+                    STATE.lock().unwrap_or_else(|e| e.into_inner()).alerts.pause();
+                }
             } else {
                 if stamped.get().is_none()
                     && !crate::pipeline::startup_active()
@@ -1050,7 +1086,7 @@ fn run() {
                 {
                     stamped.get_or_init(|| config.log(budget, arch));
                 }
-                tick(now, (seconds > 0.0).then(|| presented as f32 / seconds));
+                tick(now, fps, step_alerts);
             }
         });
         if result.is_err() {
@@ -1059,13 +1095,15 @@ fn run() {
     }
 }
 
-fn tick(now: Instant, fps: Option<f32>) {
+fn tick(now: Instant, fps: Option<f32>, step_alerts: bool) {
     let mode = mode();
     let watched = super::menu_shown() || super::perf::panel_open();
     if mode == Mode::Off && !watched {
         publish(None);
         let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        state.alerts.step(now, [None; KINDS.len()], mode);
+        if step_alerts {
+            state.alerts.step(now, [None; KINDS.len()], mode);
+        }
         if state.drawn.take().is_some() {
             super::hide_alert();
         }
@@ -1076,7 +1114,9 @@ fn tick(now: Instant, fps: Option<f32>) {
     publish(Some((diagnosis, sample)));
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let previous = state.alerts.shown;
-    state.alerts.step_sample(now, &sample, mode);
+    if step_alerts {
+        state.alerts.step_sample(now, &sample, mode);
+    }
     let banner = state.alerts.banner(mode, &diagnosis);
     if banner == state.drawn {
         return;
@@ -1242,12 +1282,13 @@ mod tests {
 
     /// Causes for the problems `on` names, as a sample would give.
     fn causes(on: [bool; KINDS.len()]) -> [Option<Cause>; KINDS.len()] {
-        let [vram, memory, shared, shaders] = on;
+        let [vram, memory, shared, shaders, rebar] = on;
         [
             vram.then_some(Cause::Vram { usage: usage(15 * GB, 15 * GB), fix: VramFix::TextureDetail }),
             memory.then_some(Cause::LowCommit { left: GB }),
             shared.then_some(Cause::SharedFull { usage: Usage { used: 15 * GB, budget: 16 * GB } }),
             shaders.then_some(Cause::Shaders { left: 50 }),
+            rebar.then_some(Cause::IntelRebar),
         ]
     }
 
@@ -1318,9 +1359,9 @@ mod tests {
         assert!(shared_full(&AdvisorSample { shared: None, ..s }).is_none());
         // Heavy compilation: twenty pipelines, or ten while the frames
         // suffer, out of the startup hold.
-        assert_eq!(on(&AdvisorSample { compiling: 20, ..s }), [false, false, false, true]);
+        assert_eq!(on(&AdvisorSample { compiling: 20, ..s }), [false, false, false, true, false]);
         assert_eq!(on(&AdvisorSample { compiling: 19, ..s }), [false; KINDS.len()]);
-        assert_eq!(on(&AdvisorSample { compiling: 10, fps: Some(30.0), ..s }), [false, false, false, true]);
+        assert_eq!(on(&AdvisorSample { compiling: 10, fps: Some(30.0), ..s }), [false, false, false, true, false]);
         assert_eq!(on(&AdvisorSample { compiling: 9, fps: Some(30.0), ..s }), [false; KINDS.len()]);
         assert_eq!(on(&AdvisorSample { compiling: 500, startup: true, ..s }), [false; KINDS.len()]);
         // GPU-bound from 85% busy.
@@ -1395,7 +1436,7 @@ mod tests {
         // At 96%, a dip with streaming pressure is a problem.
         let dipping = AdvisorSample { vram: usage(144 * GB / 10, 15 * GB), pressure_level: 1, fps: Some(41.0), ..s };
         assert!(matches!(diagnose(&dipping), Diagnosis::VramFull { .. }));
-        assert_eq!(on(&dipping), [true, false, false, false]);
+        assert_eq!(on(&dipping), [true, false, false, false, false]);
     }
 
     /// Steps `alerts` every tick from `from` for `ticks`, `on` throughout.
@@ -1407,7 +1448,7 @@ mod tests {
     fn an_alert_shows_after_five_sustained_seconds_and_clears_after_three() {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
-        let vram = [true, false, false, false];
+        let vram = [true, false, false, false, false];
         let shown = run(&mut alerts, t0, 11, vram, Mode::Auto);
         // Ten ticks (4.5 s) shown nothing; the eleventh, at 5 s, the alert.
         assert!(shown[..10].iter().all(Option::is_none));
@@ -1456,9 +1497,9 @@ mod tests {
     fn another_kind_can_alert_during_vram_cooldown() {
         let mut alerts = Alerts::default();
         let t0 = Instant::now();
-        run(&mut alerts, t0, 11, [true, false, false, false], Mode::Auto);
+        run(&mut alerts, t0, 11, [true, false, false, false, false], Mode::Auto);
         run(&mut alerts, t0 + TICK * 11, 7, [false; KINDS.len()], Mode::Auto);
-        let shown = run(&mut alerts, t0 + TICK * 18, 11, [true, true, false, false], Mode::Auto);
+        let shown = run(&mut alerts, t0 + TICK * 18, 11, [true, true, false, false, false], Mode::Auto);
         assert_eq!(shown[10], Some(AlertKind::Memory));
     }
 
@@ -1542,7 +1583,7 @@ mod tests {
     fn figures_dxgi_did_not_give_are_not_made_up() {
         let s = AdvisorSample { vram: None, shared: None, pressure_level: 2, ..healthy() };
         assert_eq!(diagnose(&s), Diagnosis::VramFull { usage: None, fix: VramFix::TextureDetail });
-        let [vram, memory, shared, _] = conditions(&s);
+        let [vram, memory, shared, _, _] = conditions(&s);
         assert_eq!(vram, Some(Cause::Vram { usage: None, fix: VramFix::TextureDetail }));
         assert_eq!((memory, shared), (None, None));
         let d = diagnose(&s);
@@ -1561,7 +1602,7 @@ mod tests {
     fn heavy_shader_compilation_shows_after_three_seconds() {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
-        let shown = run(&mut alerts, t0, 7, [false, false, false, true], Mode::Auto);
+        let shown = run(&mut alerts, t0, 7, [false, false, false, true, false], Mode::Auto);
         assert!(shown[..6].iter().all(Option::is_none));
         assert_eq!(shown[6], Some(AlertKind::Shaders));
     }
@@ -1570,15 +1611,15 @@ mod tests {
     fn a_pause_in_presenting_never_counts_towards_an_alert() {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
-        run(&mut alerts, t0, 9, [true, false, false, false], Mode::Auto);
+        run(&mut alerts, t0, 9, [true, false, false, false, false], Mode::Auto);
         alerts.pause();
         // Seconds later the problem has to last its five seconds again.
-        let shown = run(&mut alerts, t0 + TICK * 30, 11, [true, false, false, false], Mode::Auto);
+        let shown = run(&mut alerts, t0 + TICK * 30, 11, [true, false, false, false, false], Mode::Auto);
         assert!(shown[..10].iter().all(Option::is_none), "{shown:?}");
         assert_eq!(shown[10], Some(AlertKind::Vram));
         // A shown alert stays through a pause.
         alerts.pause();
-        assert_eq!(alerts.step(t0 + TICK * 60, causes([true, false, false, false]), Mode::Auto), Some(AlertKind::Vram));
+        assert_eq!(alerts.step(t0 + TICK * 60, causes([true, false, false, false, false]), Mode::Auto), Some(AlertKind::Vram));
     }
 
     #[test]
@@ -1587,15 +1628,15 @@ mod tests {
         let mut alerts = Alerts::default();
         // A spike every other tick never lasts: nothing shows.
         for n in 0..100 {
-            let on = [n % 2 == 0, n % 3 == 0, false, n % 2 == 1];
+            let on = [n % 2 == 0, n % 3 == 0, false, n % 2 == 1, false];
             assert_eq!(alerts.step(t0 + TICK * n, causes(on), Mode::Auto), None, "tick {n}");
         }
         // Shown, a single calm sample in the problem does not clear it.
         let t1 = t0 + TICK * 100;
         let mut alerts = Alerts::default();
-        run(&mut alerts, t1, 11, [true, false, false, false], Mode::Auto);
+        run(&mut alerts, t1, 11, [true, false, false, false, false], Mode::Auto);
         for n in 11..60 {
-            let on = [n % 4 != 0, false, false, false];
+            let on = [n % 4 != 0, false, false, false, false];
             assert_eq!(alerts.step(t1 + TICK * n, causes(on), Mode::Auto), Some(AlertKind::Vram), "tick {n}");
         }
     }
@@ -1605,8 +1646,8 @@ mod tests {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
         // Shaders first, then the card's memory joins and outlasts it.
-        run(&mut alerts, t0, 7, [false, false, false, true], Mode::Auto);
-        let shown = run(&mut alerts, t0 + TICK * 7, 11, [true, false, false, true], Mode::Auto);
+        run(&mut alerts, t0, 7, [false, false, false, true, false], Mode::Auto);
+        let shown = run(&mut alerts, t0 + TICK * 7, 11, [true, false, false, true, false], Mode::Auto);
         assert_eq!(shown[0], Some(AlertKind::Shaders));
         assert_eq!(shown[10], Some(AlertKind::Vram));
     }
@@ -1617,12 +1658,12 @@ mod tests {
         let mut alerts = Alerts::default();
         // Nothing shown: the key is the title's.
         assert!(!alerts.hotkey(Mode::Auto));
-        run(&mut alerts, t0, 11, [true, false, false, false], Mode::Auto);
+        run(&mut alerts, t0, 11, [true, false, false, false, false], Mode::Auto);
         assert_eq!(alerts.shown, Some(AlertKind::Vram));
         assert!(alerts.hotkey(Mode::Auto));
         assert_eq!(alerts.shown, None);
         // Not again this session, whatever comes.
-        let shown = run(&mut alerts, t0 + TICK * 11, 40, [true, true, true, true], Mode::Auto);
+        let shown = run(&mut alerts, t0 + TICK * 11, 40, [true, true, true, true, false], Mode::Auto);
         assert!(shown.iter().all(Option::is_none));
         assert!(!alerts.hotkey(Mode::Auto));
         assert!(!alerts.hotkey(Mode::Off));
@@ -1659,12 +1700,12 @@ mod tests {
     fn off_never_shows_but_keeps_tracking() {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
-        let shown = run(&mut alerts, t0, 20, [true, true, true, true], Mode::Off);
+        let shown = run(&mut alerts, t0, 20, [true, true, true, true, false], Mode::Off);
         assert!(shown.iter().all(Option::is_none));
         let s = AdvisorSample { pressure_level: 4, ..healthy() };
         assert_eq!(alerts.banner(Mode::Off, &diagnose(&s)), None);
         // Switched to auto mid-problem, it shows at the next sample.
-        assert_eq!(alerts.step(t0 + TICK * 20, causes([true, false, false, false]), Mode::Auto), Some(AlertKind::Vram));
+        assert_eq!(alerts.step(t0 + TICK * 20, causes([true, false, false, false, false]), Mode::Auto), Some(AlertKind::Vram));
     }
 
     #[test]
@@ -1875,12 +1916,33 @@ mod tests {
     }
 
     #[test]
+    fn live_tick_publishes_a_fresh_limiter_without_stepping_alerts() {
+        let _globals = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        set_mode(Mode::Auto);
+        let t0 = Instant::now();
+        let full = AdvisorSample { pressure_level: 2, ..healthy() };
+        {
+            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            state.alerts.step(t0, conditions(&full), Mode::Auto);
+        }
+        let stale = Diagnosis::GpuBound { busy: 97.0, fix: GpuFix::Resolution };
+        publish(Some((stale, healthy())));
+        tick(t0 + SUSTAIN + TICK, Some(60.0), false);
+        assert_ne!(latest(), Some(stale), "the live tick replaced the stale limiter");
+        let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(state.alerts.shown, None, "alerts step only at their own cadence");
+        drop(state);
+        reset();
+    }
+
+    #[test]
     fn reset_forgets_the_session_but_not_the_settings() {
         let _globals = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         set_mode(Mode::Auto);
         {
             let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            run(&mut state.alerts, Instant::now(), 11, [true, false, false, false], Mode::Auto);
+            run(&mut state.alerts, Instant::now(), 11, [true, false, false, false, false], Mode::Auto);
             assert!(state.alerts.hotkey(Mode::Auto));
         }
         assert!(status().contains("dismissed"));

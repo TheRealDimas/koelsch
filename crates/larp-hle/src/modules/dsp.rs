@@ -311,6 +311,11 @@ pub mod conv {
             (plan.fwd_re.as_slice(), plan.fwd_im.as_slice())
         };
         #[cfg(target_arch = "x86_64")]
+        if _kernels.avx512 {
+            // SAFETY: DspKernels::select checked AVX-512 and AVX2/FMA support.
+            return unsafe { simd512::fft_stages(re, im, inverse, plan, tw_re, tw_im) };
+        }
+        #[cfg(target_arch = "x86_64")]
         if _kernels.avx2_fma {
             // SAFETY: DspKernels::select checked both CPU features.
             return unsafe { simd::fft_stages(re, im, inverse, plan, tw_re, tw_im) };
@@ -363,6 +368,8 @@ pub mod conv {
     struct DspKernels {
         #[cfg(target_arch = "x86_64")]
         avx2_fma: bool,
+        #[cfg(target_arch = "x86_64")]
+        avx512: bool,
     }
 
     impl DspKernels {
@@ -372,12 +379,25 @@ pub mod conv {
         }
 
         fn select(_setting: Option<&str>) -> Self {
+            #[cfg(target_arch = "x86_64")]
+            let enabled = _setting.map(str::trim) != Some("0");
+            #[cfg(target_arch = "x86_64")]
+            let avx2_fma = enabled && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
             Self {
                 #[cfg(target_arch = "x86_64")]
-                avx2_fma: _setting.map(str::trim) != Some("0")
-                    && is_x86_feature_detected!("avx2")
-                    && is_x86_feature_detected!("fma"),
+                avx2_fma,
+                #[cfg(target_arch = "x86_64")]
+                avx512: enabled
+                    && avx2_fma
+                    && larp_formats::cpu::amd_avx512_active(),
             }
+        }
+
+        #[cfg(all(test, target_arch = "x86_64"))]
+        fn avx512_test() -> Self {
+            let mut kernels = Self::select(Some("1"));
+            kernels.avx512 = kernels.avx2_fma && is_x86_feature_detected!("avx512f");
+            kernels
         }
     }
 
@@ -518,6 +538,166 @@ pub mod conv {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    mod simd512 {
+        use super::*;
+        use std::arch::x86_64::*;
+
+        #[target_feature(enable = "avx2,fma,avx512f")]
+        pub(super) unsafe fn fft_stages(
+            re: &mut [f32; N],
+            im: &mut [f32; N],
+            inverse: bool,
+            plan: &FftPlan,
+            tw_re: &[f32],
+            tw_im: &[f32],
+        ) {
+            // Same folded bit reversal and first three stages as the AVX2 path.
+            if inverse {
+                let (xr, xi) = (*re, *im);
+                for i in (0..N).step_by(4) {
+                    let a = plan.bit_rev[i] as usize;
+                    let b = a + BLOCK;
+                    let c = a + BLOCK / 2;
+                    let d = c + BLOCK;
+                    let (r0, r1) = (xr[a] + xr[b], xr[a] - xr[b]);
+                    let (i0, i1) = (xi[a] + xi[b], xi[a] - xi[b]);
+                    let (r2, r3) = (xr[c] + xr[d], xr[c] - xr[d]);
+                    let (i2, i3) = (xi[c] + xi[d], xi[c] - xi[d]);
+                    re[i..i + 4].copy_from_slice(&[r0 + r2, r1 - i3, r0 - r2, r1 + i3]);
+                    im[i..i + 4].copy_from_slice(&[i0 + i2, i1 + r3, i0 - i2, i1 - r3]);
+                }
+            } else {
+                let input: [f32; BLOCK] = re[..BLOCK].try_into().unwrap();
+                for i in (0..N).step_by(4) {
+                    let j = plan.bit_rev[i] as usize;
+                    let (a, b) = (input[j], input[j + BLOCK / 2]);
+                    re[i..i + 4].copy_from_slice(&[a + b, a, a - b, a]);
+                    im[i..i + 4].copy_from_slice(&[0.0, -b, 0.0, b]);
+                }
+            }
+            for (r, i) in re.chunks_exact_mut(8).zip(im.chunks_exact_mut(8)) {
+                let (ar, br) = r.split_at_mut(4);
+                let (ai, bi) = i.split_at_mut(4);
+                fft_butterfly_block(ar, ai, br, bi, &tw_re[3..7], &tw_im[3..7]);
+            }
+            // Stage 3 (half = 8) uses AVX2; stages 4.. use 16-wide AVX-512.
+            {
+                let half = 8usize;
+                let wr = &tw_re[half - 1..2 * half - 1];
+                let wi = &tw_im[half - 1..2 * half - 1];
+                for start in (0..N).step_by(2 * half) {
+                    let a = start;
+                    let b = a + half;
+                    // SAFETY: half is eight, and 2 * half divides N.
+                    unsafe {
+                        let ar = _mm256_loadu_ps(re.as_ptr().add(a));
+                        let ai = _mm256_loadu_ps(im.as_ptr().add(a));
+                        let br = _mm256_loadu_ps(re.as_ptr().add(b));
+                        let bi = _mm256_loadu_ps(im.as_ptr().add(b));
+                        let cr = _mm256_loadu_ps(wr.as_ptr());
+                        let ci = _mm256_loadu_ps(wi.as_ptr());
+                        let tr = _mm256_fmsub_ps(br, cr, _mm256_mul_ps(bi, ci));
+                        let ti = _mm256_fmadd_ps(br, ci, _mm256_mul_ps(bi, cr));
+                        _mm256_storeu_ps(re.as_mut_ptr().add(a), _mm256_add_ps(ar, tr));
+                        _mm256_storeu_ps(im.as_mut_ptr().add(a), _mm256_add_ps(ai, ti));
+                        _mm256_storeu_ps(re.as_mut_ptr().add(b), _mm256_sub_ps(ar, tr));
+                        _mm256_storeu_ps(im.as_mut_ptr().add(b), _mm256_sub_ps(ai, ti));
+                    }
+                }
+            }
+            for stage in 4..FFT_LOG2 {
+                let half = 1usize << stage;
+                let wr = &tw_re[half - 1..2 * half - 1];
+                let wi = &tw_im[half - 1..2 * half - 1];
+                for start in (0..N).step_by(2 * half) {
+                    for k in (0..half).step_by(16) {
+                        let a = start + k;
+                        let b = a + half;
+                        // SAFETY: half is a multiple of 16, 2 * half divides N,
+                        // and both checked twiddle slices have half entries.
+                        unsafe {
+                            let ar = _mm512_loadu_ps(re.as_ptr().add(a));
+                            let ai = _mm512_loadu_ps(im.as_ptr().add(a));
+                            let br = _mm512_loadu_ps(re.as_ptr().add(b));
+                            let bi = _mm512_loadu_ps(im.as_ptr().add(b));
+                            let cr = _mm512_loadu_ps(wr.as_ptr().add(k));
+                            let ci = _mm512_loadu_ps(wi.as_ptr().add(k));
+                            let tr = _mm512_fmsub_ps(br, cr, _mm512_mul_ps(bi, ci));
+                            let ti = _mm512_fmadd_ps(br, ci, _mm512_mul_ps(bi, cr));
+                            _mm512_storeu_ps(re.as_mut_ptr().add(a), _mm512_add_ps(ar, tr));
+                            _mm512_storeu_ps(im.as_mut_ptr().add(a), _mm512_add_ps(ai, ti));
+                            _mm512_storeu_ps(re.as_mut_ptr().add(b), _mm512_sub_ps(ar, tr));
+                            _mm512_storeu_ps(im.as_mut_ptr().add(b), _mm512_sub_ps(ai, ti));
+                        }
+                    }
+                }
+            }
+        }
+
+        #[target_feature(enable = "avx512f")]
+        fn group<const P: usize>(
+            re: &mut [f32; N],
+            im: &mut [f32; N],
+            pairs: [(&Spectrum, &Spectrum); P],
+        ) {
+            for b in (0..BLOCK).step_by(16) {
+                // SAFETY: each spectrum and accumulator holds at least BLOCK
+                // floats per plane. BLOCK is a multiple of 16.
+                unsafe {
+                    let mut ar = _mm512_loadu_ps(re.as_ptr().add(b));
+                    let mut ai = _mm512_loadu_ps(im.as_ptr().add(b));
+                    for &(x, h) in &pairs {
+                        let xr = _mm512_loadu_ps(x.re.as_ptr().add(b));
+                        let xi = _mm512_loadu_ps(x.im.as_ptr().add(b));
+                        let hr = _mm512_loadu_ps(h.re.as_ptr().add(b));
+                        let hi = _mm512_loadu_ps(h.im.as_ptr().add(b));
+                        ar = _mm512_fmadd_ps(xr, hr, ar);
+                        ar = _mm512_fnmadd_ps(xi, hi, ar);
+                        ai = _mm512_fmadd_ps(xr, hi, ai);
+                        ai = _mm512_fmadd_ps(xi, hr, ai);
+                    }
+                    _mm512_storeu_ps(re.as_mut_ptr().add(b), ar);
+                    _mm512_storeu_ps(im.as_mut_ptr().add(b), ai);
+                }
+            }
+        }
+
+        #[target_feature(enable = "avx512f")]
+        pub(super) unsafe fn accumulate(c: &mut Convolver) {
+            let (groups, tail) = c.active.as_chunks::<4>();
+            for group_indices in groups {
+                let pairs = group_indices.map(|(r, p)| (&c.ring[r], &c.ir[p]));
+                group(&mut c.fft_re, &mut c.fft_im, pairs);
+            }
+            for &(r, p) in tail {
+                group(&mut c.fft_re, &mut c.fft_im, [(&c.ring[r], &c.ir[p])]);
+            }
+        }
+
+        #[target_feature(enable = "avx512f")]
+        pub(super) unsafe fn ramp(re: &[f32; N], output: &mut [f32], start: f32, step: f32) {
+            let lanes = _mm512_setr_ps(
+                0., 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12., 13., 14., 15.,
+            );
+            for (i, dst) in output[..BLOCK]
+                .as_chunks_mut::<16>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let idx = _mm512_add_ps(lanes, _mm512_set1_ps((16 * i) as f32));
+                let gain = _mm512_fmadd_ps(idx, _mm512_set1_ps(step), _mm512_set1_ps(start));
+                // SAFETY: each sixteen-sample output maps into the upper half of re.
+                unsafe {
+                    let x = _mm512_loadu_ps(re.as_ptr().add(BLOCK + 16 * i));
+                    let scaled = _mm512_mul_ps(x, _mm512_set1_ps(IFFT_SCALE));
+                    _mm512_storeu_ps(dst.as_mut_ptr(), _mm512_mul_ps(scaled, gain));
+                }
+            }
+        }
+    }
+
     #[derive(Clone)]
     #[repr(align(32))]
     struct Spectrum {
@@ -574,6 +754,11 @@ pub mod conv {
         }
 
         fn accumulate(&mut self) {
+            #[cfg(target_arch = "x86_64")]
+            if self.kernels.avx512 {
+                // SAFETY: DspKernels::select checked AVX-512 support.
+                return unsafe { simd512::accumulate(self) };
+            }
             #[cfg(target_arch = "x86_64")]
             if self.kernels.avx2_fma {
                 // SAFETY: DspKernels::select checked both CPU features.
@@ -643,6 +828,11 @@ pub mod conv {
 
             let gain_start = gains[0];
             let gain_step = (gains[1] - gains[0]) / (BLOCK as f32);
+            #[cfg(target_arch = "x86_64")]
+            if self.kernels.avx512 {
+                // SAFETY: DspKernels::select checked AVX-512 support.
+                return unsafe { simd512::ramp(&self.fft_re, output, gain_start, gain_step) };
+            }
             #[cfg(target_arch = "x86_64")]
             if self.kernels.avx2_fma {
                 // SAFETY: DspKernels::select checked both CPU features.
@@ -748,6 +938,39 @@ pub mod conv {
             }
         }
         eprintln!("max absolute PCM error {max_error:e}");
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx512_reverb_matches_scalar() {
+        let fast = DspKernels::avx512_test();
+        if !fast.avx512 {
+            return;
+        }
+        let mut seed = 29;
+        for count in [1, 2, 5, 16] {
+            let ir: Vec<_> = (0..N * count).map(|_| noise(&mut seed) * 0.25).collect();
+            let mut reference = Convolver::new(&ir).unwrap();
+            reference.kernels = DspKernels::select(Some("0"));
+            let mut candidate = Convolver::new(&ir).unwrap();
+            candidate.kernels = fast;
+            for i in 0..(2 * count + 3) {
+                let mut input = [0.0; BLOCK];
+                if i == 0 {
+                    input[BLOCK - 1] = 1.0;
+                } else if i <= count {
+                    input.fill_with(|| noise(&mut seed));
+                }
+                let gains = [noise(&mut seed), noise(&mut seed)];
+                let mut a = [0.0; BLOCK];
+                let mut b = [0.0; BLOCK];
+                reference.process(&input, gains, &mut a);
+                candidate.process(&input, gains, &mut b);
+                for (j, (x, y)) in a.into_iter().zip(b).enumerate() {
+                    assert!((x - y).abs() < 1e-5, "{count} partitions block {i} sample {j}: {x} vs {y}");
+                }
+            }
+        }
     }
 
     #[cfg(target_arch = "x86_64")]

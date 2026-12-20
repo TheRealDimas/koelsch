@@ -66,6 +66,17 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
     result.map_err(|error| format!("{error:#}"))
 }
 
+/// Auto CPU defaults for this machine. They form the Default profile baseline
+/// for the machine-local CPU toggles, so first-run defaults never fork it.
+fn pc_default_launch() -> LaunchOptions {
+    let cpu = cpu::cpu_info();
+    let mut launch = LaunchOptions::default();
+    launch.amd_x3d_pinning = cpu.vendor == "amd" && cpu.zen.unwrap_or(0) >= 3;
+    launch.amd_zen_avx512 = cpu.vendor == "amd" && cpu.avx512;
+    launch.intel_hybrid_isolation = cpu.vendor == "intel" && cpu.hybrid;
+    launch
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Bootstrap {
@@ -118,7 +129,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
         system_language: config::system_language(),
         config,
         config_path,
-        default_launch: LaunchOptions::default(),
+        default_launch: pc_default_launch(),
         single_key_actions: bindings::SINGLE_KEY_ACTIONS,
         definitions: settings::definitions(),
         notice,
@@ -127,8 +138,14 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
 }
 
 #[tauri::command]
-async fn hardware_info() -> Reply<hardware::Hardware> {
-    async_runtime::spawn_blocking(hardware::detect).await.map_err(|e|e.to_string())
+async fn hardware_info(config: Option<Config>) -> Reply<hardware::Hardware> {
+    let paths = config.map(|c| c.paths);
+    async_runtime::spawn_blocking(move || match paths {
+        Some(paths) => hardware::detect_with_paths(Some(&paths.game_dir), Some(&paths.cache_dir)),
+        None => hardware::detect(),
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

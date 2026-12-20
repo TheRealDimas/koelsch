@@ -9,7 +9,7 @@ import { refreshRuntimes } from './pages/system'
 import { refreshSettings, saveConfig } from './persistence'
 import { el, pathIndicator } from './render'
 import { state, type CacheEdit } from './state'
-import { type Paths } from './types'
+import { type Hardware, type Paths } from './types'
 import { views } from './views'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -195,6 +195,14 @@ async function savePath(key: keyof Paths | 'mfgUnlocker', value: string, edit?: 
       state.runtimesChecked = false
       state.runtimeRequest++
       void refreshRuntimes(state.tab === 'System')
+    }
+    if (key === 'gameDir' || key === 'cacheDir') {
+      try {
+        state.hardware = await invoke<Hardware>('hardware_info', { config: state.config })
+        if (state.tab === 'Play') views.updateQuickGraphics()
+        else if (state.tab === 'Settings' && !edit) drawSettingsTabContent()
+        else if (state.tab === 'System') views.renderPane()
+      } catch { /* keep the previous hardware readout */ }
     }
     if (state.tab === 'Settings' && !edit) drawSettingsTabContent()
     await refreshReady()

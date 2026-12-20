@@ -108,7 +108,8 @@ pub enum Target {
     /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
     StickCurve(Stick),
     /// One of the NVIDIA RTX switches in the F10 NVIDIA RTX page:
-    /// 0 off (default), 1 on.
+    /// 0 off, 1 on. Default is off, except Async Queue Priority, which
+    /// follows the launcher until changed in F10.
     NvidiaSwitch(NvidiaSwitch),
 }
 
@@ -168,6 +169,7 @@ impl Target {
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
             Target::PerfAlerts => Some("auto"),
+            Target::NvidiaSwitch(NvidiaSwitch::AsyncPriority) => Some("launcher"),
             Target::NvidiaSwitch(_) => Some("off"),
             Target::StickCurve(_) => Some("linear"),
             Target::DrawScale
@@ -1269,9 +1271,9 @@ pub const SETTINGS: &[Setting] = &[
         "nvidia_async_priority",
         NvidiaSwitch::AsyncPriority,
         "Async Queue Priority",
-        "Raises the graphics queue to high priority at the next start. Non-NVIDIA cards ignore it.",
+        "Default follows the launcher. On or Off applies at the next start. Non-NVIDIA cards ignore it.",
         When::Start("the host creates its graphics queue at startup"),
-        Some("LARP_ASYNC_PRIORITY"),
+        None,
     ),
     nvidia_rtx(
         "nvidia_virtual_memory_aliasing",
@@ -1557,7 +1559,6 @@ mod tests {
         let supported = [
             ("nvidia_rebar_heap_tuning", "LARP_HEAP_DIRECT"),
             ("nvidia_drs_auto_tuning", "LARP_DRS_AUTO_TUNING"),
-            ("nvidia_async_priority", "LARP_ASYNC_PRIORITY"),
             ("nvidia_virtual_memory_aliasing", "LARP_ALIAS_SHARE"),
             ("nvidia_aftermath_diagnostics", "LARP_AFTERMATH"),
             ("nvidia_ntc", "LARP_NTC"),
@@ -1573,11 +1574,15 @@ mod tests {
         for def in nvidia {
             assert!(def.f10_only(), "{}", def.key);
             assert_eq!(def.choices, SWITCH, "{}", def.key);
-            assert_eq!(def.target.layer_default(), Some("off"), "{}", def.key);
+            let default = if def.key == "nvidia_async_priority" { "launcher" } else { "off" };
+            assert_eq!(def.target.layer_default(), Some(default), "{}", def.key);
             assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only(), "{}", def.key);
             assert!(def.label.len() < 32, "{}", def.label);
             assert!(lines(def.about, 74) <= 2, "{}: {}", def.key, def.about);
-            if let Some((_, env)) = supported.iter().find(|(key, _)| *key == def.key) {
+            if def.key == "nvidia_async_priority" {
+                assert!(matches!(def.when, When::Start(_)), "{}", def.key);
+                assert_eq!(def.env, None, "the launcher env is a default, not an F10 lock");
+            } else if let Some((_, env)) = supported.iter().find(|(key, _)| *key == def.key) {
                 assert!(matches!(def.when, When::Start(_)), "{}", def.key);
                 assert_eq!(def.env, Some(*env), "{}", def.key);
             } else {

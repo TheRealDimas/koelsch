@@ -13,6 +13,7 @@ mod legacy_config;
 mod paths;
 mod runner;
 pub(crate) use hardware::detect;
+pub(crate) fn detect_with_paths(_game: Option<&Path>, _cache: Option<&Path>) -> crate::hardware::Hardware { detect() }
 pub(crate) use legacy_config::{accept, candidate, prior, ready};
 pub(crate) use paths::*;
 pub(crate) use runner::*;

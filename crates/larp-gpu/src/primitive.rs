@@ -45,6 +45,21 @@ pub(crate) fn expand_rects(
             // Only the components inside the vertex: the rest belong to the
             // next one.
             let inside = stride.saturating_sub(at) / kind.bytes();
+            // AVX-512 fast path for f32 vertex components on Zen 4/5.
+            if matches!(kind, Kind::F32)
+                && inside >= n
+                && at <= stride
+                && stride >= n * 4
+                && larp_formats::cpu::rect_fourth_f32_fast(
+                    &mut fourth[at..at + n * 4],
+                    &v(0)[at..at + n * 4],
+                    &v(1)[at..at + n * 4],
+                    &v(2)[at..at + n * 4],
+                    n,
+                )
+            {
+                continue;
+            }
             for c in 0..n.min(inside) {
                 let get = |i: usize| kind.read(&v(i)[at..], c);
                 let value = get(0) + get(2) - get(1);

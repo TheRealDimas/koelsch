@@ -4,6 +4,7 @@ import { pinKeys, type Pin } from '../../runner-settings'
 import { flashSaved } from '../../feedback'
 import { t } from '../../i18n'
 import { applyThemeToDocument, buildThemeForPreset, detectActivePreset, hasCustomTokenOverrides } from '../../palette'
+import { markOptimizerCustom } from '../../optimizer-core'
 import { flushSettingWrites, saveConfig } from '../../persistence'
 import { isFieldModified, tx } from '../../render'
 import { applyUiScale, readUiScale, writeUiScale } from '../../scale'
@@ -104,8 +105,9 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
     }
   }
   const label = t('{0} reset', t(section.label))
+  const marked = (keys.length > 0 || launchChanged) && typeof markOptimizerCustom === 'function' && markOptimizerCustom()
   const writes: Promise<void>[] = [flushSettingWrites(label)]
-  if (launchChanged) writes.push(saveConfig(label))
+  if (launchChanged || marked) writes.push(saveConfig(label))
   views.drawSettingsTabContent()
   await Promise.all(writes)
   for (const key of keys) {

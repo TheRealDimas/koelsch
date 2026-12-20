@@ -1,5 +1,5 @@
 import {
-  advancedEngineFields, advancedOverrideFields, amdFields, dualsenseFields, gameTabLaunchFields,
+  advancedEngineFields, advancedOverrideFields, amdFields, dualsenseFields, gameTabLaunchFields, intelFields,
   gameTabPathKeys, graphicsTabFields, keybindGroups, nvidiaFields, postfxFields, settingsTabs, stickFields, upscalingTabFields, worldFields,
 } from '../../controls'
 import type { Definition, SettingsTab } from '../../types'
@@ -13,6 +13,7 @@ export function settingsSections(definitions: Iterable<Definition>, overrides: r
     upscaling: upscalingTabFields,
     nvidia: nvidiaFields,
     amd: amdFields,
+    intel: intelFields,
     quality: worldFields,
     effects: postfxFields,
     keybinds: [...Object.keys(bindingDefaults), ...keybindGroups.flatMap(group => group.actions.map(action => action.key))],

@@ -3130,6 +3130,43 @@ fn lane_constant_masks(st: &Structured) -> bool {
 static HOST_MAX_WAVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static HOST_NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HOST_IS_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_IS_INTEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_XE_WAVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether the host GPU is Intel's (`VendorId == 0x8086`).
+pub fn set_host_intel(on: bool) {
+    HOST_IS_INTEL.store(on, std::sync::atomic::Ordering::Relaxed);
+    super::key::settings_changed();
+}
+
+/// Whether [`set_host_intel`] said the host GPU is Intel's.
+pub fn host_is_intel() -> bool {
+    HOST_IS_INTEL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Enables Xe-Core wave scheduling hints (Wave16/Wave32) on Intel Arc.
+pub fn set_host_xe_wave(on: bool) {
+    HOST_XE_WAVE.store(on, std::sync::atomic::Ordering::Relaxed);
+    super::key::settings_changed();
+}
+
+/// Whether Xe-Core wave scheduling hints are active.
+pub fn host_xe_wave() -> bool {
+    HOST_XE_WAVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Xe-friendly wave size for a thread group when Xe-Core wave scheduling is
+/// active: Wave32 when the group holds a multiple of 32 threads, else Wave16
+/// when it holds a multiple of 16. `None` when neither applies.
+pub fn xe_wave_hint(group: u32) -> Option<u32> {
+    if group > 0 && group % 32 == 0 {
+        Some(32)
+    } else if group > 0 && group % 16 == 0 {
+        Some(16)
+    } else {
+        None
+    }
+}
 
 /// Tells the translator whether the host GPU is AMD's (`VendorId == 0x1002`):
 /// the AMD-only forms below are on then. From larpcity/larp's AMD builds.
@@ -4001,6 +4038,14 @@ impl<'a> Lower<'a> {
             }
             if console_lanes || one_wave && s.lds_dwords > 0 {
                 s.wave_size = Some(wave);
+            }
+            if s.wave_size.is_none()
+                && host_xe_wave()
+                && !x.native.wave64
+                && !console_lanes
+                && let Some(hint) = xe_wave_hint(group)
+            {
+                s.wave_size = Some(hint);
             }
         }
         let mut no_barrier = HashSet::new();
@@ -20471,5 +20516,15 @@ mod s_buffer_load_tests {
             loads.iter().all(|l| l.mask != 15),
             "wrapping address must not emit a single mask=15 load: {loads:?}"
         );
+    }
+
+    #[test]
+    fn xe_wave_hints_prefer_wave32_then_wave16_for_divisible_groups() {
+        assert_eq!(super::xe_wave_hint(64), Some(32));
+        assert_eq!(super::xe_wave_hint(32), Some(32));
+        assert_eq!(super::xe_wave_hint(16), Some(16));
+        assert_eq!(super::xe_wave_hint(48), Some(16));
+        assert_eq!(super::xe_wave_hint(8), None);
+        assert_eq!(super::xe_wave_hint(0), None);
     }
 }

@@ -3,3 +3,10 @@
 # layer asks for none, and on Windows their set-up loads every module's
 # symbols through DbgHelp and changes `_NT_SYMBOL_PATH`.
 TRACY_CLIENT_SYS_CXXFLAGS = "-DTRACY_NO_CALLSTACK"
+
+[target.x86_64-pc-windows-msvc]
+# x86-64-v3 (AVX2, FMA, BMI2) for every runtime crate and dependency.
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "target-feature=+avx2,+fma,+bmi2",
+]

@@ -394,8 +394,7 @@ pub(crate) fn ser_prepare(device: &ID3D12Device) -> bool {
 /// when async queue priority is on. A reserved NVAPI call; failures are
 /// ignored and the standard queues are still created.
 pub(crate) fn low_latency_queue_hint(device: &ID3D12Device) {
-    if !crate::nvidia::env_or_active("LARP_ASYNC_PRIORITY", false, crate::nvidia::Switch::AsyncPriority)
-    {
+    if !crate::nvidia::on_nvidia() || !crate::nvidia::async_priority_requested() {
         return;
     }
     static CALLED: OnceLock<()> = OnceLock::new();

@@ -498,6 +498,83 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
     tab: 'amd',
   },
+  {
+    key: 'intelXessAiUpscaling',
+    label: 'Intel XeSS AI Upscaling (XMX)',
+    description: 'Uses Arc XMX matrix cores to reconstruct sharp high-resolution frames from lower internal resolutions.',
+    control: 'toggle',
+    tab: 'intel',
+  },
+  {
+    key: 'intelXessMultiFrameGeneration',
+    label: 'Intel XeSS Multi-Frame Generation (2×–4×)',
+    description: 'Generates up to 3 extra frames per rendered frame on Arc GPUs for smoother motion.',
+    control: 'toggle',
+    tab: 'intel',
+  },
+  {
+    key: 'intelXeLowLatency',
+    label: 'Intel Xe Low Latency (XeLL)',
+    description: 'Synchronizes CPU input polling with GPU rendering to cut controller and mouse lag.',
+    control: 'toggle',
+    tab: 'intel',
+  },
+  {
+    key: 'intelIgclRebarOptimization',
+    label: 'IGCL Driver & ReBAR Heap Optimization',
+    description: 'Maps unified console memory straight into Arc VRAM via Resizable BAR and warns if ReBAR is off.',
+    control: 'toggle',
+    tab: 'intel',
+  },
+  {
+    key: 'intelXeWaveSimdScheduling',
+    label: 'Xe-Core Wave & SIMD Shader Scheduling',
+    description: 'Tunes translated Xbox shaders for Intel Xe SIMD lanes to prevent register spills and stutters.',
+    control: 'toggle',
+    tab: 'intel',
+  },
+  {
+    key: 'intelVrsTier2ExecuteIndirect',
+    label: 'Arc Hardware VRS Tier 2 & ExecuteIndirect',
+    description: 'Uses hardware variable-rate shading and GPU indirect draw dispatch to boost FPS in dense scenes.',
+    control: 'toggle',
+    tab: 'intel',
+  },
+  {
+    key: 'intelDstorageXeDecompression',
+    label: 'DirectStorage GPU Decompression (Xe Compute)',
+    description: 'Decompresses game assets on Arc compute units to eliminate fast-driving texture pop-in.',
+    control: 'toggle',
+    tab: 'intel',
+  },
+  {
+    key: 'amdX3dPinning',
+    label: 'AMD Ryzen X3D / CCD Core Pinning',
+    description: 'Keeps game and render threads on the fastest 3D V-Cache CCD while isolating background workers.',
+    control: 'toggle',
+    tab: 'advanced',
+  },
+  {
+    key: 'amdZenAvx512',
+    label: 'AMD Zen 4/5 AVX-512 Acceleration',
+    description: 'Uses 512-bit vector instructions on supported Ryzen CPUs to speed up math and decompression.',
+    control: 'toggle',
+    tab: 'advanced',
+  },
+  {
+    key: 'intelHybridIsolation',
+    label: 'Intel Hybrid P-Core / E-Core Isolation',
+    description: 'Locks rendering and input on P-cores while moving shader compilation and streaming to E-cores.',
+    control: 'toggle',
+    tab: 'advanced',
+  },
+  {
+    key: 'cpuBoostTimerLock',
+    label: 'CPU Boost & Low-Latency Timer Lock',
+    description: 'Prevents Windows core parking and enforces a 1 ms system timer while in-game.',
+    control: 'toggle',
+    tab: 'advanced',
+  },
 ]
 
 export const settingsTabs: { id: SettingsTab; label: string }[] = [
@@ -505,6 +582,7 @@ export const settingsTabs: { id: SettingsTab; label: string }[] = [
   { id: 'upscaling', label: 'Upscaling & Frame Gen' },
   { id: 'nvidia', label: 'NVIDIA RTX' },
   { id: 'amd', label: 'AMD Radeon' },
+  { id: 'intel', label: 'Intel Arc' },
   { id: 'quality', label: 'Quality & World' },
   { id: 'effects', label: 'Effects & Camera' },
   { id: 'keybinds', label: 'Mouse & Keyboard' },
@@ -705,12 +783,19 @@ export const nvidiaFields: string[] = [
 /** Dedicated AMD Radeon tab fields. */
 export const amdFields: string[] = launchFields.filter(field => field.tab === 'amd').map(field => field.key)
 
+/** Dedicated Intel Arc tab fields. */
+export const intelFields: string[] = launchFields.filter(field => field.tab === 'intel').map(field => field.key)
+
 /** Game & everyday paths tab (launch preference + core user directories). */
 export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'rain_fix']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
+  'amdX3dPinning',
+  'amdZenAvx512',
+  'intelHybridIsolation',
+  'cpuBoostTimerLock',
   'dlssPreset',
   'dlssInt8',
   'upscaler_sharpener',

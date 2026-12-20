@@ -191,15 +191,95 @@ pub fn title() -> Title {
         .unwrap_or_default()
 }
 
+/// Restores the process timer resolution and power-throttling policy on exit.
+#[must_use]
+pub struct ConsoleTimerGuard {
+    active: bool,
+    previous_throttling: Option<(u32, u32)>,
+}
+
+impl Drop for ConsoleTimerGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        // SAFETY: matches timeBeginPeriod(1) requested in use_console_timers.
+        unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
+        restore_power_throttling(self.previous_throttling);
+        tracing::info!("processor power: restored timer resolution and power throttling on exit");
+    }
+}
+
 /// Titles pace themselves with short waits (about 4 ms per 5.3 ms mixer
-/// block). Keep millisecond timers even when the window is occluded.
-pub fn use_console_timers() {
+/// block). Keep millisecond timers even when the window is occluded, and
+/// restore both timer resolution and throttling policy when the guard drops.
+pub fn use_console_timers() -> ConsoleTimerGuard {
     use windows_sys::Win32::Media::timeBeginPeriod;
 
+    if !larp_formats::cpu::boost_timer_lock_active() {
+        tracing::info!("processor power: CPU boost & 1 ms timer lock disabled (LARP_CPU_BOOST_TIMER_LOCK=0)");
+        return ConsoleTimerGuard {
+            active: false,
+            previous_throttling: None,
+        };
+    }
+    let previous_throttling = query_power_throttling();
     disable_ecoqos();
     // SAFETY: process-wide timer resolution request.
-    unsafe {
-        timeBeginPeriod(1);
+    let timer = unsafe { timeBeginPeriod(1) };
+    if timer != 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::debug!(%error, "processor power: could not request the 1 ms timer resolution");
+    }
+    tracing::info!("processor power: boost throttling disabled and 1 ms timer requested (CPPC / core parking hint)");
+    ConsoleTimerGuard {
+        active: true,
+        previous_throttling,
+    }
+}
+
+fn query_power_throttling() -> Option<(u32, u32)> {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessInformation, PROCESS_POWER_THROTTLING_STATE,
+        ProcessPowerThrottling,
+    };
+    let mut state: PROCESS_POWER_THROTTLING_STATE = unsafe { std::mem::zeroed() };
+    state.Version = windows_sys::Win32::System::Threading::PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    // SAFETY: the current process pseudo-handle and a sized out structure.
+    let ok = unsafe {
+        GetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw mut state).cast(),
+            size_of_val(&state) as u32,
+        )
+    };
+    (ok != 0).then_some((state.ControlMask, state.StateMask))
+}
+
+fn restore_power_throttling(previous: Option<(u32, u32)>) {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+    };
+    let (control, state) = previous.unwrap_or((0, 0));
+    let restored = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: control,
+        StateMask: state,
+    };
+    // SAFETY: the current process pseudo-handle and a sized state structure.
+    let ok = unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw const restored).cast(),
+            size_of_val(&restored) as u32,
+        )
+    };
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::debug!(%error, "could not restore process power throttling");
     }
 }
 

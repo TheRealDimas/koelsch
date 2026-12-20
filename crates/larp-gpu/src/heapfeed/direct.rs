@@ -70,15 +70,16 @@ pub(crate) fn wanted() -> bool {
             crate::nvidia::env_value("LARP_HEAP_DIRECT", true),
             crate::nvidia::active(crate::nvidia::Switch::RebarHeapTuning),
             crate::amd::ags_depth_bounds_sam_enabled(),
+            crate::intel::rebar_heap_tuning(),
         )
     })
 }
 
 /// Raw environment wins; else NVIDIA's ReBAR switch; else AMD's launcher SAM
-/// switch asks for CPU-mapped card memory (only used where the device reports
-/// `GPUUploadHeapSupported`).
-fn direct_requested(env: Option<bool>, nvidia_active: Option<bool>, amd_sam: bool) -> bool {
-    env.or(nvidia_active).unwrap_or(amd_sam)
+/// switch or Intel's IGCL ReBAR heap switch asks for CPU-mapped card memory
+/// (only used where the device reports `GPUUploadHeapSupported`).
+fn direct_requested(env: Option<bool>, nvidia_active: Option<bool>, amd_sam: bool, intel_rebar: bool) -> bool {
+    env.or(nvidia_active).unwrap_or(amd_sam || intel_rebar)
 }
 
 #[cfg(test)]
@@ -550,12 +551,14 @@ mod tests {
 
     #[test]
     fn amd_sam_switch_requests_direct_heap_unless_explicitly_overridden() {
-        assert!(super::direct_requested(None, None, true));
-        assert!(!super::direct_requested(None, None, false));
-        assert!(!super::direct_requested(Some(false), None, true));
-        assert!(super::direct_requested(Some(true), None, false));
-        assert!(super::direct_requested(None, Some(true), false));
-        assert!(!super::direct_requested(None, Some(false), true));
+        assert!(super::direct_requested(None, None, true, false));
+        assert!(super::direct_requested(None, None, false, true));
+        assert!(!super::direct_requested(None, None, false, false));
+        assert!(!super::direct_requested(Some(false), None, true, true));
+        assert!(super::direct_requested(Some(true), None, false, false));
+        assert!(super::direct_requested(None, Some(true), false, false));
+        assert!(!super::direct_requested(None, Some(false), true, false));
+        assert!(!super::direct_requested(None, Some(false), false, true));
     }
 
     #[test]

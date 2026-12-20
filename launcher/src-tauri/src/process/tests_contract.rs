@@ -102,6 +102,34 @@ fn action(config: &Config, root: &Path, kind: Kind, translate: bool) -> Command 
 }
 
 #[test]
+fn cpu_policy_env_is_explicit_after_hardware_defaults_apply() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut config = fixture(root);
+    assert_command(&action(&config, root, Kind::Play, false), root, &play_args(), play());
+    config.cpu_defaults_applied = true;
+    config.launch.amd_x3d_pinning = true;
+    config.launch.amd_zen_avx512 = false;
+    config.launch.intel_hybrid_isolation = false;
+    config.launch.cpu_boost_timer_lock = false;
+    let mut expected = play();
+    expected.extend([
+        ("LARP_AMD_X3D_PINNING", "1"),
+        ("LARP_AMD_AVX512", "0"),
+        ("LARP_INTEL_HYBRID_ISOLATION", "0"),
+        ("LARP_CPU_BOOST_TIMER_LOCK", "0"),
+    ]);
+    assert_command(&action(&config, root, Kind::Play, false), root, &play_args(), expected.clone());
+    config.launch.amd_x3d_pinning = false;
+    expected.insert("LARP_AMD_X3D_PINNING", "0");
+    assert_command(&action(&config, root, Kind::Play, false), root, &play_args(), expected);
+}
+
+fn play_args() -> [&'static str; 7] {
+    ["run", "@/game $ 雪/game_scarlett_master.exe", "--execute", "--console", "series-s", "--", "-skipToIIS"]
+}
+
+#[test]
 fn default_play_command() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -456,6 +484,49 @@ fn explicit_profile_and_play_probe_have_different_guards_and_environments() {
 }
 
 #[test]
+fn intel_switches_change_play_env_and_clear_on_other_vendors() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut config = fixture(root);
+    let launch = &mut config.launch;
+    launch.intel_xess_ai_upscaling = true;
+    launch.intel_xess_multi_frame_generation = true;
+    launch.intel_xe_low_latency = true;
+    launch.intel_igcl_rebar_optimization = true;
+    launch.intel_xe_wave_simd_scheduling = true;
+    launch.intel_vrs_tier2_execute_indirect = true;
+    launch.intel_dstorage_xe_decompression = true;
+    let mut intel = config.clone();
+    assert!(!configure_for_vendor(&mut intel, Kind::Play, Some(0x8086)).unwrap());
+    let mut expected = play();
+    expected.extend([
+        ("LARP_INTEL_XESS", "1"),
+        ("LARP_INTEL_XESS_MFG", "1"),
+        ("LARP_INTEL_XELL", "1"),
+        ("LARP_INTEL_IGCL_REBAR", "1"),
+        ("LARP_INTEL_WAVE_SIMD", "1"),
+        ("LARP_INTEL_VRS_TIER2", "1"),
+        ("LARP_INTEL_DSTORAGE_XE", "1"),
+    ]);
+    assert_command(
+        &action(&intel, root, Kind::Play, false),
+        root,
+        &["run", "@/game $ 雪/game_scarlett_master.exe", "--execute", "--console", "series-s", "--", "-skipToIIS"],
+        expected,
+    );
+    let mut other = config.clone();
+    configure_for_vendor(&mut other, Kind::Play, Some(0x10de)).unwrap();
+    assert!(!other.launch.intel_xess_ai_upscaling);
+    assert!(!other.launch.intel_xess_multi_frame_generation);
+    assert!(!other.launch.intel_xe_low_latency);
+    assert!(!other.launch.intel_igcl_rebar_optimization);
+    assert!(!other.launch.intel_xe_wave_simd_scheduling);
+    assert!(!other.launch.intel_vrs_tier2_execute_indirect);
+    assert!(!other.launch.intel_dstorage_xe_decompression);
+    assert!(config.launch.intel_xess_ai_upscaling, "the saved profile is not changed");
+}
+
+#[test]
 fn nvidia_switches_change_play_env_and_clear_on_other_vendors() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -601,6 +672,8 @@ fn nvidia_switches_change_play_env_and_clear_on_other_vendors() {
 const MANAGED: &str = "
     LOG GAME_DIR CACHE_DIR SHADER_REPLACE DATA_DIR DLSS_PATH FSR_PATH AMD_FIDELITYFX_PATH AMD_ANTILAG2_PATH AMD_AGS_PATH
     AMD_FSR_FG AMD_ANTILAG2 AMD_RAY_DENOISER_VRS AMD_AGS_WAVE64 AMD_AGS_DEPTH_BOUNDS_SAM AMD_RGD_DIAGNOSTICS
+    INTEL_XESS INTEL_XESS_MFG INTEL_XELL INTEL_IGCL_REBAR INTEL_WAVE_SIMD INTEL_VRS_TIER2 INTEL_DSTORAGE_XE
+    AMD_X3D_PINNING AMD_AVX512 INTEL_HYBRID_ISOLATION CPU_BOOST_TIMER_LOCK
     XESS_PATH STREAMLINE_DIR MNK_BINDINGS OVERLAY_THEME XESS_FG MFG_UNLOCKER DLSS_PRESET
     DLSS_INT8 DLSS_INT8_DIR OWNED RT SUBRENDER_WORKERS LAZY_PIPELINES PERF_OVERLAY
     HIDE_PIPELINE_BANNER GAME_LANGUAGE ULTRAWIDE MODS_DIR NO_TEARING VSYNC ASYNC_COMPUTE
@@ -609,7 +682,7 @@ const MANAGED: &str = "
     WEATHER_FIX RAIN_FIX DS_TRIGGERS DS_HAPTICS DS_TRIGGER_STRENGTH DS_LIGHTBAR MIP_BIAS
     KEPT_MIPS_MB DSTORAGE_CACHE_GB RESOLUTION DISPLAY_MODE HDR HDR_PAPER_WHITE FRAME_RATE UPSCALER
     UPSCALER_SCALE SHARPENING SHARPENER RR FRAME_GENERATION FRAME_GENERATOR REFLEX
-    HANDHELD HANDHELD_PROFILE
+    HANDHELD HANDHELD_PROFILE PREWARM_VRAM_PERCENT PREWARM_RAM_STAGING
     FRAME_WARP_MAX_DEG TEXTURE_DETAIL DEPTH_OF_FIELD FIRST_PERSON VIGNETTE AIM_VIGNETTE DARK_EDGES
     HEAT_HAZE DRAW_SCALE CROWD_DENSITY TRAFFIC_DENSITY PANEL_SCALE";
 

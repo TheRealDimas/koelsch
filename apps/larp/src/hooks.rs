@@ -1376,6 +1376,7 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     #[cfg(feature = "diagnostics")]
     larp_gpu::ticks::entered();
     larp_gpu::antilag::tick_start();
+    larp_gpu::xefg::tick_begin();
     larp_hle::reflex::tick_begin();
     #[cfg(feature = "diagnostics")]
     larp_gpu::ticks::calling();
@@ -1383,6 +1384,7 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     #[cfg(feature = "diagnostics")]
     larp_gpu::ticks::returned();
     larp_hle::reflex::tick_end();
+    larp_gpu::xefg::tick_end();
     result
 }
 

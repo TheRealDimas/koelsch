@@ -58,7 +58,7 @@ function showProfileEditor(kind: 'create' | 'rename'): void {
   input.select()
 }
 
-type ProfileAction = { kind: 'create' | 'import' | 'rename' | 'select'; name: string } | { kind: 'delete' }
+type ProfileAction = { kind: 'create' | 'import' | 'rename' | 'duplicate' | 'select'; name: string } | { kind: 'delete' }
 
 function profileError(error: unknown): string {
   switch (error) {
@@ -147,6 +147,8 @@ function renderProfileControls(): string {
           aria-label="${tx('Import profile')}" title="${tx('Import profile')}">${icons.download}</button>
         <button type="button" class="btn sm icon-only" data-action="profile-export"
           aria-label="${tx('Export profile')}" title="${tx('Export profile')}">${icons.upload}</button>
+        <button type="button" class="btn sm icon-only" data-action="profile-duplicate"
+          aria-label="${tx('Duplicate profile')}" title="${tx('Duplicate profile')}"${isDefault}>${icons.copy}</button>
         <button type="button" class="btn sm icon-only" data-action="profile-rename"
           aria-label="${tx('Rename profile')}" title="${tx('Rename profile')}"${isDefault}>${icons.edit}</button>
         <button type="button" class="btn sm icon-only" data-action="profile-delete"
@@ -176,6 +178,9 @@ async function runProfileAction(name: string): Promise<void> {
         if (path && selected === state.config.activeProfile) await editProfile({ kind: 'export', path })
         break
       }
+      case 'profile-duplicate':
+        if (selected !== 'Default') await editProfile({ kind: 'duplicate', name: selected })
+        break
       case 'profile-rename':
         showProfileEditor('rename')
         break

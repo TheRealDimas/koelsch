@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::platform::detect;
+pub(crate) use crate::platform::detect_with_paths;
 pub(crate) use detect as for_diagnostics;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -44,6 +45,260 @@ pub struct Hardware {
     pub apu_watts: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_memory_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_cores: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raytracing_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enhanced_barriers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebar_active: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sam_active: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvapi_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ags_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader_cores: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rt_cores: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_drive_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_drive_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_safe_limit_bytes: Option<usize>,
+    /// CPU facts for the dedicated AMD Ryzen / Intel Core optimizations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_zen: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_x3d: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_dual_ccd: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_avx512: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_avx2: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_vnni: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_hybrid: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_thread_director: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_p_cores: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_e_cores: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_p_mask: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_e_mask: Option<String>,
+}
+
+/// Applies CPUID facts to the hardware report. Windows adds P/E topology masks
+/// from `GetLogicalProcessorInformationEx` afterwards.
+pub(crate) fn apply_cpu_facts(hardware: &mut Hardware) {
+    let cpu = crate::cpu::cpu_info();
+    if cpu.vendor == "other" && cpu.brand.is_empty() {
+        return;
+    }
+    hardware.cpu_vendor = Some(cpu.vendor.to_owned());
+    if !cpu.brand.is_empty() {
+        hardware.cpu_model = Some(cpu.brand.clone());
+    }
+    hardware.cpu_zen = cpu.zen;
+    hardware.cpu_x3d = Some(cpu.x3d);
+    hardware.cpu_avx512 = Some(cpu.avx512);
+    hardware.cpu_avx2 = Some(cpu.avx2);
+    hardware.cpu_vnni = Some(cpu.vnni);
+    hardware.cpu_hybrid = Some(cpu.hybrid);
+    hardware.cpu_thread_director = Some(cpu.thread_director);
+}
+
+/// Bottleneck-aware tier classification shared by the Windows and Linux probes.
+/// The safe VRAM limit protects fast 4-8 GB cards from high-end texture budgets.
+pub(crate) fn classify(
+    vram_bytes: Option<usize>,
+    physical_cores: usize,
+    memory_bytes: Option<usize>,
+    handheld: bool,
+    drive_type: Option<&str>,
+) -> (&'static str, String, Option<usize>) {
+    const GIB: usize = 1 << 30;
+    let safe_cap = vram_bytes.filter(|v| *v > 0 && *v <= 8_590_000_000).map(|v| v / 4 * 3);
+    let low = |reason: &str, cap: Option<usize>| ("low", reason.to_string(), cap);
+    if handheld {
+        return low("Handheld or battery-powered APU", safe_cap);
+    }
+    if let Some(cap) = safe_cap {
+        return low("8 GB VRAM bottleneck: safe memory limit applied", Some(cap));
+    }
+    if physical_cores < 6 {
+        return low("CPU has fewer than 6 physical cores", None);
+    }
+    if memory_bytes.is_some_and(|ram| ram < 14 * GIB) {
+        return low("System RAM is below 16 GB", None);
+    }
+    let hdd = drive_type.is_some_and(|d| d == "hdd");
+    if vram_bytes.is_some_and(|v| v >= 15_500_000_000)
+        && physical_cores >= 8
+        && memory_bytes.is_some_and(|ram| ram >= 30 * GIB)
+        && !hdd
+    {
+        return (
+            "high",
+            "16 GB+ VRAM, 8+ physical cores, 32 GB+ RAM and solid-state storage".into(),
+            None,
+        );
+    }
+    ("mid", "Balanced GPU, CPU and memory profile".into(), None)
+}
+
+pub(crate) fn apply_tier(hardware: &mut Hardware) {
+    let (tier, reason, safe_limit) = classify_hardware(hardware);
+    hardware.tier = Some(tier.to_string());
+    hardware.tier_reason = Some(reason);
+    hardware.vram_safe_limit_bytes = safe_limit;
+}
+
+const INTEL_ARC_BATTLEMAGE: &[u32] = &[
+    0xE202, 0xE209, 0xE20B, 0xE20C, 0xE20D, 0xE210, 0xE211, 0xE212, 0xE216, 0xE220, 0xE221,
+    0xE222, 0xE223,
+];
+
+/// Matches the runtime's `g_isIntelArcGpu` classifier: exact Alchemist and
+/// Battlemage PCI device ids, or an Arc model name. Intel UHD/Iris integrated
+/// graphics are not Intel Arc.
+pub(crate) fn is_intel_arc(device_id: Option<u32>, name: &str) -> bool {
+    let id = device_id.unwrap_or(0);
+    let lower = name.trim_end_matches('\0').to_ascii_lowercase();
+    let by_id = (0x5690..=0x56C2).contains(&id) || INTEL_ARC_BATTLEMAGE.contains(&id);
+    by_id
+        || lower.contains("battlemage")
+        || lower.contains("alchemist")
+        || (lower.contains("intel") && lower.contains("arc"))
+        || lower.contains("arc b")
+        || lower.contains("arc a")
+        || lower.contains("arc pro")
+}
+
+/// Intel Arc models are classified by exact VRAM size, named tier class and
+/// Resizable BAR state instead of the generic 8 GB rule.
+pub(crate) fn classify_hardware(hardware: &Hardware) -> (&'static str, String, Option<usize>) {
+    let cores = hardware
+        .physical_cores
+        .unwrap_or(hardware.logical_cores.max(1));
+    let name = hardware.gpu.as_deref().unwrap_or("");
+    let intel = if hardware.vendor_id == Some(0x8086) {
+        is_intel_arc(hardware.device_id, name) || (hardware.device_id.is_none() && hardware.arch == "arc")
+    } else {
+        hardware.vendor_id.is_none()
+            && (hardware.arch == "arc"
+                || is_intel_arc(hardware.device_id, name))
+    };
+    if !intel {
+        return classify(
+            hardware.vram_bytes,
+            cores,
+            hardware.memory_bytes,
+            hardware.handheld,
+            hardware.game_drive_type.as_deref(),
+        );
+    }
+    classify_intel_arc(
+        hardware.gpu.as_deref(),
+        hardware.vram_bytes,
+        cores,
+        hardware.memory_bytes,
+        hardware.handheld,
+        hardware.game_drive_type.as_deref(),
+        hardware.rebar_active,
+    )
+}
+
+fn classify_intel_arc(
+    gpu: Option<&str>,
+    vram_bytes: Option<usize>,
+    physical_cores: usize,
+    memory_bytes: Option<usize>,
+    handheld: bool,
+    drive_type: Option<&str>,
+    rebar: Option<bool>,
+) -> (&'static str, String, Option<usize>) {
+    const GIB: usize = 1 << 30;
+    let safe_cap = vram_bytes.filter(|v| *v > 0 && *v <= 8_590_000_000).map(|v| v / 4 * 3);
+    let low = |reason: &str, cap: Option<usize>| ("low", reason.to_string(), cap);
+    if handheld {
+        return low("Handheld or battery-powered APU", safe_cap);
+    }
+    if physical_cores < 6 {
+        return low("CPU has fewer than 6 physical cores", safe_cap);
+    }
+    if memory_bytes.is_some_and(|ram| ram < 14 * GIB) {
+        return low("System RAM is below 16 GB", safe_cap);
+    }
+    let name = gpu.unwrap_or_default().to_ascii_lowercase();
+    let named_low = ["a310", "a380", "a580"].iter().any(|model| name.contains(model));
+    let named_mid = ["a750", "a770", "b570", "b580", "a570m", "a730m", "a770m"]
+        .iter()
+        .any(|model| name.contains(model));
+    let vram = vram_bytes.unwrap_or(0);
+    if named_low || (name.contains("arc") && vram > 0 && vram < 10_000_000_000 && !named_mid) {
+        return low("Intel Arc entry-level GPU: safe memory limit applied", safe_cap);
+    }
+    if named_mid {
+        return (
+            "mid",
+            "Intel Arc Mid-End GPU: balanced XeSS, XeLL and Resizable BAR profile".into(),
+            safe_cap,
+        );
+    }
+    if vram >= 15_500_000_000 {
+        if rebar == Some(false) {
+            return (
+                "mid",
+                "Intel Arc Resizable BAR is off: using Mid-End profile".into(),
+                None,
+            );
+        }
+        let hdd = drive_type.is_some_and(|d| d == "hdd");
+        if physical_cores >= 8
+            && memory_bytes.is_some_and(|ram| ram >= 30 * GIB)
+            && !hdd
+        {
+            return (
+                "high",
+                "Intel Arc 16 GB+ VRAM with Resizable BAR, 8+ physical cores, 32 GB+ RAM and solid-state storage".into(),
+                None,
+            );
+        }
+        return (
+            "mid",
+            "Intel Arc enthusiast GPU limited by CPU, RAM or storage".into(),
+            None,
+        );
+    }
+    if vram >= 10_000_000_000 {
+        return (
+            "mid",
+            "Intel Arc GPU with 10 GB+ VRAM: balanced profile".into(),
+            safe_cap,
+        );
+    }
+    low("Intel Arc GPU with less than 10 GB VRAM: safe memory limit applied", safe_cap)
 }
 
 /// Identify a handheld from SMBIOS product names first, then from the
@@ -217,6 +472,72 @@ mod tests {
                 "{product}"
             );
         }
+    }
+
+    #[test]
+    fn tier_classifier_uses_numeric_specs_and_protects_8gb_cards() {
+        const GIB: usize = 1 << 30;
+        // Fast 8 GB card: Low tier with a 75% safe VRAM limit.
+        let (tier, _, cap) = classify(Some(8 * GIB), 8, Some(32 * GIB), false, Some("nvme-ssd"));
+        assert_eq!(tier, "low");
+        assert_eq!(cap, Some(6 * GIB));
+        // Full high-end desktop.
+        let (tier, _, cap) = classify(Some(16 * GIB), 8, Some(32 * GIB), false, Some("nvme-ssd"));
+        assert_eq!(tier, "high");
+        assert_eq!(cap, None);
+        // Bottlenecks drop a fast GPU to the lower tier.
+        assert_eq!(classify(Some(16 * GIB), 4, Some(64 * GIB), false, Some("nvme-ssd")).0, "low");
+        assert_eq!(classify(Some(16 * GIB), 8, Some(8 * GIB), false, Some("nvme-ssd")).0, "low");
+        assert_eq!(classify(Some(16 * GIB), 8, Some(32 * GIB), false, Some("hdd")).0, "mid");
+        // Handheld APUs stay low even with 16 GB unified memory.
+        assert_eq!(classify(Some(4 * GIB), 8, Some(16 * GIB), true, Some("nvme-ssd")).0, "low");
+    }
+
+    #[test]
+    fn intel_arc_gate_excludes_integrated_graphics() {
+        assert!(is_intel_arc(Some(0xE20B), "Intel(R) Arc(TM) B580 Graphics"));
+        assert!(is_intel_arc(Some(0x56A0), ""));
+        assert!(is_intel_arc(None, "Intel(R) Arc(TM) A770 Graphics"));
+        assert!(is_intel_arc(None, "Intel Arc Pro B60"));
+        assert!(!is_intel_arc(Some(0x9A49), "Intel(R) Iris(R) Xe Graphics"));
+        assert!(!is_intel_arc(Some(0x4680), "Intel(R) UHD Graphics 770"));
+        assert!(!is_intel_arc(Some(0x10DE), "NVIDIA GeForce RTX 5080"));
+    }
+
+    #[test]
+    fn intel_arc_tiers_follow_model_vram_and_rebar() {
+        const GIB: usize = 1 << 30;
+        for name in ["Intel(R) Arc(TM) A380 Graphics", "Intel Arc A580"] {
+            let hw = Hardware {
+                gpu: Some(name.into()), vendor_id: Some(0x8086), arch: "arc".into(),
+                vram_bytes: Some(6 * GIB), physical_cores: Some(8),
+                memory_bytes: Some(32 * GIB), game_drive_type: Some("nvme-ssd".into()),
+                rebar_active: Some(true), ..Default::default()
+            };
+            assert_eq!(classify_hardware(&hw).0, "low", "{name}");
+        }
+        for name in [
+            "Intel(R) Arc(TM) A750 Graphics", "Intel(R) Arc(TM) A770 Graphics",
+            "Intel(R) Arc(TM) B570 Graphics", "Intel(R) Arc(TM) B580 Graphics",
+        ] {
+            let hw = Hardware {
+                gpu: Some(name.into()), vendor_id: Some(0x8086), arch: "arc".into(),
+                vram_bytes: Some(if name.contains("B5") { 12 * GIB } else { 8 * GIB }),
+                physical_cores: Some(8), memory_bytes: Some(32 * GIB),
+                game_drive_type: Some("nvme-ssd".into()), rebar_active: Some(true),
+                ..Default::default()
+            };
+            assert_eq!(classify_hardware(&hw).0, "mid", "{name}");
+        }
+        let enthusiast = |rebar| Hardware {
+            gpu: Some("Intel(R) Arc(TM) Pro B60 Graphics".into()), vendor_id: Some(0x8086),
+            arch: "arc".into(), vram_bytes: Some(16 * GIB), physical_cores: Some(8),
+            memory_bytes: Some(32 * GIB), game_drive_type: Some("nvme-ssd".into()),
+            rebar_active: rebar, ..Default::default()
+        };
+        assert_eq!(classify_hardware(&enthusiast(Some(true))).0, "high");
+        assert_eq!(classify_hardware(&enthusiast(None)).0, "high");
+        assert_eq!(classify_hardware(&enthusiast(Some(false))).0, "mid");
     }
 
     #[test]

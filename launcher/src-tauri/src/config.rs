@@ -142,6 +142,21 @@ pub struct LaunchOptions {
     pub amd_ags_wave64: bool,
     pub amd_ags_depth_bounds_sam: bool,
     pub amd_rgd_crash_diagnostics: bool,
+    pub intel_xess_ai_upscaling: bool,
+    pub intel_xess_multi_frame_generation: bool,
+    pub intel_xe_low_latency: bool,
+    pub intel_igcl_rebar_optimization: bool,
+    pub intel_xe_wave_simd_scheduling: bool,
+    pub intel_vrs_tier2_execute_indirect: bool,
+    pub intel_dstorage_xe_decompression: bool,
+    /// Dedicated AMD Ryzen X3D / CCD affinity pinning in the runtime.
+    pub amd_x3d_pinning: bool,
+    /// AMD Zen 4/5 runtime-dispatched AVX-512 fast paths.
+    pub amd_zen_avx512: bool,
+    /// Intel hybrid P-core / E-core isolation in the runtime.
+    pub intel_hybrid_isolation: bool,
+    /// Windows core-parking boost hint and 1 ms timer lock during gameplay.
+    pub cpu_boost_timer_lock: bool,
     /// Handheld Optimization Mode master switch; also tunes the launch environment.
     #[serde(default)]
     pub handheld_mode: bool,
@@ -183,6 +198,17 @@ impl LaunchOptions {
         self.amd_rgd_crash_diagnostics = false;
     }
 
+    /// Clears every Intel Arc switch for one non-Intel launch.
+    pub(crate) fn clear_intel(&mut self) {
+        self.intel_xess_ai_upscaling = false;
+        self.intel_xess_multi_frame_generation = false;
+        self.intel_xe_low_latency = false;
+        self.intel_igcl_rebar_optimization = false;
+        self.intel_xe_wave_simd_scheduling = false;
+        self.intel_vrs_tier2_execute_indirect = false;
+        self.intel_dstorage_xe_decompression = false;
+    }
+
     /// Strips machine- and user-local fields (DLL path, DLC entitlements,
     /// language, mod/debug/window preferences) so shared profiles carry only
     /// portable graphics and input tuning.
@@ -196,6 +222,11 @@ impl LaunchOptions {
             disable_native_mods: defaults.disable_native_mods,
             auto_minimize: defaults.auto_minimize,
             gpu_crash_diagnostics: defaults.gpu_crash_diagnostics,
+            // CPU topology/SIMD toggles are machine-local hardware policy.
+            amd_x3d_pinning: defaults.amd_x3d_pinning,
+            amd_zen_avx512: defaults.amd_zen_avx512,
+            intel_hybrid_isolation: defaults.intel_hybrid_isolation,
+            cpu_boost_timer_lock: defaults.cpu_boost_timer_lock,
             ..self.clone()
         }
     }
@@ -212,6 +243,10 @@ impl LaunchOptions {
             disable_native_mods: local.disable_native_mods,
             auto_minimize: local.auto_minimize,
             gpu_crash_diagnostics: local.gpu_crash_diagnostics,
+            amd_x3d_pinning: local.amd_x3d_pinning,
+            amd_zen_avx512: local.amd_zen_avx512,
+            intel_hybrid_isolation: local.intel_hybrid_isolation,
+            cpu_boost_timer_lock: local.cpu_boost_timer_lock,
             ..self.clone()
         }
     }
@@ -275,6 +310,17 @@ impl Default for LaunchOptions {
             amd_ags_wave64: false,
             amd_ags_depth_bounds_sam: false,
             amd_rgd_crash_diagnostics: false,
+            intel_xess_ai_upscaling: false,
+            intel_xess_multi_frame_generation: false,
+            intel_xe_low_latency: false,
+            intel_igcl_rebar_optimization: false,
+            intel_xe_wave_simd_scheduling: false,
+            intel_vrs_tier2_execute_indirect: false,
+            intel_dstorage_xe_decompression: false,
+            amd_x3d_pinning: false,
+            amd_zen_avx512: false,
+            intel_hybrid_isolation: false,
+            cpu_boost_timer_lock: true,
             handheld_mode: false,
             handheld_profile: "balanced".into(),
         }
@@ -312,9 +358,30 @@ pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OptimizerState {
+    /// `low`, `mid`, `high`, `custom`, or empty when the optimizer was not used.
+    pub mode: String,
+    /// Tier the active settings came from: `low`, `mid`, `high`, or empty.
+    pub base_tier: String,
+    pub prewarm_vram_percent: Option<u8>,
+    pub ram_texture_staging: Option<bool>,
+    pub custom_name: Option<String>,
+}
+
+impl OptimizerState {
+    pub fn is_empty(&self) -> bool {
+        self.mode.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct SettingsProfile {
     pub launch: LaunchOptions,
     pub settings: settings::Values,
+    #[serde(skip_serializing_if = "OptimizerState::is_empty")]
+    pub optimizer: OptimizerState,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -328,6 +395,8 @@ pub struct Config {
     #[serde(rename = "activeProfile", alias = "active_profile")]
     pub active_profile: String,
     pub profiles: BTreeMap<String, SettingsProfile>,
+    #[serde(skip_serializing_if = "OptimizerState::is_empty")]
+    pub optimizer: OptimizerState,
     pub theme: Theme,
     #[serde(default = "default_language")]
     pub language: String,
@@ -353,6 +422,10 @@ pub struct Config {
     /// is never re-enabled after the user turns it off.
     #[serde(rename = "handheldChosen")]
     pub handheld_chosen: bool,
+    /// Set after the first hardware check applies CPU optimization defaults, so
+    /// later launches send explicit user choices and never re-apply defaults.
+    #[serde(rename = "cpuDefaultsApplied")]
+    pub cpu_defaults_applied: bool,
 }
 
 impl Default for Config {
@@ -364,6 +437,7 @@ impl Default for Config {
             launch: LaunchOptions::default(),
             active_profile: "Default".into(),
             profiles: BTreeMap::new(),
+            optimizer: OptimizerState::default(),
             theme: Theme::default(),
             language: default_language(),
             remember_window_state: true,
@@ -373,6 +447,7 @@ impl Default for Config {
             prewarm_mode: "quiet".into(),
             prewarm_active: false,
             handheld_chosen: false,
+            cpu_defaults_applied: false,
         }
     }
 }
@@ -622,6 +697,28 @@ impl Config {
                 .dstorage_cache_gb
                 .is_none_or(|amount| amount <= (u64::MAX >> 30)),
             "DirectStorage cache cap is too large"
+        );
+        let optimizer = &self.optimizer;
+        ensure!(
+            matches!(optimizer.mode.as_str(), "" | "low" | "mid" | "high" | "custom"),
+            "Choose a supported optimizer mode"
+        );
+        ensure!(
+            matches!(optimizer.base_tier.as_str(), "" | "low" | "mid" | "high"),
+            "Choose a supported optimizer base tier"
+        );
+        ensure!(
+            optimizer
+                .prewarm_vram_percent
+                .is_none_or(|percent| (30..=45).contains(&percent)),
+            "Prewarm VRAM cap must be between 30% and 45%"
+        );
+        ensure!(
+            optimizer
+                .custom_name
+                .as_ref()
+                .is_none_or(|name| name.chars().count() <= 40 && !name.contains(char::is_control)),
+            "Use a profile name of 1 to 40 characters."
         );
         ensure!(
             matches!(

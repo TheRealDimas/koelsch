@@ -7,6 +7,7 @@
 
 pub mod abc;
 pub mod bcpack;
+pub mod cpu;
 pub mod gfx;
 pub mod texture;
 pub mod xma;

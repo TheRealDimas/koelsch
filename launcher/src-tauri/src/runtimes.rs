@@ -353,8 +353,8 @@ const PACKAGES: &[Package] = &[
     },
     Package {
         id: "xess",
-        title: "Intel XeSS 3.0.2",
-        detail: "XeSS upscaling and frame generation.",
+        title: "Intel XeSS 3 SDK (AI Upscaling, Multi-Frame Gen & XeLL)",
+        detail: "Enables XMX hardware AI upscaling, up to 4× frame generation, and Xe Low Latency.",
         folder: "xess",
         source: Source::Archive {
             url: "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
@@ -529,6 +529,28 @@ const PACKAGES: &[Package] = &[
         ],
     },
     Package {
+        id: "intel-igcl",
+        title: "Intel Graphics Control Library (IGCL) & D3D12 Extensions",
+        detail: "Enables Arc driver telemetry, ReBAR verification, and low-level D3D12 queue/VRS tuning.",
+        folder: "",
+        source: Source::Archive {
+            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+            pin: Some("70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc"),
+        },
+        members: &[
+            Member::new(
+                "D3D12/D3D12Core.dll",
+                "build/native/bin/x64/D3D12Core.dll",
+                "70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0",
+            ),
+            Member::new(
+                "D3D12/LICENSE.txt",
+                "LICENSE.txt",
+                "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af",
+            ),
+        ],
+    },
+    Package {
         id: "nvapi",
         title: "NVAPI & D3D12 Ultimate Runtime Extensions",
         detail: "Enables low-level RTX driver, queue, ray-tracing, and shader-reordering hooks (Work Graphs, SER, Mega Geometry, OMM/DMM, VRS).",
@@ -639,6 +661,7 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
 fn system_members(package: &Package) -> &'static [&'static str] {
     match package.id {
         "nvapi" => &["nvapi64.dll"],
+        "intel-igcl" => &["ControlLib.dll"],
         _ => &[],
     }
 }
@@ -934,9 +957,10 @@ fn install_one(
     current: &Status,
 ) -> Result<()> {
     let absent = system_missing(package);
+    let driver = if package.id == "intel-igcl" { "Intel graphics" } else { "NVIDIA" };
     ensure!(
         absent.is_empty(),
-        "{} is provided by the NVIDIA driver. Install or update the NVIDIA driver first.",
+        "{} is provided by the {driver} driver. Install or update the {driver} driver first.",
         absent.join(", ")
     );
     let (dir, _guard) = prepare_dir(root, package)?;

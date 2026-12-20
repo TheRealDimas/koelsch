@@ -8,8 +8,10 @@ Runtimes to install as an array or comma-separated list.
 Defaults to D3D12, DLSS, Streamline, MFG, FSR, XeSS, and SDL3.
 Use DLSSRR, DLSSLATEWARP, and DLSSINT8 to install the optional DLSS runtimes.
 Use NTC, RTXIO, AFTERMATH, and NVAPI to install the optional NVIDIA RTX runtimes.
+Use IGCL to verify the Intel graphics driver ControlLib.dll and install Agility D3D12Core.dll.
 Use AMDFIDELITYFX, AMDANTILAG2, and AMDAGS to install the optional AMD Radeon runtimes.
 NVAPI checks the driver's nvapi64.dll and installs Agility D3D12Core.dll.
+IGCL checks the Intel driver's ControlLib.dll and installs Agility D3D12Core.dll.
 .EXAMPLE
 .\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,SDL3
 .EXAMPLE
@@ -22,7 +24,7 @@ param(
     [string]$Destination,
     [ArgumentCompleter({
         param($command, $parameter, $word)
-        'D3D12', 'DLSS', 'DLSSRR', 'DLSSLATEWARP', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'AMDFIDELITYFX', 'AMDANTILAG2', 'AMDAGS', 'XeSS', 'SDL3', 'NTC', 'RTXIO', 'AFTERMATH', 'NVAPI' -like "$word*"
+        'D3D12', 'DLSS', 'DLSSRR', 'DLSSLATEWARP', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'AMDFIDELITYFX', 'AMDANTILAG2', 'AMDAGS', 'XeSS', 'SDL3', 'NTC', 'RTXIO', 'AFTERMATH', 'NVAPI', 'IGCL' -like "$word*"
     })]
     [string[]]$Components = @('D3D12', 'DLSS', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3'),
     [switch]$Help
@@ -229,6 +231,18 @@ $runtimes = @{
             (New-RuntimeFile 'aftermath-license.txt' '606B69FB994B63E2122711694CDE23A656BF861A8A27C2BAB42ACF5897230D4B' 'LICENSE')
         )
     }
+    IGCL = @{
+        Label = 'Intel Graphics Control Library (IGCL) & D3D12 Extensions'
+        Folder = ''
+        Archive = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg'
+        ArchiveSha256 = '70489669C2BBEAF318B62D72B0AC3E753D521387BFC848C9763791C4E920BFCC'
+        SystemFiles = @('ControlLib.dll')
+        DriverName = 'Intel graphics'
+        Files = @(
+            (New-RuntimeFile 'D3D12/D3D12Core.dll' '70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0' 'build/native/bin/x64/D3D12Core.dll')
+            (New-RuntimeFile 'D3D12/LICENSE.txt' 'C30B054818F141F016901BBB6260069BED3BDB0EE30BBAD52F389258EC1A50AF' 'LICENSE.txt')
+        )
+    }
     NVAPI = @{
         Label = 'NVAPI & D3D12 Ultimate Runtime Extensions'
         Folder = ''
@@ -312,7 +326,8 @@ try {
             foreach ($name in $runtime.SystemFiles) {
                 $systemFile = Join-Path (Join-Path $env:SystemRoot 'System32') $name
                 if (-not (Test-Path -LiteralPath $systemFile -PathType Leaf)) {
-                    throw "$name is provided by the NVIDIA driver. Install or update the NVIDIA driver first."
+                    $driver = if ($runtime.DriverName) { $runtime.DriverName } else { 'NVIDIA' }
+                    throw "$name is provided by the $driver driver. Install or update the $driver driver first."
                 }
             }
         }
