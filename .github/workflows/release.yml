@@ -19,7 +19,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
@@ -54,7 +54,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-target-
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -63,6 +63,13 @@ jobs:
         run: |
           npm install --global pnpm@11.21.0
           dotnet tool install --global wix --version 5.0.2
+          $wix = Join-Path $env:USERPROFILE '.dotnet\tools\wix.exe'
+          if (-not (Test-Path -LiteralPath $wix -PathType Leaf)) {
+            throw "WiX 5 was not installed at '$wix'."
+          }
+          & $wix --version
+          if ($LASTEXITCODE -ne 0) { throw 'WiX 5 could not run.' }
+          "WIX=$wix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build release files
         shell: pwsh
@@ -70,7 +77,7 @@ jobs:
           .\scripts\build-release.ps1 -TargetDir "${{ github.workspace }}\target"
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.RELEASE_TOKEN }}
           draft: false
