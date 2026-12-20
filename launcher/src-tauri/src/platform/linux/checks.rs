@@ -49,7 +49,7 @@ fn memory(cache: &Path) -> Check {
     )
 }
 
-pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
+pub(crate) fn run_checks(config: &Config, root: &Path, _home_root: &Path, console: &str, texture: &str) -> Vec<Check> {
     let (hw, count) = super::hardware::cached();
     let detail = format!(
         "{} adapter(s): {}. Guest selection unverified.",
@@ -99,7 +99,7 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
     });
     checks
 }
-pub(crate) fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
+pub(crate) fn apply(id: &str, config: &Config, root: &Path, _home_root: &Path) -> Result<String> {
     ensure!(id == "shaders", "Unsupported system fix: {id}");
     let i = super::Install::resolve(&super::Environment::capture(), &config.paths.shader_replace)?;
     i.validate(&config.paths.larp_exe)?;

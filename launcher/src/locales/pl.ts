@@ -245,6 +245,8 @@ export default {
   "Desktop shortcut removed": "Usunięto skrót z pulpitu",
   "No quick-play shortcut found": "Nie znaleziono skrótu do szybkiego uruchamiania gry",
   "System": "System",
+  "Expand logs": "Rozwiń logi",
+  "Collapse logs": "Zwiń logi",
   "Logs": "Logi",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "Zmiany zadziałają przy następnym uruchomieniu gry. Aby zmienić ustawienia od razu, naciśnij F10 w grze.",
   "Check Logs for mods that failed to load.": "Sprawdź w logach, których modów nie udało się wczytać.",

@@ -245,6 +245,8 @@ export default {
   "Desktop shortcut removed": "Desktopverknüpfung entfernt",
   "No quick-play shortcut found": "Keine Verknüpfung zum Schnellstart gefunden",
   "System": "System",
+  "Expand logs": "Protokolle erweitern",
+  "Collapse logs": "Protokolle einklappen",
   "Logs": "Protokolle",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "Änderungen hier gelten ab dem nächsten Spielstart. Drücke im Spiel F10, um Einstellungen sofort zu ändern.",
   "Check Logs for mods that failed to load.": "Prüfe unter „Protokolle“, welche Mods nicht geladen wurden.",

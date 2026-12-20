@@ -257,7 +257,7 @@ fn unsupported_actions_fail_closed() {
     assert!(LaunchContext::new(&mut Config::default(), Kind::Profile).is_err());
     assert!(!platform::runtime_allowed("agility"));
     for id in ["nvprofile", "hags", "pagefile", "gpupref"] {
-        assert!(crate::pcsetup::apply(id, &Config::default(), Path::new("")).is_err());
+        assert!(crate::pcsetup::apply(id, &Config::default(), Path::new(""), Path::new("")).is_err());
     }
 }
 
@@ -299,7 +299,7 @@ fn setup_guards_both_installations_and_rejects_untrusted_fixes() {
         let marker = pack.join(".shader-pack-version");
         fs::write(&marker, b"keep").unwrap();
         c.paths.shader_replace = pack;
-        let clean = || crate::pcsetup::apply("shaders", &c, &root);
+        let clean = || crate::pcsetup::apply("shaders", &c, &root, &root);
         for target in [&root, &other] {
             let _other = crate::instance::lock_install(target).unwrap();
             assert!(clean().unwrap_err().to_string().contains("already in use"));
@@ -313,7 +313,7 @@ fn setup_guards_both_installations_and_rejects_untrusted_fixes() {
         assert_eq!(fs::read(&marker).unwrap(), b"keep");
         for id in ["nvprofile", "gpupref"] {
             assert!(
-                crate::pcsetup::apply(id, &c, &root)
+                crate::pcsetup::apply(id, &c, &root, &root)
                     .unwrap_err()
                     .to_string()
                     .contains("Unsupported")

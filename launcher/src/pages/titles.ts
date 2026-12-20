@@ -168,7 +168,7 @@ export function renderCompatibilityBody(): string {
 }
 
 export function renderCompatibilityReport(): string {
-  return `<section class="quick-card compatibility-report" id="compatibility-report" aria-labelledby="compat-heading">
+  return `<section class="quick-card compatibility-report" id="compatibility-report" aria-labelledby="compat-heading" tabindex="0">
     <div id="compat-report-body">${renderCompatibilityBody()}</div>
   </section>`
 }

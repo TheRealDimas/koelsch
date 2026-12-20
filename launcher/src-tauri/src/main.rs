@@ -893,7 +893,7 @@ async fn pc_checks(state: State<'_, Launcher>, config: Config, console: String, 
     async_runtime::spawn_blocking(move || {
         guarded_pc_checks(&state, || {
             let root = runtime_root(&state, &config);
-            pcsetup::run_checks(&config, &root, &console, &texture)
+            pcsetup::run_checks(&config, &root, &state.base, &console, &texture)
         })
     })
     .await
@@ -908,7 +908,7 @@ async fn pc_fix(state: State<'_, Launcher>, config: Config, id: String) -> Reply
             begin_operation(&state, "Another launcher operation is in progress")?;
         drop(settings);
         let root = runtime_root(&state, &config);
-        reply(pcsetup::apply(&id, &config, &root))
+        reply(pcsetup::apply(&id, &config, &root, &state.base))
     })
     .await
     .map_err(|error| error.to_string())?

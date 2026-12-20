@@ -209,6 +209,8 @@ export default {
   "Set the data folder in Settings → Folders to save settings.ini.": "请在“设置 → 文件夹”中指定数据目录，以保存 settings.ini。",
   "Saves": "存档",
   "System": "系统",
+  "Expand logs": "展开日志",
+  "Collapse logs": "收起日志",
   "Logs": "日志",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "此处的更改将在下次启动游戏时生效。如需立即调整设置，请在游戏中按 F10。",
   "Check Logs for mods that failed to load.": "请在“日志”中查看哪些模组加载失败。",

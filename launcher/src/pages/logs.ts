@@ -184,9 +184,31 @@ function renderLogActions(): string {
   </div>`
 }
 
+function logsExpandLabel(): string {
+  return state.logsExpanded ? t('Collapse logs') : t('Expand logs')
+}
+
+function logsExpandButtonHtml(): string {
+  return `${state.logsExpanded ? icons.collapse : icons.expand}<span>${esc(logsExpandLabel())}</span>`
+}
+
+function syncLogsExpandedUi(button?: HTMLButtonElement): void {
+  const control = button ?? el<HTMLButtonElement>('logs-expand-btn')
+  if (control) {
+    control.title = logsExpandLabel()
+    control.setAttribute('aria-pressed', String(state.logsExpanded))
+    control.innerHTML = logsExpandButtonHtml()
+  }
+  const output = el('log-console')
+  if (output) {
+    if (state.autoScroll) output.scrollTop = output.scrollHeight
+    updateJumpButton(output)
+  }
+}
+
 function renderLogs(): string {
   return `
-    <div class="logs-page">
+    <div class="logs-page${state.logsExpanded ? ' is-expanded' : ''}" id="logs-page">
     ${logsProgressHtml()}
     <div class="console-shell">
       <div class="console-toolbar">
@@ -210,6 +232,7 @@ function renderLogs(): string {
           ${tx('Auto-scroll')}
           ${renderSwitch('autoscroll', 'logs', 'Auto-scroll', state.autoScroll)}
         </label>
+        <button type="button" class="btn sm" id="logs-expand-btn" data-action="toggle-logs-expanded" aria-pressed="${state.logsExpanded}" title="${esc(logsExpandLabel())}">${logsExpandButtonHtml()}</button>
         <button type="button" class="btn sm" id="copy-logs-btn" data-action="copy-logs">${icons.copy}<span>${tx('Copy')}</span></button>
         <button type="button" class="btn sm" id="clear-logs-btn" data-action="clear-logs">${tx('Clear')}</button>
       </div>
@@ -392,6 +415,11 @@ async function runLogAction(name: string, triggerBtn?: HTMLButtonElement): Promi
         diagnosticsError = state.notice
         el('notice')?.scrollIntoView({ block: 'nearest' })
       }
+      break
+    case 'toggle-logs-expanded':
+      state.logsExpanded = !state.logsExpanded
+      el('logs-page')?.classList.toggle('is-expanded', state.logsExpanded)
+      syncLogsExpandedUi(triggerBtn)
       break
     case 'jump-latest':
       setAutoScroll(true)

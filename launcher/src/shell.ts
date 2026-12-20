@@ -643,6 +643,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     }
     case 'copy-diagnostics':
     case 'report-issue':
+    case 'toggle-logs-expanded':
     case 'jump-latest':
     case 'copy-logs':
     case 'clear-logs':

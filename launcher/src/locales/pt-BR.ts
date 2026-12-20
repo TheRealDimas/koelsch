@@ -245,6 +245,8 @@ export default {
   "No quick-play shortcut found": "Nenhum atalho de início rápido encontrado",
   "Saves": "Saves",
   "System": "Sistema",
+  "Expand logs": "Expandir logs",
+  "Collapse logs": "Recolher logs",
   "Logs": "Logs",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "Estas mudanças só valem na próxima vez que você iniciar o jogo. Para ajustar agora, pressione F10 no jogo.",
   "Check Logs for mods that failed to load.": "Veja em Logs quais mods não foram carregados.",

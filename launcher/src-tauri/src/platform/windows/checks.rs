@@ -8,7 +8,10 @@ use crate::{
     process::command,
 };
 use anyhow::{Context, Result, bail};
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use windows::{
     Wdk::Graphics::Direct3D::{
         D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO,
@@ -605,7 +608,7 @@ pub(crate) fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
 }
 
 /// Every check, for the launcher's config and the settings it read.
-pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
+pub(crate) fn run_checks(config: &Config, root: &Path, home_root: &Path, console: &str, texture: &str) -> Vec<Check> {
     let facts = facts();
     let procs = processes();
     let mut checks = vec![check_gpu(&facts)];
@@ -627,8 +630,13 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
     checks.push(check_controllers(&procs));
     checks.extend(check_overlays(&procs));
     let defender_dirs = defender_dirs(config, root);
-    let exclusions = defender_exclusions();
-    if let Some(check) = defender_check(exclusions.as_deref(), &defender_dirs) {
+    let lookup = defender_exclusions();
+    let recorded = if matches!(&lookup, DefenderLookup::Hidden) {
+        load_defender_record(home_root)
+    } else {
+        Vec::new()
+    };
+    if let Some(check) = defender_check(&lookup, &defender_dirs, &recorded) {
         checks.push(check);
     }
     checks.push(check_memory(&facts, &config.paths.cache_dir));
@@ -710,19 +718,37 @@ fn defender_path_covered(target: &Path, exclusions: &[String]) -> bool {
     })
 }
 
-fn defender_check(exclusions: Option<&[String]>, dirs: &[PathBuf]) -> Option<Check> {
+#[derive(Debug, PartialEq, Eq)]
+enum DefenderLookup {
+    /// Exclusion paths Windows returned to this process.
+    Visible(Vec<String>),
+    /// Windows hides exclusions from standard users ("N/A: Must be an administrator...").
+    Hidden,
+    /// Defender preferences could not be read at all.
+    Unavailable,
+}
+
+fn defender_check(
+    lookup: &DefenderLookup,
+    dirs: &[PathBuf],
+    recorded: &[String],
+) -> Option<Check> {
     let dirs: Vec<&PathBuf> = dirs.iter().filter(|dir| !dir.as_os_str().is_empty()).collect();
     if dirs.is_empty() {
         return None;
     }
     let title = "Windows Defender folder exclusions";
-    let Some(exclusions) = exclusions else {
-        return Some(Check::new(
-            "defender",
-            title,
-            Status::Info,
-            "Windows Defender exclusions could not be checked.",
-        ));
+    let exclusions = match lookup {
+        DefenderLookup::Unavailable => {
+            return Some(Check::new(
+                "defender",
+                title,
+                Status::Info,
+                "Windows Defender exclusions could not be checked.",
+            ));
+        }
+        DefenderLookup::Visible(paths) => paths.as_slice(),
+        DefenderLookup::Hidden => recorded,
     };
     let missing: Vec<&PathBuf> = dirs
         .iter()
@@ -761,29 +787,94 @@ fn defender_fix_script(dirs: &[PathBuf]) -> String {
         .map(|dir| super::profile::ps_single_quote(&dir.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(",");
-    format!("$paths = @({paths}); Add-MpPreference -ExclusionPath $paths -ErrorAction Stop")
+    format!(
+        "$paths = @({paths}); Add-MpPreference -ExclusionPath $paths -ErrorAction Stop; \
+         $current = @((Get-MpPreference -ErrorAction Stop).ExclusionPath | ForEach-Object {{ ([string]$_).Trim().Trim('\"').Replace('/', '\\').TrimEnd('\\').ToLowerInvariant() }}); \
+         $missing = @($paths | Where-Object {{ $target = ([string]$_).Trim().Trim('\"').Replace('/', '\\').TrimEnd('\\').ToLowerInvariant(); -not ($current | Where-Object {{ $_ -eq $target -or $target.StartsWith($_ + '\\') }}) }}); \
+         if ($missing.Count -gt 0) {{ throw ('Windows Defender did not keep these exclusions: ' + ($missing -join ', ')) }}"
+    )
 }
 
-/// Current Windows Defender exclusion paths, or `None` when Defender does not
-/// expose them (for example when a third-party antivirus is active).
-fn defender_exclusions() -> Option<Vec<String>> {
-    let script = "$ErrorActionPreference='SilentlyContinue'; $p = Get-MpPreference; if ($null -eq $p) { exit 4 }; Write-Output 'KOELSCH_DEFENDER_OK'; foreach ($x in @($p.ExclusionPath)) { if ($x) { Write-Output ('KOELSCH_PATH:' + $x) } }";
-    let output = command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+const DEFENDER_RECORD_FILE: &str = ".defender-exclusions.json";
+
+fn defender_record_path(root: &Path) -> Option<PathBuf> {
+    (!root.as_os_str().is_empty()).then(|| root.join(DEFENDER_RECORD_FILE))
+}
+
+/// Remember exclusions that an elevated Defender call verified. Windows hides
+/// the exclusion list from standard users, so later checks need this record.
+fn write_defender_record(root: &Path, dirs: &[PathBuf]) -> Result<()> {
+    let Some(path) = defender_record_path(root) else {
+        return Ok(());
+    };
+    let paths: Vec<String> = dirs
+        .iter()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .collect();
+    fs::create_dir_all(root)?;
+    fs::write(&path, serde_json::to_vec(&paths)?)
+        .with_context(|| format!("Saving {}", path.display()))
+}
+
+fn apply_defender_fix(
+    root: &Path,
+    dirs: &[PathBuf],
+    elevate: impl FnOnce(&str) -> Result<()>,
+) -> Result<()> {
+    if dirs.is_empty() {
+        bail!("No Koelsch folders to exclude.");
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    elevate(&defender_fix_script(dirs))?;
+    write_defender_record(root, dirs).context("Saving the Windows Defender exclusion status")
+}
+
+fn load_defender_record(root: &Path) -> Vec<String> {
+    let Some(path) = defender_record_path(root) else {
+        return Vec::new();
+    };
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+fn parse_defender_exclusions(text: &str) -> Option<DefenderLookup> {
     if !text.lines().any(|line| line.trim() == "KOELSCH_DEFENDER_OK") {
         return None;
     }
-    Some(
-        text.lines()
-            .filter_map(|line| line.trim().strip_prefix("KOELSCH_PATH:").map(str::to_owned))
-            .collect(),
-    )
+    let mut paths = Vec::new();
+    for value in text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("KOELSCH_PATH:"))
+    {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if value.to_ascii_lowercase().starts_with("n/a:") {
+            return Some(DefenderLookup::Hidden);
+        }
+        paths.push(value.to_owned());
+    }
+    Some(DefenderLookup::Visible(paths))
+}
+
+/// Current Windows Defender exclusion paths. Standard users cannot read the
+/// list (`Hidden`); third-party antivirus tools may not expose it (`Unavailable`).
+fn defender_exclusions() -> DefenderLookup {
+    let script = "$ErrorActionPreference='SilentlyContinue'; $p = Get-MpPreference; if ($null -eq $p) { exit 4 }; Write-Output 'KOELSCH_DEFENDER_OK'; foreach ($x in @($p.ExclusionPath)) { if ($x) { Write-Output ('KOELSCH_PATH:' + $x) } }";
+    let Ok(output) = command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+    else {
+        return DefenderLookup::Unavailable;
+    };
+    if !output.status.success() {
+        return DefenderLookup::Unavailable;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_defender_exclusions(&text).unwrap_or(DefenderLookup::Unavailable)
 }
 
 fn pagefile_fix_script(sys_drive: &str) -> String {
@@ -794,7 +885,7 @@ fn pagefile_fix_script(sys_drive: &str) -> String {
 }
 
 /// Applies the system fix of check `id` (the preset is the frontend's).
-pub(crate) fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
+pub(crate) fn apply(id: &str, config: &Config, root: &Path, home_root: &Path) -> Result<String> {
     let _installation = crate::instance::lock_setup(id, root, config)?;
     match setup_fix(id, &config.paths.larp_exe)? {
         SetupFix::Pagefile => {
@@ -834,10 +925,7 @@ pub(crate) fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
         SetupFix::Shaders => crate::pcsetup::shaders::clean_shaders(config, root),
         SetupFix::Defender => {
             let dirs = defender_dirs(config, root);
-            if dirs.is_empty() {
-                bail!("No Koelsch folders to exclude.");
-            }
-            elevated_powershell(&defender_fix_script(&dirs))?;
+            apply_defender_fix(home_root, &dirs, elevated_powershell)?;
             Ok(
                 "Windows Defender folder exclusions added for the Koelsch install, cache and game folders."
                     .into(),
@@ -1011,11 +1099,11 @@ mod tests {
             PathBuf::from(r"D:\KoelschCache"),
             PathBuf::from(r"E:\Games\LARP"),
         ];
-        let partial = vec![
+        let partial = DefenderLookup::Visible(vec![
             r"c:\games\koelsch\".to_owned(),
             r"D:/KoelschCache".to_owned(),
-        ];
-        let check = defender_check(Some(&partial), &dirs).unwrap();
+        ]);
+        let check = defender_check(&partial, &dirs, &[]).unwrap();
         assert_eq!(check.id, "defender");
         assert_eq!(check.status, Status::Warn);
         assert_eq!(
@@ -1026,23 +1114,72 @@ mod tests {
         assert!(!check.reboot);
         assert!(check.detail.contains(r"E:\Games\LARP"));
 
-        let covering = vec![
+        let covering = DefenderLookup::Visible(vec![
             r"C:\Games".to_owned(),
             r"D:\KoelschCache".to_owned(),
             r"E:\".to_owned(),
-        ];
-        let covered = defender_check(Some(&covering), &dirs).unwrap();
+        ]);
+        let covered = defender_check(&covering, &dirs, &[]).unwrap();
         assert_eq!((covered.status, covered.fix), (Status::Ok, None));
 
-        let unknown = defender_check(None, &dirs).unwrap();
+        let unknown = defender_check(&DefenderLookup::Unavailable, &dirs, &[]).unwrap();
         assert_eq!((unknown.status, unknown.fix), (Status::Info, None));
-        assert!(defender_check(None, &[]).is_none());
+        assert!(defender_check(&DefenderLookup::Unavailable, &[], &[]).is_none());
 
-        let verbatim = vec![r"\\?\C:\Games".to_owned()];
+        let verbatim = DefenderLookup::Visible(vec![r"\\?\C:\Games".to_owned()]);
         assert_eq!(
-            defender_check(Some(&verbatim), &dirs[..1]).unwrap().status,
+            defender_check(&verbatim, &dirs[..1], &[]).unwrap().status,
             Status::Ok
         );
+    }
+
+    #[test]
+    fn defender_lookup_recognizes_the_non_admin_placeholder_as_hidden() {
+        let hidden = "KOELSCH_DEFENDER_OK\r\nKOELSCH_PATH:N/A: Must be an administrator to view exclusions\r\n";
+        assert_eq!(
+            parse_defender_exclusions(hidden),
+            Some(DefenderLookup::Hidden)
+        );
+        let visible = "KOELSCH_DEFENDER_OK\nKOELSCH_PATH:c:\\games\\koelsch\\\n";
+        assert_eq!(
+            parse_defender_exclusions(visible),
+            Some(DefenderLookup::Visible(vec![r"c:\games\koelsch\".to_owned()]))
+        );
+        assert_eq!(parse_defender_exclusions("KOELSCH_PATH:C:\\Games"), None);
+    }
+
+    #[test]
+    fn defender_record_verifies_hidden_exclusions_after_an_applied_fix() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dirs = vec![
+            PathBuf::from(r"C:\Games\Koelsch"),
+            PathBuf::from(r"D:\KoelschCache"),
+        ];
+        let hidden_without_record = defender_check(&DefenderLookup::Hidden, &dirs, &[]).unwrap();
+        assert_eq!(hidden_without_record.status, Status::Warn);
+        assert_eq!(
+            hidden_without_record.fix,
+            Some("Add Windows Defender Folder Exclusion")
+        );
+
+        write_defender_record(root, &dirs).unwrap();
+        let record = load_defender_record(root);
+        assert_eq!(
+            record,
+            vec![r"C:\Games\Koelsch".to_owned(), r"D:\KoelschCache".to_owned()]
+        );
+        let applied = defender_check(&DefenderLookup::Hidden, &dirs, &record).unwrap();
+        assert_eq!((applied.status, applied.fix), (Status::Ok, None));
+
+        let mut expanded = dirs.clone();
+        expanded.push(PathBuf::from(r"E:\Games\LARP"));
+        let missing = defender_check(&DefenderLookup::Hidden, &expanded, &record).unwrap();
+        assert_eq!(missing.status, Status::Warn);
+        assert!(missing.detail.contains(r"E:\Games\LARP"));
+
+        fs::write(root.join(DEFENDER_RECORD_FILE), b"not json").unwrap();
+        assert!(load_defender_record(root).is_empty());
     }
 
     #[test]
@@ -1050,7 +1187,36 @@ mod tests {
         let script = defender_fix_script(&[PathBuf::from(r"C:\Games\O'Brien\Koelsch")]);
         assert!(script.contains(r"'C:\Games\O''Brien\Koelsch'"), "{script}");
         assert!(script.contains("Add-MpPreference -ExclusionPath $paths"));
+        assert!(script.contains("Get-MpPreference -ErrorAction Stop"));
+        assert!(script.contains("throw ('Windows Defender did not keep these exclusions:"));
         let unicode = defender_fix_script(&[PathBuf::from("C:\\x\u{2019}y")]);
         assert!(unicode.contains("\u{2019}\u{2019}"), "{unicode}");
+    }
+
+    #[test]
+    fn defender_fix_records_exclusions_only_after_elevation_succeeds() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = vec![
+            PathBuf::from(r"C:\Games\Koelsch"),
+            PathBuf::from(r"D:\KoelschCache"),
+        ];
+        let mut seen = String::new();
+        apply_defender_fix(temp.path(), &dirs, |script| {
+            seen = script.to_owned();
+            Ok(())
+        })
+        .unwrap();
+        assert!(seen.contains("Get-MpPreference -ErrorAction Stop"));
+        let record = load_defender_record(temp.path());
+        let check = defender_check(&DefenderLookup::Hidden, &dirs, &record).unwrap();
+        assert_eq!((check.status, check.fix), (Status::Ok, None));
+
+        let failed = tempfile::tempdir().unwrap();
+        let result = apply_defender_fix(failed.path(), &dirs, |_| bail!("approval canceled"));
+        assert!(result.is_err());
+        let record = load_defender_record(failed.path());
+        let check = defender_check(&DefenderLookup::Hidden, &dirs, &record).unwrap();
+        assert_eq!(check.status, Status::Warn);
+        assert!(apply_defender_fix(failed.path(), &[], |_| panic!("ran with no dirs")).is_err());
     }
 }

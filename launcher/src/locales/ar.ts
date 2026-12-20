@@ -208,6 +208,8 @@ export default {
   "Set the data folder in Settings → Folders to save settings.ini.": "حدّد مجلد البيانات في «الإعدادات» ← «المجلدات» لحفظ settings.ini.",
   "Saves": "ملفات الحفظ",
   "System": "النظام",
+  "Expand logs": "توسيع السجلات",
+  "Collapse logs": "طي السجلات",
   "Logs": "السجلات",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "تسري التغييرات هنا عند تشغيل اللعبة مجددًا. لتعديل الإعدادات الآن، اضغط F10 داخل اللعبة.",
   "Check Logs for mods that failed to load.": "راجع «السجلات» لمعرفة التعديلات التي تعذّر تحميلها.",

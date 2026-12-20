@@ -122,10 +122,37 @@
   min-height: 0;
 }
 
-.compatibility-report {
+.logs-page.is-expanded .console-shell {
+  flex: 1 1 auto;
+}
+
+.logs-page.is-expanded .compatibility-report {
+  display: none;
+}
+
+/* Two classes so this scroll container beats the later `.quick-card { overflow: visible }` rule. */
+.quick-card.compatibility-report {
   flex: 0 1 40%;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
+  padding-bottom: 14px;
+}
+
+.compatibility-report .section-head {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+
+.compatibility-report .section-head > div:first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.compatibility-report .title-actions {
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin-inline-start: auto;
 }
 
 .compat-title {

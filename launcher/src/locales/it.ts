@@ -208,6 +208,8 @@ export default {
   "Set the data folder in Settings → Folders to save settings.ini.": "Per salvare settings.ini, indica la cartella dei dati in Impostazioni → Cartelle.",
   "Saves": "Salvataggi",
   "System": "Sistema",
+  "Expand logs": "Espandi log",
+  "Collapse logs": "Riduci log",
   "Logs": "Log",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "Le modifiche avranno effetto al prossimo avvio del gioco. Per cambiare subito le impostazioni, premi F10 in gioco.",
   "Check Logs for mods that failed to load.": "Controlla nei log quali mod non sono state caricate.",

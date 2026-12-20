@@ -206,6 +206,8 @@ export default {
   "Set the data folder in Settings → Folders to save settings.ini.": "Pour enregistrer settings.ini, indiquez le dossier de données dans Paramètres → Dossiers.",
   "Saves": "Sauvegardes",
   "System": "Système",
+  "Expand logs": "Agrandir les journaux",
+  "Collapse logs": "Réduire les journaux",
   "Logs": "Journaux",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "Ces changements prendront effet au prochain lancement. Pour régler le jeu dès maintenant, appuyez sur F10 en jeu.",
   "Check Logs for mods that failed to load.": "Ouvrez « Journaux » pour voir quels mods n’ont pas pu être chargés.",

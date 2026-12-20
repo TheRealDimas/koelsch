@@ -334,7 +334,7 @@ mod tests {
         assert!(dirty.detail.contains("Victory"), "{}", dirty.detail);
 
         #[cfg(windows)]
-        let msg = apply("shaders", &cfg, temp.path()).unwrap();
+        let msg = apply("shaders", &cfg, temp.path(), temp.path()).unwrap();
         #[cfg(target_os = "linux")]
         let msg = clean_shaders(&cfg, temp.path()).unwrap();
         assert!(msg.contains("Removed 2"), "{msg}");

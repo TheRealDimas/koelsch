@@ -95,6 +95,7 @@ class LauncherState {
   prewarmAutoStarted = false
   prewarmPaused = false
   autoScroll = true
+  logsExpanded = false
   search = ''
   settingsTab: SettingsTab = 'graphics'
   settingsTabUserChosen = false

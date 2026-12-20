@@ -208,6 +208,8 @@ export default {
   "Set the data folder in Settings → Folders to save settings.ini.": "settings.ini dosyasını kaydetmek için Ayarlar → Klasörler bölümünde veri klasörünü seçin.",
   "Saves": "Kayıtlar",
   "System": "Sistem",
+  "Expand logs": "Günlükleri genişlet",
+  "Collapse logs": "Günlükleri daralt",
   "Logs": "Günlükler",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "Değişiklikler oyunu bir sonraki başlatışınızda uygulanır. Ayarları hemen değiştirmek için oyunda F10'a basın.",
   "Check Logs for mods that failed to load.": "Yüklenemeyen modları Günlükler bölümünde kontrol edin.",

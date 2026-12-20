@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { LogBuffer, MAX_LOG_LINES, logSearch, matchesLog } from '../src/pages/log-buffer.ts'
@@ -214,4 +215,50 @@ test('both support actions use the diagnostics API and report copy failure witho
   assert.deepEqual(calls[1], ['build_diagnostics', { config: state.config, linesPerSource: 40 }])
   await runLogAction('report-issue')
   assert.deepEqual(calls[2], ['open_link', { name: 'report-issue' }])
+})
+
+test('expanding logs hides the compatibility report and restores the console view', async () => {
+  const titleCss = readFileSync(new URL('../src/pages/titles.css', import.meta.url), 'utf8')
+  assert.match(titleCss, /\.logs-page\.is-expanded \.console-shell\s*\{[^}]*flex: 1 1 auto/)
+  assert.match(titleCss, /\.logs-page\.is-expanded \.compatibility-report\s*\{[^}]*display: none/)
+  Object.assign(state, { tab: 'Logs', logsExpanded: false, autoScroll: true })
+  const collapsed = logsPage.render()
+  assert.match(collapsed, /class="logs-page" id="logs-page"/)
+  assert.match(collapsed, /id="logs-expand-btn"[^>]*data-action="toggle-logs-expanded"[^>]*aria-pressed="false"[^>]*title="Expand logs"/)
+  assert.match(collapsed, /Expand logs<\/span>/)
+  assert.match(collapsed, /class="quick-card compatibility-report"/)
+  state.logsExpanded = true
+  const expanded = logsPage.render()
+  assert.match(expanded, /class="logs-page is-expanded" id="logs-page"/)
+  assert.match(expanded, /id="logs-expand-btn"[^>]*aria-pressed="true"[^>]*title="Collapse logs"/)
+  assert.match(expanded, /Collapse logs<\/span>/)
+  state.logsExpanded = false
+
+  const page = { expanded: false, classList: { toggle(_, active) { page.expanded = active } } }
+  const button = { title: '', innerHTML: '', attrs: {}, setAttribute(name, value) { this.attrs[name] = value } }
+  const output = { scrollHeight: 900, clientHeight: 300, scrollTop: 0 }
+  const jump = { hidden: true }
+  const elements = { 'logs-page': page, 'logs-expand-btn': button, 'log-console': output, 'jump-latest': jump }
+  globalThis.document = { getElementById: id => elements[id] }
+
+  await runLogAction('toggle-logs-expanded', button)
+  assert.equal(state.logsExpanded, true)
+  assert.equal(page.expanded, true)
+  assert.equal(button.title, 'Collapse logs')
+  assert.equal(button.attrs['aria-pressed'], 'true')
+  assert.match(button.innerHTML, /Collapse logs<\/span>/)
+  assert.equal(output.scrollTop, 900)
+  assert.equal(jump.hidden, true)
+
+  state.autoScroll = false
+  output.scrollTop = 150
+  await runLogAction('toggle-logs-expanded', button)
+  assert.equal(state.logsExpanded, false)
+  assert.equal(page.expanded, false)
+  assert.equal(button.title, 'Expand logs')
+  assert.equal(button.attrs['aria-pressed'], 'false')
+  assert.match(button.innerHTML, /Expand logs<\/span>/)
+  assert.equal(output.scrollTop, 150)
+  assert.equal(jump.hidden, false)
+  state.autoScroll = true
 })

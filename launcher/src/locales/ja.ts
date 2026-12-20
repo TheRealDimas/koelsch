@@ -206,6 +206,8 @@ export default {
   "Set the data folder in Settings → Folders to save settings.ini.": "settings.ini を保存するには、「設定 → フォルダー」でデータフォルダーを設定してください。",
   "Saves": "セーブ",
   "System": "システム",
+  "Expand logs": "ログを拡大",
+  "Collapse logs": "ログを縮小",
   "Logs": "ログ",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "ここでの変更は次回ゲームを起動したときに反映されます。今すぐ変更するには、ゲーム中に F10 を押してください。",
   "Check Logs for mods that failed to load.": "読み込みに失敗した MOD がないか「ログ」を確認してください。",

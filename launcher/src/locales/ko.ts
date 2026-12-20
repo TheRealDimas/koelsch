@@ -210,6 +210,8 @@ export default {
   "Set the data folder in Settings → Folders to save settings.ini.": "settings.ini를 저장하려면 설정 → 폴더에서 데이터 폴더를 지정하세요.",
   "Saves": "세이브",
   "System": "시스템",
+  "Expand logs": "로그 확장",
+  "Collapse logs": "로그 축소",
   "Logs": "로그",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "여기서 변경한 설정은 다음 게임 실행 시 적용됩니다. 바로 변경하려면 게임에서 F10을 누르세요.",
   "Check Logs for mods that failed to load.": "로그에서 불러오지 못한 모드를 확인하세요.",

@@ -291,17 +291,17 @@ mod tests {
         config.paths.shader_replace = pack;
         let updating = lock_install(root).unwrap();
         for id in ["nvprofile", "gpupref", "shaders"] {
-            let error = crate::pcsetup::apply(id, &config, other.path()).unwrap_err();
+            let error = crate::pcsetup::apply(id, &config, other.path(), root).unwrap_err();
             assert!(error.to_string().contains("already in use"), "{error:#}");
         }
         assert_eq!(fs::read(&marker).unwrap(), b"keep");
         drop(updating);
         let other_update = lock_install(other.path()).unwrap();
-        let error = crate::pcsetup::apply("shaders", &config, root).unwrap_err();
+        let error = crate::pcsetup::apply("shaders", &config, root, root).unwrap_err();
         assert!(error.to_string().contains("already in use"), "{error:#}");
         assert_eq!(fs::read(&marker).unwrap(), b"keep");
         drop(other_update);
-        crate::pcsetup::apply("shaders", &config, root).unwrap();
+        crate::pcsetup::apply("shaders", &config, root, root).unwrap();
         assert!(!marker.exists());
     }
 

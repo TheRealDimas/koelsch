@@ -162,3 +162,12 @@ test('Manage profiles opens Settings, focuses the selector and removes the bar w
   assert.equal(bar.hidden, true)
   assert.equal(bar.innerHTML, '')
 })
+
+test('Logs expand action is delegated to the Logs page', async () => {
+  const s = fixture()
+  const calls = []
+  const button = { dataset: {} }
+  s.runLogAction = async (name, trigger) => calls.push([name, trigger])
+  await s.runAction('toggle-logs-expanded', button)
+  assert.deepEqual(calls, [['toggle-logs-expanded', button]])
+})

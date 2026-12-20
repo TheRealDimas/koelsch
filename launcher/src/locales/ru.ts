@@ -206,6 +206,8 @@ export default {
   "Set the data folder in Settings → Folders to save settings.ini.": "Чтобы сохранить settings.ini, укажите каталог данных в разделе «Настройки → Папки».",
   "Saves": "Сохранения",
   "System": "Система",
+  "Expand logs": "Развернуть журналы",
+  "Collapse logs": "Свернуть журналы",
   "Logs": "Журналы",
   "Changes here apply the next time you start the game. Press F10 in game to change settings now.": "Изменения вступят в силу при следующем запуске игры. Чтобы изменить настройки сейчас, нажмите F10 в игре.",
   "Check Logs for mods that failed to load.": "В разделе «Журналы» проверьте, какие моды не загрузились.",
