@@ -340,18 +340,23 @@ pub fn warm(
             .context("no live DXGI VRAM budget or adapter memory for texture prewarm")?;
         let plan = larp_gpu::texture_prewarm::plan(sample)
             .context("combined Core + Detailed Texture Pool has no usable VRAM budget")?;
-        // Keep the legacy core manifest in sync for old core entries.
-        let core_manifest = larp_gpu::texture_prewarm::write_manifest(&cfg.cache_dir, sample)?;
+        // Explicit legacy core entries stay in sync before detailed prewarm.
+        // Without one, derive the core tier after detailed manifest exists.
+        let explicit_core = larp_gpu::texture_prewarm::has_explicit_core_entries(&cfg.cache_dir);
         let mut core_categories = [0u32; 5];
         let mut core_category_bytes = [0u64; 5];
         let mut core_bytes = 0u64;
-        for entry in &core_manifest.entries {
-            let slot = entry.category.index();
-            core_categories[slot] = core_categories[slot].saturating_add(1);
-            core_category_bytes[slot] = core_category_bytes[slot].saturating_add(entry.bytes);
-            core_bytes = core_bytes.saturating_add(entry.bytes);
+        let mut core_entries = 0u32;
+        if explicit_core {
+            let core_manifest = larp_gpu::texture_prewarm::write_manifest(&cfg.cache_dir, sample)?;
+            for entry in &core_manifest.entries {
+                let slot = entry.category.index();
+                core_categories[slot] = core_categories[slot].saturating_add(1);
+                core_category_bytes[slot] = core_category_bytes[slot].saturating_add(entry.bytes);
+                core_bytes = core_bytes.saturating_add(entry.bytes);
+            }
+            core_entries = core_manifest.entries.len() as u32;
         }
-        let core_entries = core_manifest.entries.len() as u32;
         let mut scan_paths = paths.clone();
         if scan_paths.is_empty() {
             if let Some(game_dir) = cfg.game_dir.clone() {
@@ -394,12 +399,42 @@ pub fn warm(
                 }
             },
         )?;
+        let mut derived_core = false;
+        if core_entries == 0 && !summary.manifest.entries.is_empty() {
+            let core_manifest = larp_gpu::texture_prewarm::write_manifest(&cfg.cache_dir, sample)?;
+            if !core_manifest.entries.is_empty() {
+                derived_core = true;
+                core_entries = core_manifest.entries.len() as u32;
+                core_bytes = 0;
+                core_categories = [0u32; 5];
+                core_category_bytes = [0u64; 5];
+                for entry in &core_manifest.entries {
+                    let slot = entry.category.index();
+                    core_categories[slot] = core_categories[slot].saturating_add(1);
+                    core_category_bytes[slot] =
+                        core_category_bytes[slot].saturating_add(entry.bytes);
+                    core_bytes = core_bytes.saturating_add(entry.bytes);
+                }
+            }
+        }
         let entries = summary.manifest.entries.len();
-        let categories: [u32; 5] = std::array::from_fn(|index| {
-            summary.categories[index].saturating_add(core_categories[index])
-        });
-        let cache_bytes = summary.cache_bytes.saturating_add(core_bytes);
-        let processed = summary.processed.saturating_add(core_entries);
+        let categories: [u32; 5] = if derived_core {
+            summary.categories
+        } else {
+            std::array::from_fn(|index| {
+                summary.categories[index].saturating_add(core_categories[index])
+            })
+        };
+        let cache_bytes = if derived_core {
+            summary.cache_bytes
+        } else {
+            summary.cache_bytes.saturating_add(core_bytes)
+        };
+        let processed = if derived_core {
+            summary.processed
+        } else {
+            summary.processed.saturating_add(core_entries)
+        };
         println!(
             "texture manifest {} entries={} core_entries={} processed={} failed={} cache_bytes={} core_bytes={} archives={} categories={},{},{},{},{}",
             larp_gpu::texture_prewarm::detailed::DetailedManifest::manifest_path(&cfg.cache_dir).display(),

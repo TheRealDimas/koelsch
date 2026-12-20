@@ -320,6 +320,7 @@ impl Shader {
     #[cold]
     #[inline(never)]
     fn translated_slow(&self) -> Option<&Translated> {
+        let _nvtx = crate::nvtx::range(c"shader translation");
         timed(
             &self.translated,
             || {

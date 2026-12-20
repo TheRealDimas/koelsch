@@ -11,6 +11,7 @@ import { isNvidiaGpu, matchesVendorTab, renderFieldByKey, renderPathSettingRow, 
 import { renderUiScaleControl } from '../../scale'
 import { state } from '../../state'
 import { esc } from '../../ui'
+import { renderVendorMasterCard } from '../../vendor-master'
 import { renderKeybindsTab } from '../keybinds'
 import { renderLauncherRows } from '../settings-launcher-rows'
 import { renderGameFoldersManager, renderHomeDirectoryTree } from './folders'
@@ -200,6 +201,10 @@ export function renderSection(section: Section, filtering: boolean): string {
           const keys = section.keys.filter(key => advancedGroup(state.definitions.get(key)!) === label)
           return keys.length ? group(label, fields(keys)) : ''
         }).join('')
+    case 'nvidia':
+    case 'amd':
+    case 'intel':
+      return (filtering ? '' : renderVendorMasterCard(section.id)) + fields(section.keys, matchesVendorTab(section.id))
     default:
       return fields(section.keys, matchesVendorTab(section.id))
   }

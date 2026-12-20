@@ -1,6 +1,6 @@
 [package]
 name = "larp-launcher"
-version = "0.0.7-beta"
+version = "0.0.8-beta"
 edition = "2024"
 
 [workspace]

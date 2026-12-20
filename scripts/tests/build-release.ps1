@@ -1,4 +1,4 @@
-# Run with Windows PowerShell and Python 3.10+. No Cargo, DXC, NSIS or network required.
+# Run with Windows PowerShell and Python 3.10+. No Cargo, DXC, WiX or network required.
 $ErrorActionPreference = 'Stop'
 $temp = [IO.Path]::GetTempPath()
 $fixture = Join-Path $temp ('koelsch-package-[local]-' + [guid]::NewGuid().ToString('N'))
@@ -86,36 +86,38 @@ try {
         ForEach-Object { $_.FullName.Substring($fixture.Length).Replace('\', '/') }
     Set-FixtureFile '.git/info/exclude' (($baseline + '/dist/') -join "`n")
     foreach ($i in 1..7) { Set-FixtureFile "launcher/src-tauri/icons/icon-$i.png" 'draft' }
-    Set-FixtureFile 'dist/KOELSCH-Setup.exe' 'old installer'
+    Set-FixtureFile 'dist/KOELSCH-Setup.msi' 'old installer'
+    Set-FixtureFile 'dist/KOELSCH-Setup.exe' 'legacy installer'
     Set-FixtureFile 'dist/koelsch-win64.zip' 'old zip'
     Set-FixtureFile 'dist/koelsch-win64/README.md' 'old folder'
-    $setup = Join-Path $fixture 'dist\KOELSCH-Setup.exe'
+    $setup = Join-Path $fixture 'dist\KOELSCH-Setup.msi'
+    $legacySetup = Join-Path $fixture 'dist\KOELSCH-Setup.exe'
     $zip = Join-Path $fixture 'dist\koelsch-win64.zip'
     # A missing installer tool must be diagnosed before checking an absent
     # binary, even in a checkout whose name contains wildcard characters.
-    $oldNsis = $env:MAKENSIS
+    $oldWix = $env:WIX
     try {
-        $env:MAKENSIS = 'missing-' + [guid]::NewGuid().ToString('N') + '.exe'
+        $env:WIX = 'missing-' + [guid]::NewGuid().ToString('N') + '.exe'
         try {
             & $packager -TargetDir (Join-Path $fixture 'missing') -SkipBuild
             throw 'Expected the installer preflight to fail.'
         } catch {
-            if ($_.Exception.Message -notmatch 'MAKENSIS points to') { throw }
+            if ($_.Exception.Message -notmatch 'WIX points to') { throw }
         }
     } finally {
-        if ($null -eq $oldNsis) { Remove-Item -LiteralPath Env:MAKENSIS -ErrorAction SilentlyContinue }
-        else { $env:MAKENSIS = $oldNsis }
+        if ($null -eq $oldWix) { Remove-Item -LiteralPath Env:WIX -ErrorAction SilentlyContinue }
+        else { $env:WIX = $oldWix }
     }
 
     $handle = [IO.File]::Open($setup, 'Open', 'Read', 'None')
-    try { Assert-PackageFailure 'KOELSCH-Setup\.exe' } finally { $handle.Dispose() }
+    try { Assert-PackageFailure 'KOELSCH-Setup\.msi' } finally { $handle.Dispose() }
     if ([IO.File]::ReadAllText($zip) -ne 'old zip') { throw 'Published zip with locked installer.' }
     if ([IO.File]::ReadAllText((Join-Path $fixture 'dist\koelsch-win64\README.md')) -ne 'old folder') {
         throw 'Did not restore the previous folder with locked installer.'
     }
     & {
         # Dot-source only the fixture copy, in an isolated scope, to exercise
-        # the real environment helper without invoking cargo, pnpm or NSIS.
+        # the real environment helper without invoking cargo, pnpm or WiX.
         . $packager -TargetDir $target -SkipBuild -SkipInstaller
         $key = 'VODKA_FIXTURE_' + [guid]::NewGuid().ToString('N')
         try {
@@ -140,6 +142,7 @@ try {
         }
     }
     if (Test-Path -LiteralPath $setup) { throw 'Stale installer survived.' }
+    if (Test-Path -LiteralPath $legacySetup) { throw 'Stale legacy installer survived.' }
     $sums = [IO.File]::ReadAllText((Join-Path $fixture 'dist\SHA256SUMS.txt')).Trim()
     $expectedSums = @(
         "$((Get-FileHash -LiteralPath $zip).Hash)  koelsch-win64.zip"

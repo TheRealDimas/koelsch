@@ -81,7 +81,7 @@ test('prewarm exposes the three unified levels with stage labels', () => {
   html = s.renderPrewarm()
   assert.match(html, /Core textures/)
   assert.equal(s.prewarmMode(), 'full')
-  assert.match(s.prewarmLevelHint(), /42% of available VRAM \(40%-45% guardrail\)/)
+  assert.match(s.prewarmLevelHint(), /The runtime picks a 38%, 52% or 62% VRAM cap/)
 })
 
 test('stage progress shows exact counters, active phase and skipped textures', () => {

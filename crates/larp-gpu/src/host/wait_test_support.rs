@@ -81,6 +81,7 @@ fn sparse_unmap_waits_for_pending_copies() {
     COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
     host.signal_copies();
     let pending = host.copy_sent.load(Ordering::Acquire);
+    let copy_fence = host.copy_fence_for(pending);
 
     let ordered = host.tiles_after_copies();
     host.tiles_send(false, |graphics| {
@@ -101,12 +102,12 @@ fn sparse_unmap_waits_for_pending_copies() {
         );
         unsafe { graphics.Signal(&progress, 2) }.unwrap();
     });
-    assert!(unsafe { host.copy_fence.GetCompletedValue() } < pending);
+    assert!(unsafe { copy_fence.GetCompletedValue() } < pending);
     assert_eq!(unsafe { progress.GetCompletedValue() }, if ordered { 0 } else { 1 });
 
     drop(gate);
     wait_for_marker(&progress, 2);
-    assert!(unsafe { host.copy_fence.GetCompletedValue() } >= pending);
+    assert!(unsafe { copy_fence.GetCompletedValue() } >= pending);
 }
 
 #[cfg(windows)]
@@ -222,6 +223,7 @@ fn sparse_idle_geometry_unmap_orders_later_copy() {
     let copied = host.copy_sent.load(Ordering::Acquire) + 1;
     host.signal_copies();
     assert_eq!(host.copy_sent.load(Ordering::Acquire), copied);
+    let copy_fence = host.copy_fence_for(copied);
     if ordered {
         wait_for_marker(&probe, 1);
         // Give an accidentally unordered signal time to reach the CPU.
@@ -232,11 +234,11 @@ fn sparse_idle_geometry_unmap_orders_later_copy() {
     }
     assert_eq!(unsafe { host.tiles_fence.GetCompletedValue() }, mapped);
     assert_eq!(unsafe { graphics.GetCompletedValue() }, 0);
-    assert!(unsafe { host.copy_fence.GetCompletedValue() } < copied);
+    assert!(unsafe { copy_fence.GetCompletedValue() } < copied);
     assert!(gate.is_closed(), "graphics gate timed out");
     drop(gate);
     wait_for_marker(&probe, 2);
-    wait_for_marker(&host.copy_fence, copied);
+    wait_for_marker(copy_fence, copied);
     wait_for_marker(&graphics, 1);
     wait_for_marker(&host.tiles_fence, expected);
     // SAFETY: both copies have completed, and the second tile is still held.

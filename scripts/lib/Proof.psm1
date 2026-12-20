@@ -89,7 +89,7 @@ SHADER = re.compile(r"shader-replace/[0-9a-f]{16}\.(?:compute|pixel|vertex|mesh)
                     r"\.(?:dxil|views|interface|cbvs|srvs|tsrvs|tuavs)")
 OD = "shader-replace/nvidia-od/191ecaed66eea3b1.compute.dxil"
 ZIP = "koelsch-win64.zip"
-SETUP = "KOELSCH-Setup.exe"
+SETUP = "KOELSCH-Setup.msi"
 OPTIONAL = "koelsch-linux-x86_64.tar.gz"
 
 def prep_summary(text):

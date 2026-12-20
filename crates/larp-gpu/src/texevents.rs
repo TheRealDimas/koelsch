@@ -1218,6 +1218,7 @@ fn read_late(late: &Late, by_drain: bool) {
 }
 
 fn read_bytes(late: &Late, by_drain: bool) -> Bytes {
+    let _nvtx = crate::nvtx::range(c"DirectStorage texture upload");
     let _zone = larp_tracy::zone!("texture events: detile");
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();

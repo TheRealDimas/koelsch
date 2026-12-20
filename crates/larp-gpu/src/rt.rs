@@ -2458,10 +2458,17 @@ fn dropped_unbuilt(hash: &str, title: u64, why: &str) {
 /// of the prebuilt structures alive (the report gives their bytes against the slabs').
 const SLAB: u64 = crate::heaps::FIXED_TILE_HEAP;
 
-/// A structure over this many bytes has a slab of its own, of its size: one over half a slab
+/// A structure over half a slab has a slab of its own, of its size: one over half a slab
 /// would leave the rest of it to smaller ones only (as `crate::pieces` gives a piece over half
-/// a large buffer a buffer of its own).
-const SLAB_OWN: u64 = SLAB / 2;
+/// a large buffer a buffer of its own). When RTXMU packing is on, the shared slab is 64 MiB
+/// ([`crate::rtxmu::HEAP_BYTES`]) and its own-structure limit is half of that.
+fn slab_bytes() -> u64 {
+    crate::rtxmu::slab_bytes(SLAB)
+}
+
+fn slab_own() -> u64 {
+    slab_bytes() / 2
+}
 
 /// A buffer of the layer's in the structures' state that prebuilt structures lie in, several to
 /// it, each in a range on 256 bytes (D3D12's alignment of a structure's address) ([`Lease`]).
@@ -2523,7 +2530,7 @@ unsafe impl Send for Lease {}
 
 impl Lease {
     /// A range for a structure of `size` bytes: in the first slab with room, else in a new one;
-    /// over [`SLAB_OWN`] bytes, a slab of its own. `None` when no buffer could be made (counted).
+    /// over half a slab, a slab of its own. `None` when no buffer could be made (counted).
     fn take(size: u64, title: bool) -> Option<Lease> {
         Self::take_with(size, title, |whole, own| {
             let (resource, _) = structure_buffer(whole, "ray tracing prebuilt structures", Backing::Slab { own })?;
@@ -2534,8 +2541,10 @@ impl Lease {
 
     fn take_with(size: u64, title: bool, make: impl FnOnce(u64, bool) -> Option<ID3D12Resource>) -> Option<Lease> {
         let len = size.max(1).next_multiple_of(256);
+        let slab = slab_bytes();
+        let own_limit = slab_own();
         let mut s = slabs();
-        let found = if len > SLAB_OWN {
+        let found = if len > own_limit {
             None
         } else {
             s.by_id.iter_mut().find_map(|(&id, b)| b.free.take(len).map(|at| (id, at)))
@@ -2543,8 +2552,8 @@ impl Lease {
         let (id, at) = match found {
             Some(f) => f,
             None => {
-                let whole = if len > SLAB_OWN { len } else { SLAB };
-                let own = len > SLAB_OWN;
+                let whole = if len > own_limit { len } else { slab };
+                let own = len > own_limit;
                 let resource = make(whole, own)?;
                 // SAFETY: a live buffer.
                 let gpu = unsafe { resource.GetGPUVirtualAddress() };
@@ -2554,6 +2563,9 @@ impl Lease {
                 s.next += 1;
                 s.by_id.insert(id, Slab { resource, gpu, len: whole, free, own, used: 0 });
                 C[C_SLABS_MADE].fetch_add(1, Ordering::Relaxed);
+                if !own {
+                    crate::rtxmu::note_heap(whole);
+                }
                 (id, at)
             }
         };
@@ -3844,7 +3856,7 @@ impl Drop for Landed {
 fn compact_most() -> usize {
     static LIMIT: OnceLock<Option<usize>> = OnceLock::new();
     LIMIT.get_or_init(|| std::env::var("LARP_RT_COMPACT_MOST").ok()?.trim().parse().ok())
-        .unwrap_or_else(|| default_compact_most(crate::cardmem::figures()))
+        .unwrap_or_else(|| crate::rtxmu::compaction_budget(default_compact_most(crate::cardmem::figures())))
 }
 
 fn default_compact_most(figures: Option<crate::cardmem::Figures>) -> usize {
@@ -5295,6 +5307,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if jobs.is_empty() {
         return false;
     }
+    crate::nvapi::note_batched_rt_build(jobs.len());
     // Decoded indices ([`decoded_indices`]) and positions (12 bytes a vertex): one buffer for
     // the call.
     let decoded: u64 = jobs
@@ -8554,11 +8567,13 @@ mod prebuilt_tests {
     #[test]
     fn rt_memory_counts_leases_and_slabs() {
         with_slabs(|device| {
+            let shared = slab_bytes();
+            let own_size = slab_own() + 256;
             let a = lease(device, 1, false);
             let b = lease(device, 511, true);
-            let own = lease(device, SLAB, false);
+            let own = lease(device, own_size, false);
             let m = memory();
-            assert_eq!((m.slabs, m.leased, m.slab_count, m.own_slabs), (2 * SLAB, SLAB + 768, 2, 1));
+            assert_eq!((m.slabs, m.leased, m.slab_count, m.own_slabs), (shared + own_size, own_size + 768, 2, 1));
             assert_eq!(m.title_in_slabs, 512);
             drop((b, own));
             assert_eq!((memory().title_in_slabs, memory().leased), (0, 256));

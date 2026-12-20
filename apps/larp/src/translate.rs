@@ -393,6 +393,7 @@ fn translate(
     t: &mut Tally,
     checks: &mut Checks,
 ) {
+    let _nvtx = larp_gpu::nvtx::range(c"shader translation");
     let example = || format!("{}{}", path.display(), source.label());
     let Some(bytes) = source.bytes() else {
         return t.fail("corrupt record".into(), example);
@@ -489,6 +490,7 @@ fn translate_program(
     t: &mut Tally,
     checks: &mut Checks,
 ) -> bool {
+    let _nvtx = larp_gpu::nvtx::range(c"shader translation");
     let _zone = larp_tracy::zone!("translate program", "{:?}", p.stage);
     t.programs += 1;
     let mut emitted = false;

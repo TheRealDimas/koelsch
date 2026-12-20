@@ -152,6 +152,65 @@ test('Logs prewarm panel shows stage counts, pause state and updates in place', 
   assert.match(s.logsProgressHtml(), /id="logs-progress" aria-live="polite" hidden>/)
 })
 
+test('Logs progress includes file scanning in the bar before shader translation', () => {
+  const s = fixture()
+  s.prewarmPath = 'game'
+  s.process = { active: true, kind: 'shaders' }
+  s.telemetry = { startedAt: 4000 }
+  for (const line of [
+    'PREWARM_MODE complete',
+    'PREWARM_STAGE 1/3 shaders',
+    'containers   scanning for shaders (files scanned: 30/120, unique shaders: 12, processed: 12)',
+  ]) s.shaderStats.ingest(line)
+  let html = s.logsProgressHtml()
+  assert.match(html, /30 \/ 120 files scanned/)
+  assert.match(html, /id="logs-c-progress">30 \/ 120</)
+  assert.match(html, /id="logs-progress-pct">2%</)
+  assert.match(html, /id="logs-progress-title">Prewarming shaders, pipelines and textures/)
+  assert.ok(html.includes('Scanned</dt><dd id="logs-c-progress">30'))
+  assert.doesNotMatch(html, /indeterminate/)
+  assert.match(html, /aria-valuenow="2"/)
+  assert.match(html, /data-prewarm-stage="1" aria-current="step"/)
+
+  s.shaderStats.ingest('containers   scanning for shaders (files scanned: 120/120, unique shaders: 40, processed: 40)')
+  html = s.logsProgressHtml()
+  assert.match(html, /120 \/ 120 files scanned/)
+  assert.match(html, /id="logs-progress-pct">7%/)
+
+  s.shaderStats.ingest('PROGRESS 0/100')
+  html = s.logsProgressHtml()
+  assert.match(html, /0 \/ 100 shaders/)
+  assert.match(html, /id="logs-progress-pct">7%/, 'the bar must not move backwards after the scan')
+  assert.equal(s.stagePct(1), 20)
+
+  s.shaderStats.ingest('PROGRESS 50/100')
+  html = s.logsProgressHtml()
+  assert.match(html, /50 \/ 100 shaders/)
+  assert.match(html, /id="logs-progress-pct">20%/)
+  assert.equal(s.stagePct(1), 60)
+})
+
+test('Logs progress includes scanning in a single-bar preparation run', () => {
+  const s = fixture()
+  s.process = { active: true, kind: 'shaders' }
+  s.telemetry = { startedAt: 4000 }
+  s.shaderStats.ingest('containers   scanning for shaders (files scanned: 30/120, unique shaders: 12, processed: 0)')
+  let html = s.logsProgressHtml()
+  assert.match(html, /id="logs-progress-title">Preparing shaders/)
+  assert.match(html, /Scanned<\/dt><dd id="logs-c-progress">30 \/ 120</)
+  assert.match(html, /id="logs-progress-pct">5%/)
+  assert.match(html, /id="logs-c-progress">30 \/ 120/)
+  assert.match(html, /id="logs-progress-stages" hidden>/)
+
+  s.shaderStats.ingest('PROGRESS 0/100')
+  html = s.logsProgressHtml()
+  assert.match(html, /id="logs-progress-pct">20%/)
+  assert.match(html, /id="logs-c-progress">0 \/ 100</)
+  s.shaderStats.ingest('PROGRESS 50/100')
+  html = s.logsProgressHtml()
+  assert.match(html, /id="logs-progress-pct">60%/)
+})
+
 test('Logs progress reports stage failures as incomplete', () => {
   const s = fixture()
   s.prewarmPath = 'game'

@@ -14,8 +14,10 @@ const UI_SCALE_CHOICES: [string, string][] = [
 
 let appliedZoom = 0
 let scaleRequest = 0
+// Automatic zoom is 5% larger than the exact fit for the 1040x700 layout.
+const AUTO_SCALE_BOOST = 1.05
 // A maximized window keeps the UI scale slightly calmer.
-const MAXIMIZED_AUTO_FACTOR = 0.9
+const MAXIMIZED_SCALE_FACTOR = 0.95
 
 function readUiScale(): string {
   try {
@@ -35,13 +37,13 @@ function writeUiScale(value: string): void {
 }
 
 function fitAutoZoom(width: number, height: number, scaleFactor: number, maximized: boolean): number {
-  const fit = Math.min(width / scaleFactor / 1040, height / scaleFactor / 700)
-  const scaled = maximized ? fit * MAXIMIZED_AUTO_FACTOR : fit
-  return Math.min(1.5, Math.max(0.85, Math.round(scaled * 20) / 20))
+  const fit = Math.min(width / scaleFactor / 1040, height / scaleFactor / 700) * AUTO_SCALE_BOOST
+  const scaled = maximized ? fit * MAXIMIZED_SCALE_FACTOR : fit
+  return Math.min(1.6, Math.max(0.85, Math.round(scaled * 20) / 20))
 }
 
 function windowZoom(zoom: number, maximized: boolean): number {
-  return Math.round((maximized ? zoom * MAXIMIZED_AUTO_FACTOR : zoom) * 100) / 100
+  return Math.round(zoom * 100 * (maximized ? MAXIMIZED_SCALE_FACTOR : 1)) / 100
 }
 
 async function autoUiZoom(maximized: boolean): Promise<number> {

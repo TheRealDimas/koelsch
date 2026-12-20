@@ -422,7 +422,7 @@ fn report_summary(stats: &Stats, total: usize, hits: u64, misses: u64) -> Vec<St
 }
 
 struct ScanReporter<F> {
-    last: Option<(usize, usize, usize)>,
+    last: Option<(usize, usize, usize, usize)>,
     emit: F,
 }
 
@@ -431,14 +431,14 @@ impl<F: FnMut(String)> ScanReporter<F> {
         Self { last: None, emit }
     }
 
-    fn report(&mut self, files: usize, unique: usize, processed: usize) {
-        let counts = (files, unique, processed);
+    fn report(&mut self, files: usize, total_files: usize, unique: usize, processed: usize) {
+        let counts = (files, total_files, unique, processed);
         if self.last == Some(counts) {
             return;
         }
         self.last = Some(counts);
         (self.emit)(format!(
-            "containers   scanning for shaders (files scanned: {files}, unique shaders: {unique}, processed: {processed})"
+            "containers   scanning for shaders (files scanned: {files}/{total_files}, unique shaders: {unique}, processed: {processed})"
         ));
     }
 }
@@ -459,7 +459,7 @@ fn scan(
     paths: &[PathBuf],
     cache: Option<&Path>,
     submit: impl FnMut(Vec<u8>, blake3::Hash, &mut dyn FnMut()) -> Result<()>,
-    report: impl FnMut(usize, usize),
+    report: impl FnMut(usize, usize, usize),
 ) -> Result<(usize, Duration)> {
     scan_with_interval(paths, cache, SCAN_REPORT_INTERVAL, submit, report)
 }
@@ -469,16 +469,21 @@ fn scan_with_interval(
     cache: Option<&Path>,
     report_interval: Duration,
     mut submit: impl FnMut(Vec<u8>, blake3::Hash, &mut dyn FnMut()) -> Result<()>,
-    mut report: impl FnMut(usize, usize),
+    mut report: impl FnMut(usize, usize, usize),
 ) -> Result<(usize, Duration)> {
+    let entries: Vec<_> = super::input_files(paths, cache).collect();
+    let total_files = entries.len();
+    if total_files > 0 {
+        report(0, total_files, 0);
+    }
     let mut hashing = Duration::ZERO;
     let mut seen = HashSet::new();
     let mut last = Instant::now();
-    for (i, entry) in super::input_files(paths, cache).enumerate() {
+    for (i, entry) in entries.into_iter().enumerate() {
         let files = i + 1;
         let mut tick = |unique| {
             if last.elapsed() >= report_interval {
-                report(files, unique);
+                report(files, total_files, unique);
                 last = Instant::now();
             }
         };
@@ -504,6 +509,9 @@ fn scan_with_interval(
         submitted?;
         check_read(entry.path(), read)?;
         tick(seen.len());
+    }
+    if total_files > 0 {
+        report(total_files, total_files, seen.len());
     }
     Ok((seen.len(), hashing))
 }
@@ -636,7 +644,13 @@ fn run_prepare(
         // Quick warm publishes its exact container total before workers start,
         // so percentage, rate and ETA are valid from the first line. The scan
         // only enumerates and hashes containers; it does not translate them.
-        let (expected, _) = scan(&paths, Some(&cache_dir), |_, _, _| Ok(()), |_, _| {})?;
+        let mut reporter = ScanReporter::new(print_status);
+        let (expected, _) = scan(
+            &paths,
+            Some(&cache_dir),
+            |_, _, _| Ok(()),
+            |files, total_files, unique| reporter.report(files, total_files, unique, 0),
+        )?;
         let mut s = lock(&stats);
         s.total = Some(expected);
         s.report(print_status);
@@ -700,7 +714,10 @@ fn run_prepare(
                         drop(s);
                         continue;
                     }
-                    Ok(ContainerClass::Shader) => d3d12x::warm_container(&bytes),
+                    Ok(ContainerClass::Shader) => {
+                        let _nvtx = larp_gpu::nvtx::range(c"shader translation");
+                        d3d12x::warm_container(&bytes)
+                    }
                     Err(error) => Err(error.to_string()),
                 };
                 if let Err(error) = &shader
@@ -769,7 +786,9 @@ fn run_prepare(
                 blocked += before.elapsed();
                 Ok(())
             },
-            |files, unique| reporter.report(files, unique, lock(&stats).done),
+            |files, total_files, unique| {
+                reporter.report(files, total_files, unique, lock(&stats).done)
+            },
         )?;
         let mut s = lock(&stats);
         s.total = Some(counts.0);
@@ -1276,7 +1295,7 @@ mod tests {
                     ids.push(bytes[4]);
                     anyhow::bail!("queue closed")
                 },
-                |_, _| {},
+                |_, _, _| {},
             );
             std::fs::remove_file(&path)?;
             assert_eq!(result.unwrap_err().to_string(), "queue closed");
@@ -1309,7 +1328,7 @@ mod tests {
                 prepared.push(bytes);
                 Ok(())
             },
-            |_, _| {},
+            |_, _, _| {},
         )
         .unwrap();
         assert_eq!(n, 1);
@@ -1341,7 +1360,7 @@ mod tests {
                     prepared.push(bytes);
                     Ok(())
                 },
-                |_, _| {}
+                |_, _, _| {}
             )
             .unwrap()
             .0,
@@ -1373,7 +1392,7 @@ mod tests {
             let mut files = 0;
             let mut ids = Vec::new();
             let (unique, _) = scan_with_interval(roots, Some(output), Duration::ZERO,
-                |data, _, _| { ids.push(data[4]); Ok(()) }, |n, _| files = n).unwrap();
+                |data, _, _| { ids.push(data[4]); Ok(()) }, |n, _, _| files = n).unwrap();
             ids.sort_unstable();
             (files, unique, ids)
         };
@@ -1396,7 +1415,7 @@ mod tests {
 
     #[test]
     fn empty_scan_ends_immediately() {
-        let (count, _) = scan(&[], None, |_, _, _| unreachable!(), |_, _| unreachable!()).unwrap();
+        let (count, _) = scan(&[], None, |_, _, _| unreachable!(), |_, _, _| unreachable!()).unwrap();
         assert_eq!(count, 0);
     }
 
@@ -1511,13 +1530,19 @@ mod tests {
         shader
     }
 
-    fn parse_scan_progress(line: &str) -> Option<(usize, usize, usize)> {
+    fn parse_scan_progress(line: &str) -> Option<(usize, usize, usize, usize)> {
         let rest = line
             .strip_prefix("containers   scanning for shaders (files scanned: ")?
             .strip_suffix(')')?;
         let (files, rest) = rest.split_once(", unique shaders: ")?;
+        let (files, total) = files.split_once('/')?;
         let (unique, processed) = rest.split_once(", processed: ")?;
-        Some((files.parse().ok()?, unique.parse().ok()?, processed.parse().ok()?))
+        Some((
+            files.parse().ok()?,
+            total.parse().ok()?,
+            unique.parse().ok()?,
+            processed.parse().ok()?,
+        ))
     }
 
     #[test]
@@ -1655,12 +1680,12 @@ mod tests {
                                 on_wait,
                             )
                         },
-                        |files, unique| {
+                        |files, total_files, unique| {
                             let s = lock(stats);
                             if s.total.is_some() {
                                 saw_report_after_eof.store(true, Ordering::Release);
                             }
-                            reporter.report(files, unique, s.done);
+                            reporter.report(files, total_files, unique, s.done);
                         },
                     );
                     if let Ok((total, _)) = &result {
@@ -1675,7 +1700,7 @@ mod tests {
                     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
                         match report_rx.recv_timeout(remaining) {
                             Ok(line) => {
-                                let matched = parse_scan_progress(&line) == Some((1, 4, want));
+                                let matched = parse_scan_progress(&line) == Some((1, 1, 4, want));
                                 lines.push(line);
                                 if matched {
                                     return true;
@@ -1736,13 +1761,18 @@ mod tests {
             .iter()
             .map(|line| parse_scan_progress(line).expect("launcher-compatible scan progress line"))
             .collect();
-        assert!(!parsed.is_empty());
+        assert_eq!(parsed.first().copied(), Some((0, 1, 0, 0)));
         for pair in parsed.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            assert!(a.0 <= b.0 && a.1 <= b.1 && a.2 <= b.2, "counters regressed: {parsed:?}");
+            assert!(
+                a.0 <= b.0 && a.1 <= b.1 && a.2 <= b.2 && a.3 <= b.3,
+                "counters regressed: {parsed:?}"
+            );
             assert_ne!(a, b, "duplicate scan progress report: {parsed:?}");
         }
-        assert!(parsed.iter().all(|&(_, unique, processed)| processed <= unique));
+        assert!(parsed.iter().all(|&(_, total, unique, processed)| {
+            total == 1 && processed <= unique
+        }));
         Ok(())
     }
 
@@ -1793,7 +1823,7 @@ mod tests {
                             on_wait,
                         )
                     },
-                    |files, unique| reporter.report(files, unique, 0),
+                    |files, total_files, unique| reporter.report(files, total_files, unique, 0),
                 )
             });
 
@@ -1807,7 +1837,7 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         blocked.unwrap();
-        assert_eq!(before_abort, 1);
+        assert_eq!(before_abort, 2);
         assert_eq!(
             scan_result.unwrap_err().to_string(),
             "shader worker exited during discovery"

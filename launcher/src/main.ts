@@ -105,6 +105,7 @@ import {
   type UpdateProgress,
 } from './types'
 import { esc, navigationIndex } from './ui'
+import { setVendorMaster, type VendorTab } from './vendor-master'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -325,6 +326,12 @@ async function clearPrewarmCache(): Promise<void> {
     state.prewarmPaused = false
     state.prewarmAutoStarted = false
     state.shaderStats = new ShaderStats()
+    try {
+      state.cacheCounts = await invoke<HomeTreeCounts>('cache_counts', { config: state.config })
+    } catch {
+      state.cacheCounts = undefined
+    }
+    if (state.boot) state.boot.cacheCounts = state.cacheCounts
     await saveConfig(t(copies.length
       ? 'Texture and shader cache cleared. Prewarm rebuild started.'
       : 'Texture and shader cache cleared. Run prewarm to rebuild it.'))
@@ -712,6 +719,8 @@ function wireEvents(): void {
       clearTrimUndo()
       setHandheldMode(target.checked)
       updateChrome()
+    } else if (target.dataset.vendorMaster && target instanceof HTMLInputElement) {
+      setVendorMaster(target.dataset.vendorMaster as VendorTab, target.checked)
     } else if (target.dataset.launcher === 'rememberWindowState' && target instanceof HTMLInputElement) {
       void setWindowPreference(target).then(() => {
         if (state.tab !== 'Settings') return
@@ -762,6 +771,11 @@ function wireEvents(): void {
       const canvas = el('canvas')
       if (canvas) canvas.scrollTop = 0
       drawSettingsTabContent()
+    } else if (target.dataset.option && target.type === 'range') {
+      const key = target.dataset.option
+      const readout = el(`slider-readout-${key}`)
+      if (readout) readout.textContent = `${target.value}%`
+      target.style.setProperty('--fill', `${target.value}%`)
     } else if (target.dataset.slider) {
       const key = target.dataset.slider
       const idx = Number.parseInt(target.value, 10)

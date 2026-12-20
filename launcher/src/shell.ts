@@ -1,6 +1,7 @@
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
 import { applyGraphicsPreset, undoGraphicsPreset } from './graphics-presets'
+import { setVendorMaster } from './vendor-master'
 import { runOptimizerAction, updateOptimizerCards } from './auto-optimizer'
 import { applyHandheldUi, updateHandheldPill } from './handheld'
 import { clearTrimUndo, handleFitAction } from './vram-fit'
@@ -603,6 +604,14 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'optimizer-staging':
       await runOptimizerAction(name, triggerBtn)
       break
+    case 'vendor-master': {
+      const tab = triggerBtn?.dataset.vendor
+      if (tab === 'nvidia' || tab === 'amd' || tab === 'intel') {
+        const checked = (triggerBtn as unknown as { checked?: boolean } | undefined)?.checked
+        setVendorMaster(tab, typeof checked === 'boolean' ? checked : undefined)
+      }
+      break
+    }
     case 'undo-preset':
       clearTrimUndo()
       undoGraphicsPreset()

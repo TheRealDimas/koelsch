@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  KOELSCH per-user Windows installer (WiX Toolset 5).
+  Built by scripts\build-installer.ps1 (called by scripts\build-release.ps1):
+    wix build koelsch-setup.wxs payload.wxs -arch x64 -d ExplicitPayload=1
+      -d Version=x.y.z -d FullVersion=x.y.z-tag
+      -d PayloadDir=<staged-koelsch-win64-dir> -d IconPath=<icon.ico>
+      -o <KOELSCH-Setup.msi>
+
+  Installs into %LOCALAPPDATA%\KOELSCH (no admin / UAC required) so KOELSCH's
+  built-in self-updater can update koelsch-launcher.exe and koelsch.exe in place.
+  MSI components contain only the release payload, so upgrades and uninstall
+  keep user-downloaded runtimes (dlss, fsr, streamline, D3D12, xess, mfg, mods,
+  bindings.ini) and other extra files. scripts\build-installer.ps1 generates
+  the explicit payload components; without it the Files fallback still builds.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="KOELSCH" Manufacturer="TheRealDimas" Version="$(var.Version)"
+           UpgradeCode="92F8F52F-BE6B-4A91-B17C-C85DB8C7F3FF"
+           Scope="perUser" Compressed="yes" Language="1033">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of KOELSCH is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="koelschIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="koelschIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="KOELSCH $(var.FullVersion)" />
+    <!-- Keep an existing MSI or NSIS install folder, including a custom NSIS choice. -->
+    <Property Id="LEGACYINSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="SearchLegacyInstallDir" Root="HKCU" Key="Software\KOELSCH" Name="InstallDir" Type="raw" />
+    </Property>
+    <SetDirectory Id="INSTALLFOLDER" Value="[LEGACYINSTALLFOLDER]" Condition="LEGACYINSTALLFOLDER" Sequence="both" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
+    <Feature Id="Main" Title="KOELSCH" Level="1">
+      <ComponentGroupRef Id="PayloadComponents" />
+      <ComponentRef Id="InstallMetadata" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Package>
+  <Fragment>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="KOELSCH" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ProgramMenuDir" Name="KOELSCH" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+    <?ifndef ExplicitPayload?>
+    <ComponentGroup Id="PayloadComponents" Directory="INSTALLFOLDER">
+      <Files Include="$(var.PayloadDir)\**" />
+    </ComponentGroup>
+    <?endif?>
+    <Component Id="InstallMetadata" Directory="INSTALLFOLDER" Guid="*">
+      <RegistryValue Root="HKCU" Key="Software\KOELSCH" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      <!-- Remove files and metadata left by the old NSIS per-user installer. -->
+      <RemoveFile Id="RemoveOldLauncher" Name="vodka-launcher.exe" On="install" />
+      <RemoveFile Id="RemoveOldUninstaller" Name="Uninstall.exe" On="install" />
+      <RemoveRegistryKey Id="RemoveOldUninstallKey" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\KOELSCH" Action="removeOnInstall" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+    </Component>
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuDir" Guid="*">
+      <Shortcut Id="StartMenuShortcutLink" Name="KOELSCH" Description="KOELSCH launcher" Target="[INSTALLFOLDER]koelsch-launcher.exe" WorkingDirectory="INSTALLFOLDER" Icon="koelschIcon" Advertise="no" />
+      <RegistryValue Root="HKCU" Key="Software\KOELSCH" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      <RemoveFile Id="RemoveOldUninstallShortcut" Name="Uninstall KOELSCH.lnk" On="install" />
+      <RemoveFolder Id="RemoveProgramMenuDir" Directory="ProgramMenuDir" On="uninstall" />
+    </Component>
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="*">
+      <Shortcut Id="DesktopShortcutLink" Name="KOELSCH" Description="KOELSCH launcher" Target="[INSTALLFOLDER]koelsch-launcher.exe" WorkingDirectory="INSTALLFOLDER" Icon="koelschIcon" Advertise="no" />
+      <RegistryValue Root="HKCU" Key="Software\KOELSCH" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+  </Fragment>
+</Wix>

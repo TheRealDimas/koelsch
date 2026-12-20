@@ -157,6 +157,8 @@ export interface LaunchOptions {
   nvidiaVirtualMemoryAliasing: boolean
   nvidiaVrsTier2: boolean
   nvidiaAftermathDiagnostics: boolean
+  nvidiaDeepDvc: boolean
+  nvidiaDeepDvcIntensity: number
   amdFsrFrameGen: boolean
   amdAntiLag2: boolean
   amdRayDenoiserVrs: boolean

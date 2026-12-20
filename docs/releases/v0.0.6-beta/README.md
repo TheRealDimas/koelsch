@@ -1,39 +1,59 @@
 # KOELSCH v0.0.6-beta
 
-KOELSCH v0.0.6-beta adds a single KOELSCH_HOME folder layout with a directory tree, cache-aware prewarm status and progress on the Logs page, runtime performance work, and launcher input fixes.
+KOELSCH v0.0.6-beta keeps all persistent launcher files under one root folder, adds an Active Directory Tree with cache counts, marks prepared game copies as Ready, shows shader preparation progress on the Logs page, and includes a broad set of runtime performance changes.
 
 ## Highlights
 
-- **KOELSCH_HOME layout:** one root for config, cache, data, runtimes, mods, shader replacements and saves, with portable support and one-time legacy folder adoption.
-- **Active Directory Tree:** path and cache counts in Settings -> Folders, with **Rescan All** and folder open buttons.
-- **Cache readiness and prewarm progress:** persisted cache counts mark prepared copies as Ready, and the Logs page shows the prewarm progress panel with stages, counters, rate, ETA and pause/cancel controls.
-- **Library and form fixes:** the **Add copy** tile stays visible, native mods scan recursively, and Add title/DLC inputs keep values and focus during refreshes.
+- **KOELSCH_HOME layout:** config, cache, data, runtimes, mods, shader replacements, saves, crash reports and benchmarks live under one root. Portable installs keep their folders beside the launcher. Legacy VODKA and launcher folders are copied once on first start.
+- **Active Directory Tree:** **Settings -> Folders** shows the active paths and cache counts. **Rescan All** rebuilds the counts and folder index, and folder buttons open each location.
+- **Ready status and prewarm progress:** the launcher reads saved shader, pipeline and texture counts at startup. Prepared copies show **Ready**. The **Logs** page shows live preparation stages, counters, rate, ETA and pause, resume and cancel controls.
+- **Library and form fixes:** the **Add copy** tile stays visible, native mod scanning includes nested folders, and Add title and DLC fields keep typed values and focus during refreshes.
 - **Runtime performance:** frame pacing clock rebase, hot-path reuse and copy work, RT prebuild memoization, pipeline and texture cache reuse, and lighter DirectStorage scheduling.
-- **NVIDIA fallback:** use the standard Shader Cache Size driver setting when the shader heap setting is not exposed, and clean DXCache once only when no DRS shader cache setting exists.
+- **NVIDIA driver fallback:** when the driver does not expose the shader heap setting, the profile uses the standard Shader Cache Size setting. If neither DRS shader cache setting exists, the old DXCache is cleaned once.
+
+## Upgrade from v0.0.5-beta
+
+Install v0.0.6-beta over your existing folder. For a portable package, extract it over the existing portable folder, or keep a portable marker (`koelsch-portable.txt`, `portable.txt` or legacy `vodka-portable.txt`), `launcher-config.json` or a `data/` folder beside the launcher. A portable package in a new empty folder does not detect portable mode and uses `%LOCALAPPDATA%\KOELSCH`.
+
+On the first start, the launcher copies supported files from legacy VODKA and old launcher folders into the new KOELSCH_HOME root once. Existing saves and settings are kept. The old folders are left unchanged and are not written to again.
+
+Open **Settings -> Folders** to confirm the active root and cache counts.
 
 ## KOELSCH_HOME layout
 
 All persistent launcher folders now live under one root:
 
-- A portable install keeps its folders beside the launcher when a portable marker or existing launcher data is present.
+- A portable install keeps its folders beside the launcher when a portable marker (`koelsch-portable.txt`, `portable.txt` or legacy `vodka-portable.txt`) or existing launcher data is present.
 - Other Windows installs use `%LOCALAPPDATA%\KOELSCH`.
-- Linux uses the XDG data folder `koelsch`.
-- Legacy VODKA and launcher folders are copied into the new root once and are never written to again. Existing saves are kept.
+- Linux uses the XDG data folder `koelsch` (`~/.local/share/koelsch` by default).
+
+Default layout under `<KOELSCH_HOME>`:
+
+| Path | Use |
+| --- | --- |
+| `launcher-config.json` | Launcher settings |
+| `cache/` | Shaders, pipelines, textures, DirectStorage and image cache |
+| `data/` | Saves, title data, game settings and per-title folders |
+| `runtimes/` | Runtime packages |
+| `mods/` | Native mods, including nested mod folders |
+| `shader-replace/` | Shader replacement files, including nested folders |
+| `crashes/` | Aftermath crash dump output |
+| `benchmarks/` | Reserved for benchmark output |
 
 Environment overrides:
 
 | Variable | Use |
 | --- | --- |
-| `KOELSCH_HOME` | Base root for all folders below |
+| `KOELSCH_HOME` | Base root for the default folders above |
 | `KOELSCH_CACHE_DIR` | Shader, pipeline, texture and DirectStorage cache |
-| `KOELSCH_DATA_DIR` | Saves, title data, mods and launcher data |
+| `KOELSCH_DATA_DIR` | Saves, title data and game settings |
 | `KOELSCH_RUNTIMES_DIR` | Runtime package folder |
 
-Runtime packages live under `<home>/runtimes`. The launcher also finds runtimes that contain nested package folders.
+Each override is optional. An override can point to a folder outside the root. Runtime packages live under `<home>/runtimes` by default. The launcher also finds runtime packages in nested package folders.
 
 ## Directory tree
 
-Settings -> Folders shows the **KOELSCH_HOME Active Directory Tree**. It lists the active root and cache and data paths, with rows for Shaders, Textures / DirectStorage, Runtimes, Shader Replace, Mods and Saves. Counts cover translated shaders and pipeline records, Complete Textures (core and detailed), DirectStorage entries and decoded bytes, runtime files, shader replacement files and mod files. The Saves row shows the folder path; migration keeps user saves.
+Settings -> Folders shows the **KOELSCH_HOME Active Directory Tree**. It lists the active root, cache and data paths, with rows for Shaders, Textures / DirectStorage, Runtimes, Shader Replace, Mods and Saves. Counts cover translated shaders and pipeline records, Complete Textures (core and detailed), DirectStorage entries and decoded bytes, runtime files, shader replacement files and mod files. The Saves row shows the folder path; migration keeps user saves.
 
 Use **Rescan All** to rebuild the counts and folder index. Folder buttons open the matching folder.
 
@@ -41,13 +61,13 @@ Use **Rescan All** to rebuild the counts and folder index. Folder buttons open t
 
 - The launcher reads persisted shader, pipeline and texture counts at startup. A prepared copy shows **Ready** when the cache counts cover the selected prewarm level. Complete + Core Textures needs both core and detailed texture manifests; plain DirectStorage entries alone do not mark it Ready.
 - Texture prewarm progress includes core texture counts.
-- The **Logs** page shows the shader preparation progress panel with stage progress, counters, rate, ETA, and **Pause**, **Resume** and **Cancel** buttons.
+- The **Logs** page shows the shader preparation progress panel with stage progress, counters, rate, ETA and **Pause**, **Resume** and **Cancel** buttons.
 - Clearing the console hides old progress until new log lines arrive.
 
 ## Library, Mods and title forms
 
 - The **Add copy** tile stays on the library shelf even when copies already exist.
-- Native mod scanning searches nested subfolders and keeps VISE `.disabled` handling.
+- Native mod scanning searches nested subfolders and keeps VISE `.disabled` behavior.
 - Add title and DLC forms keep typed values, focus and cursor position when the title list refreshes.
 - Mods and title sections update in place. DLC fields clear only after a successful save.
 - The optional executable field uses `Executable (optional)` instead of an example executable name.

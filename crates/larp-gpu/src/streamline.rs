@@ -49,7 +49,10 @@ const SDK_VERSION: u64 = (2 << 48) | (14 << 32) | (16 << 16) | 0xfedc;
 
 const FEATURE_REFLEX: u32 = 3;
 const FEATURE_PCL: u32 = 4;
+const FEATURE_DEEPDVC: u32 = 5;
 const FEATURE_DLSS_G: u32 = 1000;
+/// Streamline 2.14.16 `sl_core_types.h`, `kBufferTypeScalingOutputColor`.
+const BUFFER_SCALING_OUTPUT_COLOR: u32 = 4;
 
 /// `PreferenceFlags`.
 const DISABLE_CL_STATE_TRACKING: u64 = 1 << 0;
@@ -77,6 +80,8 @@ const BUFFER_MOTION_VECTORS: u32 = 1;
 const BUFFER_HUDLESS: u32 = 2;
 /// Streamline 2.14.16 sl_core_types.h, kBufferTypeBidirectionalDistortionField.
 const BUFFER_DISTORTION: u32 = 50;
+/// `DeepDVCOptions::saturationBoost` default in Streamline 2.14.16.
+const DEEPDVC_SATURATION_BOOST: f32 = 0.25;
 
 /// `ResourceLifecycle::eOnlyValidNow`: Streamline copies the resource on
 /// the list it is tagged with.
@@ -299,6 +304,22 @@ struct ReflexOptions {
     id_thread: u32,
 }
 
+/// `sl::DeepDVCOptions` (version 1): mode 0 off, 1 on; intensity 0..1.
+#[repr(C)]
+struct DeepDvcOptions {
+    base: Base,
+    mode: u32,
+    intensity: f32,
+    saturation_boost: f32,
+}
+
+/// `sl::DeepDVCState` (version 1).
+#[repr(C)]
+struct DeepDvcState {
+    base: Base,
+    estimated_vram_usage_in_bytes: u64,
+}
+
 const _: () = {
     assert!(size_of::<Base>() == 32);
     assert!(size_of::<Preferences>() == 144);
@@ -310,6 +331,8 @@ const _: () = {
     assert!(size_of::<DlssgOptions>() == 120);
     assert!(size_of::<DlssgState>() == 88);
     assert!(size_of::<ReflexOptions>() == 48);
+    assert!(size_of::<DeepDvcOptions>() == 48);
+    assert!(size_of::<DeepDvcState>() == 40);
 };
 
 type Token = *const c_void;
@@ -324,6 +347,10 @@ struct Api {
     reflex_set_options: unsafe extern "C" fn(*const ReflexOptions) -> i32,
     reflex_sleep: unsafe extern "C" fn(Token) -> i32,
     pcl_set_marker: unsafe extern "C" fn(u32, Token) -> i32,
+    evaluate_feature: Option<unsafe extern "C" fn(u32, Token, *const *const c_void, u32, *mut c_void) -> i32>,
+    deepdvc_set_options: Option<unsafe extern "C" fn(*const Viewport, *const DeepDvcOptions) -> i32>,
+    deepdvc_get_state: Option<unsafe extern "C" fn(*const Viewport, *mut DeepDvcState) -> i32>,
+    deepdvc_available: bool,
 }
 
 // SAFETY: function pointers into a library loaded for the whole run.
@@ -372,9 +399,20 @@ pub(crate) fn init(device: &ID3D12Device) {
     load_dlss_int8();
     let found = API.get_or_init(|| load(device));
     match found {
-        Ok(_) => tracing::info!(
-            "Streamline: on; DLSS frame generation and Reflex go through it, the swap chain is its proxy"
-        ),
+        Ok(api) => {
+            tracing::info!(
+                "Streamline: on; DLSS frame generation and Reflex go through it, the swap chain is its proxy"
+            );
+            if let Some(intensity) = deepdvc_requested() {
+                if api.deepdvc_available {
+                    tracing::info!(intensity, "Streamline: DeepDVC Clarity & Vibrance is available");
+                } else {
+                    tracing::warn!(
+                        "Streamline: DeepDVC was requested, but the sl.deepdvc plugin or feature is not available in the Streamline folder"
+                    );
+                }
+            }
+        }
         Err(why) => tracing::info!(
             "Streamline: not set up ({why}); no DLSS frame generation, Reflex is the driver's own, the swap chain \
              the system's"
@@ -640,7 +678,17 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
     type Shutdown = unsafe extern "C" fn() -> i32;
     // SAFETY: each export is Streamline's function of that name, with its
     // signature from the SDK's `sl_core_api.h`.
-    let (sl_init, shutdown, supported, set_device, feature_function, upgrade_interface, new_frame_token, set_constants, set_tag_for_frame) = unsafe {
+    let (
+        sl_init,
+        shutdown,
+        supported,
+        set_device,
+        feature_function,
+        upgrade_interface,
+        new_frame_token,
+        set_constants,
+        set_tag_for_frame,
+    ) = unsafe {
         (
             std::mem::transmute::<*mut c_void, Init>(export(c"slInit")?),
             std::mem::transmute::<*mut c_void, Shutdown>(export(c"slShutdown")?),
@@ -657,6 +705,11 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
             ),
         )
     };
+    // Optional export: older Streamline interposers without DeepDVC keep
+    // starting normally; only DeepDVC stays off.
+    let evaluate_feature = export(c"slEvaluateFeature").ok().map(|p| unsafe {
+        std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, Token, *const *const c_void, u32, *mut c_void) -> i32>(p)
+    });
     // Kept for the run: Streamline may read the preferences' strings later.
     // Its own folder first, then DLSS's (the module's comment).
     let dlss = std::env::var_os("LARP_DLSS_PATH").filter(|p| !p.is_empty());
@@ -667,7 +720,14 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     );
-    let features: &'static [u32; 3] = &[FEATURE_DLSS_G, FEATURE_REFLEX, FEATURE_PCL];
+    // DeepDVC is an optional Streamline plugin: load its feature only when its
+    // DLL is present, so existing Streamline setups keep starting without it.
+    let deepdvc_plugin = dir.join("sl.deepdvc.dll").is_file() || dir.join("nvngx_deepdvc.dll").is_file();
+    let mut feature_list = vec![FEATURE_DLSS_G, FEATURE_REFLEX, FEATURE_PCL];
+    if deepdvc_plugin {
+        feature_list.push(FEATURE_DEEPDVC);
+    }
+    let features: &'static [u32] = Box::leak(feature_list.into_boxed_slice());
     let preferences = Preferences {
         base: Base::new(Guid(0x1ca10965, 0xbf8e, 0x432b, [0x8d, 0xa1, 0x67, 0x16, 0xd8, 0x79, 0xfb, 0x14]), 1),
         show_console: false,
@@ -712,6 +772,9 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
         if result != 0 {
             return Err(support_error(result));
         }
+        // SAFETY: the same adapter description; only probed when the optional
+        // plugin DLL is present. An unsupported card simply leaves DeepDVC off.
+        let deepdvc_supported = deepdvc_plugin && unsafe { supported(FEATURE_DEEPDVC, &adapter) } == 0;
         // SAFETY: the host device, which lives as long as the process.
         let result = unsafe { set_device(device.as_raw()) };
         if result != 0 {
@@ -727,14 +790,37 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
                 Ok(f)
             }
         };
+        // DeepDVC exports are optional too: fetch them only when the feature
+        // reported supported, and never fail Streamline startup for them.
+        let (deepdvc_set_options, deepdvc_get_state) = if deepdvc_supported {
+            // SAFETY: each pointer is the DeepDVC feature function of its name,
+            // with the signature from Streamline 2.14.16 `sl_deepdvc.h`.
+            unsafe {
+                let set = function(FEATURE_DEEPDVC, c"slDeepDVCSetOptions")
+                    .ok()
+                    .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const Viewport, *const DeepDvcOptions) -> i32>(p));
+                let get = function(FEATURE_DEEPDVC, c"slDeepDVCGetState")
+                    .ok()
+                    .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const Viewport, *mut DeepDvcState) -> i32>(p));
+                (set, get)
+            }
+        } else {
+            (None, None)
+        };
+        let deepdvc_available = deepdvc_set_options.is_some() && evaluate_feature.is_some();
         // SAFETY: each is the feature's function of that name, with its
-        // signature from the SDK's `sl_dlss_g.h`, `sl_reflex.h` and `sl_pcl.h`.
+        // signature from the SDK's `sl_dlss_g.h`, `sl_reflex.h`, `sl_pcl.h`
+        // and `sl_deepdvc.h`.
         let api = unsafe {
             Api {
                 upgrade_interface,
                 new_frame_token,
                 set_constants,
                 set_tag_for_frame,
+                evaluate_feature,
+                deepdvc_set_options,
+                deepdvc_get_state,
+                deepdvc_available,
                 dlssg_set_options: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const Viewport, *const DlssgOptions) -> i32>(
                     function(FEATURE_DLSS_G, c"slDLSSGSetOptions")?,
                 ),
@@ -1083,6 +1169,143 @@ pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vect
     // an open list of ours.
     let result = unsafe { (api.set_tag_for_frame)(token, &viewport, tags.as_ptr(), count as u32, list.as_raw()) };
     said("slSetTagForFrame", result);
+    result == 0
+}
+
+/// A tagged resource of ours in legacy state `state`.
+fn tagged_resource(texture: &ID3D12Resource, state: u32) -> Resource {
+    // SAFETY: a live texture.
+    let desc = unsafe { texture.GetDesc() };
+    Resource {
+        base: Base::new(Guid(0x3a9d70cf, 0x2418, 0x4b72, [0x83, 0x91, 0x13, 0xf8, 0x72, 0x1c, 0x72, 0x61]), 1),
+        kind: 0,
+        native: texture.as_raw(),
+        memory: std::ptr::null_mut(),
+        view: std::ptr::null_mut(),
+        state,
+        width: desc.Width as u32,
+        height: desc.Height,
+        native_format: desc.Format.0 as u32,
+        mip_levels: u32::from(desc.MipLevels),
+        array_layers: u32::from(desc.DepthOrArraySize),
+        gpu_virtual_address: 0,
+        flags: desc.Flags.0 as u32,
+        usage: 0,
+        internal_flags: 0,
+        reserved: 0,
+    }
+}
+
+/// DeepDVC intensity requested by the launcher (`LARP_DEEPDVC=1` plus
+/// `LARP_DEEPDVC_INTENSITY` in 0..1, default 0.5), or `None` when off.
+pub fn deepdvc_requested() -> Option<f32> {
+    static VALUE: OnceLock<Option<f32>> = OnceLock::new();
+    *VALUE.get_or_init(|| {
+        if !parse_markers_opt(std::env::var("LARP_DEEPDVC").ok().as_deref()) {
+            return None;
+        }
+        let intensity = std::env::var("LARP_DEEPDVC_INTENSITY")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1.0))
+            .unwrap_or(0.5);
+        Some(intensity)
+    })
+}
+
+/// Whether DeepDVC is on and Streamline's optional plugin is available.
+pub fn deepdvc_active() -> bool {
+    api().is_some_and(|api| api.deepdvc_available) && deepdvc_requested().is_some()
+}
+
+/// Options last given to DeepDVC: 0 for none yet, else 1 + intensity in per-mille.
+static DEEPDVC_GIVEN: AtomicU32 = AtomicU32::new(0);
+
+/// Gives DeepDVC its options when the intensity changed. Returns whether
+/// DeepDVC should be evaluated for this frame.
+fn apply_deepdvc_options(api: &Api) -> bool {
+    let Some(intensity) = deepdvc_requested() else { return false };
+    let Some(set_options) = api.deepdvc_set_options else { return false };
+    let key = 1 + (intensity * 1000.0).round() as u32;
+    if DEEPDVC_GIVEN.load(Relaxed) == key {
+        return true;
+    }
+    let options = DeepDvcOptions {
+        base: Base::new(Guid(0x23288aad, 0x7e7e, 0xbe2a, [0x91, 0x6f, 0x27, 0xda, 0x30, 0xa3, 0x04, 0x6b]), 1),
+        mode: 1,
+        intensity,
+        saturation_boost: DEEPDVC_SATURATION_BOOST,
+    };
+    let viewport = viewport();
+    // SAFETY: viewport and options of the SDK's layout, alive for the call.
+    let result = unsafe { set_options(&viewport, &options) };
+    said("slDeepDVCSetOptions", result);
+    if result != 0 {
+        return false;
+    }
+    DEEPDVC_GIVEN.store(key, Relaxed);
+    if let Some(get_state) = api.deepdvc_get_state {
+        let mut state = DeepDvcState {
+            base: Base::new(Guid(0x934fd3d3, 0xb34c, 0x70a7, [0xa1, 0x39, 0xf1, 0x9f, 0xe0, 0x4d, 0x91, 0xd3]), 1),
+            estimated_vram_usage_in_bytes: 0,
+        };
+        // SAFETY: viewport and a state of the SDK's layout for DeepDVC to write.
+        let result = unsafe { get_state(&viewport, &mut state) };
+        if result == 0 {
+            tracing::info!(
+                intensity,
+                estimated_vram_mb = state.estimated_vram_usage_in_bytes >> 20,
+                "Streamline: DeepDVC Clarity & Vibrance enabled"
+            );
+        } else {
+            said("slDeepDVCGetState", result);
+        }
+    }
+    true
+}
+
+/// Evaluates DeepDVC on the final back buffer `texture` (in legacy state
+/// `state`) at the end of `list`, before its present transition. Returns
+/// whether the feature was evaluated; a missing plugin is a no-op.
+pub(crate) fn deepdvc_evaluate(
+    frame: u64,
+    list: &ID3D12GraphicsCommandList,
+    texture: &ID3D12Resource,
+    state: u32,
+    width: u32,
+    height: u32,
+) -> bool {
+    let Some(api) = api() else { return false };
+    if !api.deepdvc_available || !apply_deepdvc_options(api) {
+        return false;
+    }
+    let Some(evaluate_feature) = api.evaluate_feature else { return false };
+    let Some(token) = token(api, frame) else { return false };
+    let mut resource = tagged_resource(texture, state);
+    let viewport = viewport();
+    let tag = ResourceTag {
+        base: Base::new(Guid(0x4c6a5aad, 0xb445, 0x496c, [0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53]), 1),
+        resource: &mut resource,
+        kind: BUFFER_SCALING_OUTPUT_COLOR,
+        lifecycle: ONLY_VALID_NOW,
+        extent: Extent { top: 0, left: 0, width, height },
+    };
+    // SAFETY: a tag of the SDK's layout over a stack resource alive for the
+    // call, and an open list of ours.
+    let result = unsafe { (api.set_tag_for_frame)(token, &viewport, &tag, 1, list.as_raw()) };
+    said("slSetTagForFrame", result);
+    if result != 0 {
+        return false;
+    }
+    // The feature takes the viewport handle as its input, like DLSS and DLSS-G.
+    let inputs: [*const c_void; 1] = [std::ptr::from_ref(&viewport).cast()];
+    // SAFETY: the tagged output color and viewport are the feature's inputs;
+    // Streamline runs DeepDVC on the open command list before its present.
+    let result = unsafe {
+        (evaluate_feature)(FEATURE_DEEPDVC, token, inputs.as_ptr(), 1, list.as_raw())
+    };
+    said("slEvaluateFeature", result);
     result == 0
 }
 

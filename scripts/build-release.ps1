@@ -15,7 +15,7 @@ The launcher is built into <TargetDir>\launcher.
 Packages existing builds. Both must carry a build ID of the current commit, from the same run
 of this script.
 .PARAMETER SkipInstaller
-Builds only portable packages and removes any previous installer from dist.
+Builds only portable packages and removes any previous MSI installer from dist.
 .PARAMETER WithLinux
 Also package koelsch-linux-x86_64.tar.gz for Wine or Proton using Python 3.10+ on PATH.
 Omitting this switch removes any previous Linux archive from dist.
@@ -87,23 +87,24 @@ function Find-Dxc {
     throw 'DXC could not be found. Install the Windows or Vulkan SDK, or set DXC to dxc.exe.'
 }
 
-function Find-Makensis {
-    if ($env:MAKENSIS) {
-        $command = Get-Command -Name $env:MAKENSIS -CommandType Application -ErrorAction SilentlyContinue |
+function Find-Wix {
+    if ($env:WIX) {
+        $command = Get-Command -Name $env:WIX -CommandType Application -ErrorAction SilentlyContinue |
             Select-Object -First 1
-        if (-not $command) { throw "MAKENSIS points to '$env:MAKENSIS', which could not be found." }
+        if (-not $command) { throw "WIX points to '$env:WIX', which could not be found." }
         return $command.Source
     }
-    $command = Get-Command -Name makensis.exe -CommandType Application -ErrorAction SilentlyContinue |
+    $command = Get-Command -Name wix.exe -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
     if ($command) { return $command.Source }
     foreach ($candidate in @(
-        (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'),
-        (Join-Path $env:ProgramFiles 'NSIS\makensis.exe')
+        (Join-Path $env:USERPROFILE '.dotnet\tools\wix.exe'),
+        (Join-Path $env:ProgramFiles 'WiX Toolset\wix.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset\wix.exe')
     )) {
         if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
     }
-    throw 'NSIS makensis.exe could not be found. Install NSIS, set MAKENSIS, or pass -SkipInstaller.'
+    throw 'WiX Toolset wix.exe could not be found. Install WiX 5 with dotnet tool install --global wix --version 5.0.2, set WIX, or pass -SkipInstaller.'
 }
 
 # The build IDs (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
@@ -194,9 +195,9 @@ if ($version -cnotmatch '^\d+\.\d+\.\d+(?:-(?:beta|rc)(?:\.\d+)?)?$' -or $mismat
     throw "Versions disagree: $(($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')."
 }
 
-# Resolve the installer tool before the long build: a missing NSIS should fail now,
+# Resolve the installer tool before the long build: a missing WiX should fail now,
 # not after the fat-LTO link and shader pass (the pnpm check below does the same).
-$makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
+$wix = if (-not $SkipInstaller) { Find-Wix } else { $null }
 if ($BuildId -and $BuildId -cnotmatch ('^' + $commit.Substring(0, 12) + '-[0-9]{14}$')) {
     throw 'BuildId must match the current commit and a 14-digit UTC timestamp.'
 }
@@ -366,7 +367,7 @@ foreach ($source in $sources) {
 
 $package = 'koelsch-win64'
 $zipName = "$package.zip"
-$setupName = 'KOELSCH-Setup.exe'
+$setupName = 'KOELSCH-Setup.msi'
 $linuxName = 'koelsch-linux-x86_64.tar.gz'
 $dist = Join-Path $repo 'dist'
 # Crash diagnostics use the external PDBs; keep them beside the release files
@@ -502,28 +503,15 @@ try {
     $sumLines.Add("$exeHash  koelsch.exe")
 
     $setup = $null
-    if ($makensis) {
-        $nsi = Join-Path $PSScriptRoot 'koelsch-setup.nsi'
+    if ($wix) {
+        $setupScript = Join-Path $PSScriptRoot 'build-installer.ps1'
         $icon = Join-Path $launcherDir 'src-tauri\icons\icon.ico'
         $setup = Join-Path $stage $setupName
-        # Derive the uninstaller from the ZIP allowlist. User scripts and
-        # custom replacements can share the same directories.
-        $uninstallFiles = Join-Path $stage 'uninstall-files.nsh'
-        $deletes = foreach ($entryName in $entryNames) {
-            if ($entryName -notmatch '^[a-zA-Z0-9_./-]+$' -or $entryName.Contains('..')) {
-                throw "Unexpected package name: $entryName"
-            }
-            'Delete "$INSTDIR\' + $entryName.Replace('/', '\') + '"'
-        }
-        if ($shaderFiles.Contains("nvidia-od/$shadowName")) {
-            $deletes += 'RMDir "$INSTDIR\shader-replace\nvidia-od"'
-        }
-        Set-Content -LiteralPath $uninstallFiles -Value $deletes -Encoding ascii
         Invoke-Build $repo @{} {
-            & $makensis /V2 "/DVERSION=$version" "/DPAYLOAD=$payload" "/DICON=$icon" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$uninstallFiles" $nsi
+            & $setupScript -Wix $wix -Version $version -PayloadDir $payload -IconPath $icon -OutFile $setup
         }
         if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1MB) {
-            throw "NSIS installer '$setup' is missing or unexpectedly small."
+            throw "MSI installer '$setup' is missing or unexpectedly small."
         }
         $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
         $sumLines.Add("$setupHash  $setupName")
@@ -548,6 +536,7 @@ try {
         # A locked old installer must stop a portable-only release before the new
         # folder or zip appears. File.Delete is a no-op when no installer exists.
         if ($SkipInstaller) { [IO.File]::Delete((Join-Path $dist $setupName)) }
+        [IO.File]::Delete((Join-Path $dist 'KOELSCH-Setup.exe'))
         if (-not $WithLinux) { [IO.File]::Delete((Join-Path $dist $linuxName)) }
         [IO.Directory]::Move($payload, $release)
     } catch {
@@ -575,6 +564,6 @@ try {
     }
 }
 
-$installerNote = if ($makensis) { ", $(Join-Path $dist $setupName)" } else { '' }
+$installerNote = if ($wix) { ", $(Join-Path $dist $setupName)" } else { '' }
 $linuxNote = if ($WithLinux) { ", $(Join-Path $dist $linuxName)" } else { '' }
 Write-Host "Wrote $(Join-Path $dist $zipName)$installerNote$linuxNote and SHA256SUMS.txt: v$version, build $buildId ($($shaderFiles.Count) shader files)."

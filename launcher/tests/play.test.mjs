@@ -245,6 +245,31 @@ test('footer has no idle status, can cancel with missing data, and estimates rem
   assert.equal(s.playHeading()[0], 'Play')
 })
 
+test('Prepare drawer and footer include scan progress before shader translation', () => {
+  const s = fixture()
+  s.prewarmPath = 'game'
+  s.process = { kind: 'shaders', active: true }
+  for (const id of ['shader-drawer', 'shader-msg', 'shader-pct', 'shader-counts', 'shader-eta', 'shader-track',
+    'shader-fill', 'shader-c-translated', 'shader-counter-label']) {
+    s.elements[id] = { textContent: '', style: {}, hidden: false, classList: { toggle() {} },
+      setAttribute() {}, removeAttribute() {} }
+  }
+  for (const line of [
+    'PREWARM_MODE complete', 'PREWARM_STAGE 1/3 shaders',
+    'containers   scanning for shaders (files scanned: 30/120, unique shaders: 12, processed: 12)',
+  ]) s.shaderStats.ingest(line)
+  s.updateShaderDrawer()
+  assert.equal(s.elements['shader-msg'].textContent, 'Scanning game shader archives (~1–2 min on first pass)…')
+  assert.equal(s.elements['shader-pct'].textContent, '2%')
+  assert.equal(s.elements['shader-counts'].textContent, '30 / 120')
+
+  s.shaderStats.ingest('PROGRESS 0/100')
+  s.updateShaderDrawer()
+  assert.equal(s.elements['shader-msg'].textContent, 'Preparing shaders')
+  assert.equal(s.elements['shader-pct'].textContent, '7%')
+  assert.equal(s.elements['shader-counts'].textContent, '0 / 100')
+})
+
 test('footer bar uses the same stage-aware progress and counts as the Logs panel', () => {
   const s = fixture()
   s.prewarmPath = 'game'

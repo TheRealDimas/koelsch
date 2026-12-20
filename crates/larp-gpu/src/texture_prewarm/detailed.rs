@@ -112,7 +112,8 @@ pub enum ResidencyPriority {
     /// building detail maps. Selected into the combined VRAM pool first.
     Vram,
     /// Secondary interior/district detail textures. Staged into the pinned
-    /// System RAM cache only when free RAM is above 12 GiB.
+    /// System RAM cache when free RAM is at least 6 GiB on 12 GB and 12 GB+
+    /// tiers (up to 3.5 GiB pinned).
     RamStage,
 }
 
@@ -302,6 +303,7 @@ pub fn write_manifest(cache_dir: &Path, manifest: &DetailedManifest) -> Result<(
         manifest,
         manifest.category_entries(),
         manifest.category_bytes(),
+        None,
     )
 }
 
@@ -310,15 +312,18 @@ fn write_manifest_summary(
     manifest: &DetailedManifest,
     categories: [u32; 5],
     category_bytes: [u64; 5],
+    backing_len: Option<u64>,
 ) -> Result<()> {
     let path = DetailedManifest::manifest_path(cache_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let cache_len = std::fs::metadata(DetailedManifest::cache_path(cache_dir))
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
+    let cache_len = backing_len.unwrap_or_else(|| {
+        std::fs::metadata(DetailedManifest::cache_path(cache_dir))
+            .map(|metadata| metadata.len())
+            .unwrap_or(0)
+    });
     for entry in &manifest.entries {
         let end = entry
             .cache_offset
@@ -520,23 +525,102 @@ pub struct CachedTextureSummary {
     pub category_bytes: [u64; 5],
 }
 
-/// Reads `<cache>/dstorage/index.bin` and counts its valid, unique records,
-/// classifying each archive path into the five detailed texture categories.
-pub fn existing_dstorage_summary(cache_dir: &Path) -> CachedTextureSummary {
-    let mut summary = CachedTextureSummary::default();
+struct ExistingDstorage {
+    summary: CachedTextureSummary,
+    entries: Vec<DetailedManifestEntry>,
+    archives: u32,
+}
+
+fn dstorage_manifest_entry(
+    key: &[u8; DSTORAGE_KEY],
+    record: &[u8; DSTORAGE_RECORD],
+    archive: &str,
+    category: TextureCategory,
+    priority: ResidencyPriority,
+    shared_interior: bool,
+    payload_offset: u64,
+    len: u32,
+    archives: &mut HashSet<String>,
+) -> Option<DetailedManifestEntry> {
+    let word = |at: usize| {
+        Some(u32::from_le_bytes(
+            key.get(at..at + 4)?.try_into().ok()?,
+        ))
+    };
+    let long = |at: usize| {
+        Some(u64::from_le_bytes(
+            key.get(at..at + 8)?.try_into().ok()?,
+        ))
+    };
+    // DirectStorage's 48-byte key holds the original archive offset and the
+    // decoding request words. Recover those fields so fallback manifest rows
+    // point at the decoded block and carry its real checksum.
+    let source_offset = long(24)?;
+    let source_size = word(32)?;
+    let intermediate_size = word(36)?;
+    let destination_size = word(40)?;
+    let options = u64::from(word(44)?);
+    let bc = ((options & BCPACK_MASK) >> 1) as u8;
+    let codec = if bc == 7 {
+        CacheCodec::Bc7
+    } else {
+        CacheCodec::Native
+    };
+    let source = DetailedSourceEntry {
+        archive: archive.to_owned(),
+        offset: source_offset,
+        source_size,
+        intermediate_size,
+        destination_size,
+        options,
+        ..Default::default()
+    };
+    let crc32 = u32::from_le_bytes(
+        record
+            .get(DSTORAGE_KEY + 16..DSTORAGE_KEY + 20)?
+            .try_into()
+            .ok()?,
+    );
+    archives.insert(archive.to_ascii_lowercase());
+    Some(DetailedManifestEntry {
+        cache_offset: payload_offset,
+        cache_len: len,
+        decoded_len: len,
+        source_offset,
+        source_size,
+        crc32,
+        content_path: 0,
+        content_index: 0,
+        first: 0,
+        source_hash: source_hash(archive, &source),
+        codec,
+        category,
+        priority,
+        bc,
+        shared_interior,
+    })
+}
+
+fn scan_dstorage(cache_dir: &Path) -> ExistingDstorage {
+    let mut out = ExistingDstorage {
+        summary: CachedTextureSummary::default(),
+        entries: Vec::new(),
+        archives: 0,
+    };
     let dstorage = cache_dir.join("dstorage");
     let Ok(mut index) = File::open(dstorage.join("index.bin")) else {
-        return summary;
+        return out;
     };
     let Ok(mut data) = File::open(dstorage.join("data.bin")) else {
-        return summary;
+        return out;
     };
     let data_len = data.metadata().map_or(0, |metadata| metadata.len());
     let mut header = [0u8; DSTORAGE_HEADER as usize];
     if index.read_exact(&mut header).is_err() || &header[..DSTORAGE_MAGIC.len()] != DSTORAGE_MAGIC {
-        return summary;
+        return out;
     }
     let mut seen = HashSet::new();
+    let mut archives = HashSet::new();
     let mut record = [0u8; DSTORAGE_RECORD];
     while index.read_exact(&mut record).is_ok() {
         let word = |off: usize| u32::from_le_bytes(record[off..off + 4].try_into().unwrap_or_default());
@@ -551,7 +635,13 @@ pub fn existing_dstorage_summary(cache_dir: &Path) -> CachedTextureSummary {
         let offset = u64::from_le_bytes(record[DSTORAGE_KEY..DSTORAGE_KEY + 8].try_into().unwrap_or_default());
         let path_len = word(DSTORAGE_KEY + 8) as usize;
         let len = word(DSTORAGE_KEY + 12);
-        let record_len = (DSTORAGE_DATA_HEAD + path_len + len as usize) as u64;
+        let Some(record_len) = (DSTORAGE_DATA_HEAD as u64)
+            .checked_add(path_len as u64)
+            .and_then(|value| value.checked_add(u64::from(len)))
+        else {
+            seen.remove(&key);
+            continue;
+        };
         if offset < DSTORAGE_HEADER || offset.saturating_add(record_len) > data_len {
             seen.remove(&key);
             continue;
@@ -573,15 +663,50 @@ pub fn existing_dstorage_summary(cache_dir: &Path) -> CachedTextureSummary {
             seen.remove(&key);
             continue;
         }
-        let name = String::from_utf8_lossy(&path);
-        let (category, _, _) = classify(&name, None, None);
-        let slot = category.index();
-        summary.entries = summary.entries.saturating_add(1);
-        summary.decoded_bytes = summary.decoded_bytes.saturating_add(u64::from(len));
-        summary.categories[slot] = summary.categories[slot].saturating_add(1);
-        summary.category_bytes[slot] = summary.category_bytes[slot].saturating_add(u64::from(len));
+        let archive = String::from_utf8_lossy(&path);
+        let (category, priority, shared_interior) = classify(&archive, None, None);
+        let Some(payload_offset) = offset
+            .checked_add(DSTORAGE_DATA_HEAD as u64)
+            .and_then(|value| value.checked_add(path_len as u64))
+        else {
+            seen.remove(&key);
+            continue;
+        };
+        let Some(entry) = dstorage_manifest_entry(
+            &key,
+            &record,
+            &archive,
+            category,
+            priority,
+            shared_interior,
+            payload_offset,
+            len,
+            &mut archives,
+        ) else {
+            seen.remove(&key);
+            continue;
+        };
+        let slot = entry.category.index();
+        out.summary.entries = out.summary.entries.saturating_add(1);
+        out.summary.decoded_bytes = out
+            .summary
+            .decoded_bytes
+            .saturating_add(u64::from(entry.cache_len));
+        out.summary.categories[slot] = out.summary.categories[slot].saturating_add(1);
+        out.summary.category_bytes[slot] = out
+            .summary
+            .category_bytes[slot]
+            .saturating_add(u64::from(entry.cache_len));
+        out.entries.push(entry);
     }
-    summary
+    out.archives = u32::try_from(archives.len()).unwrap_or(u32::MAX);
+    out
+}
+
+/// Reads `<cache>/dstorage/index.bin` and counts its valid, unique records,
+/// classifying each archive path into the five detailed texture categories.
+pub fn existing_dstorage_summary(cache_dir: &Path) -> CachedTextureSummary {
+    scan_dstorage(cache_dir).summary
 }
 
 fn tokens(name: &str) -> Vec<String> {
@@ -934,43 +1059,54 @@ pub fn prewarm_detailed(
     }
 
     if descriptors.is_empty() {
-        let existing = existing_dstorage_summary(cache_dir);
-        if existing.entries > 0 {
-            let processed = u32::try_from(existing.entries).unwrap_or(u32::MAX);
-            let mut progress_state = DetailedProgress::empty(existing.categories);
+        let existing = scan_dstorage(cache_dir);
+        if existing.summary.entries > 0 {
+            let processed = u32::try_from(existing.summary.entries).unwrap_or(u32::MAX);
+            let mut progress_state = DetailedProgress::empty(existing.summary.categories);
             progress_state.processed = processed;
-            progress_state.cache_bytes = existing.decoded_bytes;
+            progress_state.cache_bytes = existing.summary.decoded_bytes;
             for (index, category) in progress_state.categories.iter_mut().enumerate() {
-                category.processed = existing.categories[index];
-                category.cache_bytes = existing.category_bytes[index];
+                category.processed = existing.summary.categories[index];
+                category.cache_bytes = existing.summary.category_bytes[index];
             }
             progress_state.finish();
             progress(&progress_state);
             let textures = cache_dir.join("textures");
             std::fs::create_dir_all(&textures)
                 .with_context(|| format!("creating {}", textures.display()))?;
+            // The decoded blocks already live in dstorage/data.bin. Share that
+            // file as the detailed cache so manifest offsets resolve without
+            // copying gigabytes of textures.
+            let data_path = cache_dir.join("dstorage").join("data.bin");
+            let backing_len = std::fs::metadata(&data_path).map(|m| m.len()).ok();
+            let cache_path = DetailedManifest::cache_path(cache_dir);
+            if cache_path.is_file() {
+                let _ = std::fs::remove_file(&cache_path);
+            }
+            let _ = std::fs::hard_link(&data_path, &cache_path);
             let manifest = DetailedManifest {
                 version: MANIFEST_VERSION,
                 created_unix: now_unix(),
-                cache_bytes: existing.decoded_bytes,
+                cache_bytes: existing.summary.decoded_bytes,
                 processed_blocks: processed,
                 failed_blocks: 0,
-                source_archives: 0,
-                entries: Vec::new(),
+                source_archives: existing.archives,
+                entries: existing.entries,
             };
             write_manifest_summary(
                 cache_dir,
                 &manifest,
-                existing.categories,
-                existing.category_bytes,
+                existing.summary.categories,
+                existing.summary.category_bytes,
+                backing_len,
             )?;
             return Ok(DetailedBuildSummary {
                 manifest,
                 processed,
                 failed: 0,
-                cache_bytes: existing.decoded_bytes,
-                categories: existing.categories,
-                category_bytes: existing.category_bytes,
+                cache_bytes: existing.summary.decoded_bytes,
+                categories: existing.summary.categories,
+                category_bytes: existing.summary.category_bytes,
             });
         }
     }
@@ -1388,6 +1524,17 @@ mod tests {
         std::fs::write(dstorage.join("index.bin"), index).unwrap();
     }
 
+    fn dstorage_key(offset: u64, size: u32, decoding: u32) -> [u8; 48] {
+        let mut key = [0u8; 48];
+        key[0..8].copy_from_slice(&7u64.to_le_bytes());
+        key[24..32].copy_from_slice(&offset.to_le_bytes());
+        key[32..36].copy_from_slice(&size.to_le_bytes());
+        key[36..40].copy_from_slice(&size.to_le_bytes());
+        key[40..44].copy_from_slice(&size.to_le_bytes());
+        key[44..48].copy_from_slice(&decoding.to_le_bytes());
+        key
+    }
+
     #[test]
     fn existing_dstorage_entries_register_as_completed_textures() -> Result<()> {
         let dir = temp_dir("dstorage");
@@ -1407,13 +1554,82 @@ mod tests {
         let built = prewarm_detailed(&dir, &[], |progress| progress_lines.push(progress.clone()))?;
         assert_eq!(built.processed, 2);
         assert_eq!(built.failed, 0);
+        assert_eq!(built.manifest.entries.len(), 2);
+        assert_eq!(built.manifest.source_archives, 2);
         assert_eq!(built.categories[TextureCategory::WaterFx.index()], 1);
         assert_eq!(built.categories[TextureCategory::Vehicles.index()], 1);
         let last = progress_lines.last().unwrap();
         assert!(last.finished);
         assert!(last.categories[TextureCategory::WaterFx.index()].ready);
         assert!(last.categories[TextureCategory::Vehicles.index()].ready);
-        assert!(load_manifest(&dir)?.is_some());
+        let loaded = load_manifest(&dir)?.expect("manifest");
+        assert_eq!(loaded.entries.len(), 2);
+        assert_eq!(loaded.source_archives, 2);
+        assert_eq!(loaded.entries[0].crc32, zlib_rs::crc32::crc32(0, b"water"));
+        assert_eq!(loaded.entries[1].crc32, zlib_rs::crc32::crc32(0, b"vehicle-payload"));
+        let mut cache = File::open(DetailedManifest::cache_path(&dir))?;
+        for entry in &loaded.entries {
+            let payload = read_cache_block_from(&mut cache, entry)?;
+            assert_eq!(zlib_rs::crc32::crc32(0, &payload), entry.crc32);
+        }
+        drop(cache);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn dstorage_fallback_manifest_serializes_entries_categories_and_archives() -> Result<()> {
+        let dir = temp_dir("dstorage-manifest");
+        let key_npc = dstorage_key(4096, 8, 14);
+        let key_water = dstorage_key(8192, 9, 15);
+        let key_vehicle = dstorage_key(12288, 11, 1);
+        write_dstorage(
+            &dir,
+            &[
+                (r"g:\.\data\peds\npc_face", b"npc-face", key_npc),
+                (r"g:\.\data\vfx\water_ocean", b"water-fx!", key_water),
+                (r"g:\.\data\vehicles\car_body", b"car-body!!!", key_vehicle),
+            ],
+        );
+        let built = prewarm_detailed(&dir, &[], |_| {})?;
+        assert_eq!(built.processed, 3);
+        assert_eq!(built.failed, 0);
+        assert_eq!(built.manifest.entries.len(), 3);
+        assert_eq!(built.manifest.source_archives, 3);
+        assert_eq!(built.manifest.cache_bytes, 28);
+        assert_eq!(built.manifest.processed_blocks, 3);
+        let npc = built
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.category == TextureCategory::NpcsCharacters)
+            .expect("NPC entry");
+        assert_eq!(npc.source_offset, 4096);
+        assert_eq!(npc.source_size, 8);
+        assert_eq!(npc.codec, CacheCodec::Bc7);
+        assert_eq!(npc.bc, 7);
+        assert_eq!(npc.crc32, zlib_rs::crc32::crc32(0, b"npc-face"));
+        let water = built
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.category == TextureCategory::WaterFx)
+            .expect("water entry");
+        assert_eq!(water.bc, 7);
+        assert_eq!(water.crc32, zlib_rs::crc32::crc32(0, b"water-fx!"));
+        let loaded = load_manifest(&dir)?.expect("manifest");
+        assert_eq!(loaded.entries, built.manifest.entries);
+        assert_eq!(
+            loaded.category_entries(),
+            [0, 1, 1, 0, 1],
+            "vehicle, NPC and water rows are in the header"
+        );
+        let mut cache = File::open(DetailedManifest::cache_path(&dir))?;
+        for entry in &loaded.entries {
+            let payload = read_cache_block_from(&mut cache, entry)?;
+            assert_eq!(zlib_rs::crc32::crc32(0, &payload), entry.crc32);
+        }
+        drop(cache);
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

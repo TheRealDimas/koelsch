@@ -1122,17 +1122,59 @@ fn open_cache(path: PathBuf) -> Reply<()> {
 
 const CLEARED_CACHE_DIRS: [&str; 5] = ["textures", "dstorage", "shaders", "pipelines", "images"];
 
-/// Removes only the generated prewarm cache subdirectories and recreates them
+/// Rebuild inputs kept across a cache clear so the follow-up Complete or
+/// Complete + Core prewarm can replay pipelines and detailed textures.
+fn keeps_for_rebuild(dir_name: &str, file_name: &str) -> bool {
+    match dir_name {
+        "pipelines" => {
+            file_name == "created-pipelines.bin"
+                || (file_name.starts_with("warm-manifest-v2-") && file_name.ends_with(".bin"))
+        }
+        "textures" => matches!(
+            file_name,
+            "core-textures-source-v1.json" | "detailed-textures-source-v1.json"
+        ),
+        "dstorage" => file_name == "requests-v1.tsv",
+        _ => false,
+    }
+}
+
+fn clear_dir_preserving(dir: &Path, dir_name: &str) -> Result<()> {
+    let entries = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| keeps_for_rebuild(dir_name, name)) {
+            continue;
+        }
+        let target = entry.path();
+        let meta = fs::symlink_metadata(&target)
+            .with_context(|| format!("inspecting {}", target.display()))?;
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            fs::remove_dir_all(&target).with_context(|| format!("clearing {}", target.display()))?;
+        } else {
+            fs::remove_file(&target).with_context(|| format!("clearing {}", target.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes only the generated prewarm cache files and recreates the folders
 /// empty so the next prewarm rebuilds shaders, pipelines and detailed textures
-/// for the current driver and game version. Other files in the cache folder
-/// are preserved.
+/// for the current driver and game version. Rebuild manifests and source
+/// catalogs, plus other files in the cache folder, are preserved.
 fn clear_cache_at(path: &Path) -> Result<()> {
     fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
     for name in CLEARED_CACHE_DIRS {
         let dir = path.join(name);
         match fs::symlink_metadata(&dir) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
-                fs::remove_dir_all(&dir).with_context(|| format!("clearing {}", dir.display()))?;
+                if matches!(name, "pipelines" | "textures" | "dstorage") {
+                    clear_dir_preserving(&dir, name)?;
+                } else {
+                    fs::remove_dir_all(&dir)
+                        .with_context(|| format!("clearing {}", dir.display()))?;
+                }
             }
             Ok(_) => {
                 fs::remove_file(&dir).with_context(|| format!("clearing {}", dir.display()))?;
@@ -1237,6 +1279,44 @@ fn clear_cache_dirs_wipes_only_generated_prewarm_cache_and_recreates_it() {
     assert!(cache.join("textures").is_dir());
 }
 
+#[test]
+fn clear_cache_dirs_preserves_manifests_for_complete_rebuild() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    let scope = cache.join("titles").join("1A2B3C4D").join("a".repeat(64));
+    for base in [&cache, &scope] {
+        for name in CLEARED_CACHE_DIRS {
+            fs::create_dir_all(base.join(name)).unwrap();
+        }
+        fs::write(base.join("pipelines/created-pipelines.bin"), b"VICPSOS1\0\0\0\0").unwrap();
+        fs::write(base.join("pipelines/warm-manifest-v2-abc.bin"), b"VICMAN02").unwrap();
+        fs::write(base.join("pipelines/warm-manifest-v2-abc.bin.tmp"), b"tmp").unwrap();
+        fs::create_dir_all(base.join("pipelines/blobs")).unwrap();
+        fs::write(base.join("pipelines/blobs/stale.bin"), b"blob").unwrap();
+        fs::write(base.join("textures/core-textures-source-v1.json"), b"[]").unwrap();
+        fs::write(base.join("textures/detailed-textures-source-v1.json"), b"[]").unwrap();
+        fs::write(base.join("textures/detailed-textures-cache.bin"), b"cache").unwrap();
+        fs::write(base.join("dstorage/requests-v1.tsv"), b"# catalog").unwrap();
+        fs::write(base.join("dstorage/data.bin"), b"data").unwrap();
+        fs::write(base.join("dstorage/index.bin"), b"index").unwrap();
+    }
+    clear_cache_dirs(&cache).unwrap();
+    assert!(pipeline_manifest_available(&cache));
+    assert!(pipeline_manifest_available(&scope));
+    for base in [&cache, &scope] {
+        assert!(base.join("pipelines/created-pipelines.bin").is_file());
+        assert!(base.join("pipelines/warm-manifest-v2-abc.bin").is_file());
+        assert!(!base.join("pipelines/warm-manifest-v2-abc.bin.tmp").exists());
+        assert!(!base.join("pipelines/blobs").exists());
+        assert!(base.join("textures/core-textures-source-v1.json").is_file());
+        assert!(base.join("textures/detailed-textures-source-v1.json").is_file());
+        assert!(!base.join("textures/detailed-textures-cache.bin").exists());
+        assert!(base.join("dstorage/requests-v1.tsv").is_file());
+        assert!(!base.join("dstorage/data.bin").exists());
+        assert!(!base.join("dstorage/index.bin").exists());
+    }
+}
+
 /// The build's identity (`build.rs`), kept in the executable as
 /// `VODKA-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
 #[used]
@@ -1250,9 +1330,15 @@ fn startup_failure(app: &AppHandle, error: anyhow::Error) {
 
 fn setup_launcher(app: &AppHandle) -> Result<()> {
     let base = platform::base_dir(&shortcut::launcher_path(app)?, || Ok(app.path().app_config_dir()?))?;
-    home::migrate_legacy(&base);
-    app.manage(Launcher::new(base));
+    app.manage(Launcher::new(base.clone()));
     instance::enter(app)?;
+    // Copying a large legacy cache must not hold up launcher startup.
+    let migration_root = base;
+    let _ = std::thread::Builder::new()
+        .name("legacy-migration".into())
+        .spawn(move || {
+            let _ = home::migrate_legacy(&migration_root);
+        });
     if platform::UPDATES { updater::cleanup_old_launcher(); }
     let play = std::env::args_os().nth(1).is_some_and(|arg| arg == quick_play::ARG);
     quick_play::start(app, play)

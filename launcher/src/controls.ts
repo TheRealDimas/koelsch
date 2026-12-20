@@ -64,7 +64,7 @@ export const pathFields: PathFieldMeta[] = [
   },
 ]
 
-export type LaunchControlType = 'segmented' | 'select' | 'toggle' | 'integer' | 'decimal' | 'dll'
+export type LaunchControlType = 'segmented' | 'select' | 'toggle' | 'integer' | 'decimal' | 'slider' | 'dll'
 
 export interface LaunchFieldMeta {
   key: keyof LaunchOptions
@@ -454,6 +454,23 @@ export const launchFields: LaunchFieldMeta[] = [
     label: 'Nsight Aftermath Crash Diagnostics',
     description: 'Saves lightweight .nv-gpudmp files when a GPU hang occurs to pinpoint faulty shaders.',
     control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaDeepDvc',
+    label: 'NVIDIA DeepDVC Clarity & Vibrance',
+    description: 'Boosts contrast and color vibrance in the final picture for a sharper, more vivid image.',
+    control: 'toggle',
+    tab: 'nvidia',
+  },
+  {
+    key: 'nvidiaDeepDvcIntensity',
+    label: 'DeepDVC Intensity',
+    description: 'Sets how strongly DeepDVC boosts contrast and vibrance.',
+    control: 'slider',
+    min: 0,
+    max: 100,
+    unit: '%',
     tab: 'nvidia',
   },
   {

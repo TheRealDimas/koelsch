@@ -20,8 +20,10 @@ import './auto-optimizer.css'
 export interface TierPlan {
   settings: Values
   launch: Partial<LaunchOptions>
-  prewarmVramPercent: number
-  ramTextureStaging: boolean
+  /** Null keeps Auto: the runtime picks the 38/52/62% tier cap from DXGI budget. */
+  prewarmVramPercent: number | null
+  /** Null keeps Auto: the runtime stages RAM from 6 GiB free on 12 GB+ tiers. */
+  ramTextureStaging: boolean | null
 }
 
 type OptimizerUndo = {
@@ -92,8 +94,11 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
   settings.upscaler_mode = 'quality'
   settings.texture_detail = 'full'
 
-  let prewarmVramPercent = 40
-  let ramTextureStaging = false
+  // Tier caps (38/52/62%) and the 6 GiB RAM staging threshold belong to the
+  // runtime, which reads the live DXGI budget and free RAM. Leaving both null
+  // keeps Auto behavior instead of exporting the old fixed 35/40% overrides.
+  const prewarmVramPercent = null
+  const ramTextureStaging = null
 
   if (tier === 'low') {
     launch.console = 'series-s'
@@ -121,8 +126,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
       launch.amdAgsDepthBoundsSam = true
       settings.reflex = 'default'
     }
-    prewarmVramPercent = 35
-    ramTextureStaging = false
   } else if (tier === 'mid') {
     launch.console = 'series-x'
     Object.assign(settings, seriesXDetail)
@@ -153,8 +156,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
       launch.amdAgsDepthBoundsSam = true
       settings.reflex = 'default'
     }
-    prewarmVramPercent = 40
-    ramTextureStaging = false
   } else {
     launch.console = 'series-x'
     Object.assign(settings, proDetail)
@@ -198,9 +199,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
       launch.amdAgsDepthBoundsSam = true
       settings.reflex = 'default'
     }
-    prewarmVramPercent = 40
-    const available = hw?.availableMemoryBytes
-    ramTextureStaging = available != null && available > 16 * 2 ** 30
   }
   // Dedicated CPU topology / SIMD flags follow the detected processor on all tiers.
   launch.amdX3dPinning = hw?.cpuVendor === 'amd' && (hw?.cpuZen ?? 0) >= 3
@@ -257,20 +255,20 @@ function tierSummary(tier: OptimizerTier, hw: Hardware | undefined = state.hardw
   if (isIntel(hw)) {
     switch (tier) {
       case 'low':
-        return t('Series S look with XeSS upscaling and 2x frame generation, XeLL, IGCL Resizable BAR tuning, Balanced texture streaming, a 35% VRAM prewarm cap and RAM texture staging off.')
+        return t('Series S look with XeSS upscaling and 2x frame generation, XeLL, IGCL Resizable BAR tuning, Balanced texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
       case 'mid':
-        return t('Series X look with the Balanced preset and XeSS upscaling, XeSS Multi-Frame Generation, XeLL, IGCL Resizable BAR optimization, Fast / SSD texture streaming and a 40% VRAM prewarm cap.')
+        return t('Series X look with the Balanced preset and XeSS upscaling, XeSS Multi-Frame Generation, XeLL, IGCL Resizable BAR optimization, Fast / SSD texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
       default:
-        return t('PS5 Pro detail with XeSS upscaling and 4x Multi-Frame Generation, XeLL, IGCL Resizable BAR heap tuning, hardware VRS Tier 2, DirectStorage Xe decompression, High lighting, Ultra texture streaming and RAM staging when more than 16 GB is free.')
+        return t('PS5 Pro detail with XeSS upscaling and 4x Multi-Frame Generation, XeLL, IGCL Resizable BAR heap tuning, hardware VRS Tier 2, DirectStorage Xe decompression, High lighting, Ultra texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
     }
   }
   switch (tier) {
     case 'low':
-      return t('Series S look with Quality upscaling and 2x frame generation, vendor memory aliasing, Balanced texture streaming, a 35% VRAM prewarm cap and RAM texture staging off.')
+      return t('Series S look with Quality upscaling and 2x frame generation, vendor memory aliasing, Balanced texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
     case 'mid':
-      return t('Series X look with the Balanced preset and Quality upscaling, NVIDIA Reflex or AMD Anti-Lag 2, SER or AGS Wave64, RTX IO or DirectStorage, Fast / SSD texture streaming and a 40% VRAM prewarm cap.')
+      return t('Series X look with the Balanced preset and Quality upscaling, NVIDIA Reflex or AMD Anti-Lag 2, SER or AGS Wave64, RTX IO or DirectStorage, Fast / SSD texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
     default:
-      return t('PS5 Pro detail with Ray Reconstruction or the FidelityFX Ray Denoiser, RTX Mega Geometry, OMM/DMM and Work Graphs, High lighting, Ultra texture streaming and RAM staging when more than 16 GB is free.')
+      return t('PS5 Pro detail with Ray Reconstruction or the FidelityFX Ray Denoiser, RTX Mega Geometry, OMM/DMM and Work Graphs, High lighting, Ultra texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
   }
 }
 
@@ -362,7 +360,7 @@ export function renderOptimizerCard(): string {
   const prewarm = opt.prewarmVramPercent
   const prewarmLabel = prewarm != null
     ? t('Prewarm cap {0}% VRAM', prewarm) : t('Prewarm cap Auto')
-  const prewarmButtons = [30, 35, 40, 45].map(value => `<button type="button" class="seg-btn" role="radio"
+  const prewarmButtons = [30, 38, 52, 62].map(value => `<button type="button" class="seg-btn" role="radio"
     aria-checked="${prewarm === value}" data-action="optimizer-prewarm" data-percent="${value}"
     title="${tx('Prewarm cap {0}% VRAM', value)}" aria-label="${tx('Prewarm cap {0}% VRAM', value)}">${value}%</button>`).join('')
   const staging = opt.ramTextureStaging
@@ -557,7 +555,7 @@ async function setOptimizerPrewarm(percent: number): Promise<void> {
   if (opt.mode === 'low' || opt.mode === 'mid' || opt.mode === 'high') markOptimizerCustom()
   opt.mode = 'custom'
   opt.baseTier = opt.baseTier || classifyHardware(state.hardware).tier
-  opt.prewarmVramPercent = Math.max(30, Math.min(45, Math.round(percent)))
+  opt.prewarmVramPercent = Math.max(30, Math.min(62, Math.round(percent)))
   await saveConfig(t('Auto-Optimize'))
   views.refreshSettingsViewPreservingFocus()
   updateOptimizerCards()

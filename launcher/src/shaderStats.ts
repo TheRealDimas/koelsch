@@ -75,6 +75,11 @@ export class ShaderStats {
   compatibility = false
   compileLimit: { reason: 'commit' | 'ram', workers: number } | null = null
   warm = false
+  scanning = false
+  scanFiles: number | null = null
+  scanTotalFiles: number | null = null
+  scanUnique: number | null = null
+  scanProcessed: number | null = null
   paused = false
   cancelled = false
   rate: number | null = null
@@ -108,7 +113,22 @@ export class ShaderStats {
     if (fields.skipped != null) stage.skipped = fields.skipped > 0
   }
 
+  private endScan(): void {
+    this.scanning = false
+  }
+
   ingest(text: string): boolean {
+    const scan = text.match(/^\s*containers\s+scanning for shaders \(files scanned: (\d+)(?:\s*\/\s*(\d+))?, unique shaders: (\d+), processed: (\d+)\)\s*$/i)
+    if (scan) {
+      if (this.total == null) {
+        this.scanning = true
+        this.scanFiles = Number(scan[1])
+        this.scanTotalFiles = scan[2] != null ? Number(scan[2]) : null
+        this.scanUnique = Number(scan[3])
+        this.scanProcessed = Number(scan[4])
+      }
+      return true
+    }
     const mode = text.match(/^\s*PREWARM_MODE\s+(essential|complete-core|complete)\b/i)
     if (mode) {
       this.prewarmLevel = mode[1].toLowerCase() as 'essential' | 'complete' | 'complete-core'
@@ -160,6 +180,7 @@ export class ShaderStats {
       const failed = numberFields(stageDone[4]).failed ?? 0
       const stage = this.stage(index)
       this.updateStageProgress(index, done, total, { failed })
+      if (index === 1) this.endScan()
       stage.failed = failed
       stage.complete = true
       stage.rate = 0
@@ -175,6 +196,7 @@ export class ShaderStats {
     if (stageSkipped) {
       const index = Number(stageSkipped[1]) as PrewarmStageId
       const stage = this.stage(index)
+      if (index === 1) this.endScan()
       stage.skipped = true
       stage.skippedReason = stageSkipped[2]
       stage.done = 0
@@ -189,6 +211,7 @@ export class ShaderStats {
       const value = prewarmState[1].toLowerCase()
       this.finalState = value === 'cancelled' ? 'cancelled' : 'finished'
       if (value === 'cancelled') this.cancelled = true
+      this.endScan()
       this.paused = false
       this.activeStage = null
       return true
@@ -200,10 +223,12 @@ export class ShaderStats {
       if (value === 'cancelled') {
         this.cancelled = true
         this.finalState = 'cancelled'
+        this.endScan()
         this.activeStage = null
       }
       if (value === 'finished') {
         this.finalState = 'finished'
+        this.endScan()
         this.activeStage = null
       }
       if (value === 'running') this.cancelled = false
@@ -227,6 +252,7 @@ export class ShaderStats {
       this.warm = true
       this.compatibility = false
       this.compileLimit = null
+      this.endScan()
       this.done = done
       this.total = total
       if (this.activeStage != null) {
@@ -259,6 +285,7 @@ export class ShaderStats {
       this.warm = true
       this.compatibility = false
       this.compileLimit = null
+      this.endScan()
       this.paused = false
       this.done = done
       this.total = total
@@ -316,6 +343,7 @@ export class ShaderStats {
           this.compileLimit = null
           this.compatibility = false
           this.warm = false
+          this.endScan()
           this.paused = false
           this.cancelled = false
           this.prepared = ok
@@ -341,6 +369,7 @@ export class ShaderStats {
         if (aux == null && failed == null && legacySkipped != null) {
           this.compileLimit = null
           this.compatibility = false
+          this.endScan()
           this.prepared = ok
           this.total = total
           this.done = ok + legacySkipped
@@ -363,6 +392,7 @@ export class ShaderStats {
     if (counts) {
       const done = Number(counts[1])
       const total = Number(counts[2])
+      this.endScan()
       this.done = done
       this.total = total
       this.compatibility = !progress
@@ -382,6 +412,7 @@ export class ShaderStats {
   }
 
   get label(): string {
+    if (this.scanning) return 'Scanned'
     return this.compatibility ? 'Translated' : this.warm ? 'Pipelines' : 'Processed'
   }
 
@@ -408,9 +439,15 @@ export class ShaderStats {
   /** Progress for a phase: done/total and percentage, or null when pending. */
   stagePercent(index: PrewarmStageId): number | null {
     const stage = this.stage(index)
-    if (stage.complete) return 100
+    if (stage.complete || stage.skipped) return 100
+    if (index === 1 && this.scanning) {
+      if (this.scanFiles == null || this.scanTotalFiles == null || this.scanTotalFiles <= 0) return null
+      const ratio = Math.min(1, Math.min(this.scanFiles, this.scanTotalFiles) / this.scanTotalFiles)
+      return Math.round(ratio * 20)
+    }
     if (stage.done == null || stage.total == null || stage.total <= 0) return null
-    return Math.min(100, Math.round((Math.min(stage.done, stage.total) / stage.total) * 100))
+    const ratio = Math.min(1, Math.min(stage.done, stage.total) / stage.total)
+    return Math.min(100, Math.round((index === 1 ? 0.2 + ratio * 0.8 : ratio) * 100))
   }
 
   summary(interrupted: boolean, t: (text: string, ...args: (string | number)[]) => string = (text, ...args) =>

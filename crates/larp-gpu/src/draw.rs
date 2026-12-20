@@ -12429,6 +12429,13 @@ impl State {
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached on `self.last_sig`.
         let signature = &self.last_sig.2.as_ref().unwrap().0;
+        // NVAPI multi-draw / batched submission hook: while GPU Work Graphs &
+        // NVAPI Multi-Draw Indirect is on, ExecuteIndirect is counted and logged
+        // through the NVAPI submission path; the standard D3D12 call carries it
+        // because public NVAPI has no D3D12 multi-draw function.
+        if crate::nvapi::multi_draw_indirect_active() {
+            crate::nvapi::note_multi_draw_indirect(max);
+        }
         if let Some((param, dword)) = parts {
             unsafe {
                 for part in 0..crate::indirect::SPLIT {

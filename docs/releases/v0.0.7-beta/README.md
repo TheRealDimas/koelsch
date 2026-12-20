@@ -1,13 +1,20 @@
 # KOELSCH v0.0.7-beta
 
-KOELSCH v0.0.7-beta fixes launcher cover art, Windows Defender exclusion checks for standard users and the Compatibility Report layout. It also adds an expanded view for the Logs page.
+KOELSCH v0.0.7-beta is a launcher update. It fixes cover art sizing in the library, improves the Windows Defender exclusion check for standard user accounts, makes the Compatibility Report scroll inside its card, and adds an **Expand logs** view to the Logs page.
 
 ## Highlights
 
-- **Library cover art:** box art fills the full sleeve card and keeps its colors without an added drop shadow.
-- **Windows Defender check:** remember exclusions verified by the elevated fix when Windows hides the list from standard users.
-- **Logs page:** expand the log console to full page height and hide the Compatibility Report with one button.
-- **Compatibility Report:** long reports scroll inside their card and header buttons stay readable on narrow windows.
+- **Library cover art:** case sleeve artwork fills the full card with no gaps and no added drop shadow.
+- **Windows Defender check:** standard users no longer get an unknown check state. The launcher remembers exclusions verified by the elevated fix and warns again when a folder is not covered.
+- **Logs page:** **Expand logs** hides the Compatibility Report and gives the console the full page height. **Collapse logs** restores the split view.
+- **Compatibility Report:** long reports scroll inside their card, and the header and buttons wrap cleanly on narrow windows.
+- **No shader rebuild:** existing caches stay compatible.
+
+## Upgrade from v0.0.6-beta
+
+Install v0.0.7-beta over your existing folder, or extract the portable package over it. Existing settings, saves and caches stay in place. This release has no runtime behavior changes.
+
+If you use a standard Windows account and already added Defender exclusions before this release, the PC check can show the Defender warning once. Choose **Add Windows Defender Folder Exclusion** once. The elevated fix verifies the paths and saves the record for later checks.
 
 ## Library cover art
 
@@ -17,22 +24,29 @@ Case sleeve artwork on the Play library shelf now uses `object-fit: cover` and h
 
 Windows hides the Defender exclusion list from standard users and can return `N/A: Must be an administrator to view exclusions` instead of paths. The check now treats that response as a hidden list, not an unknown error.
 
-- The elevated **Add Windows Defender Folder Exclusion** fix reads the saved list after it adds the paths. It fails if Windows did not keep every exclusion.
-- When the elevated fix succeeds, the launcher saves the verified paths in `.defender-exclusions.json` under the KOELSCH home root.
-- The check reads this record only while Windows hides the list. A new folder that is not in the record still shows a warning.
+- When Windows exposes the exclusion list, the check compares the live paths with the Koelsch install, cache and game folders.
+- When Windows hides the list, the check reads `.defender-exclusions.json` from the KOELSCH home root.
+- The elevated **Add Windows Defender Folder Exclusion** fix adds the paths, then reads the saved list with `Get-MpPreference`. It fails if Windows did not keep every exclusion.
+- When the elevated fix succeeds, the launcher saves the verified paths in `.defender-exclusions.json`. It writes this file only after the fix succeeds.
+- The check warns when a Koelsch folder is not covered by the saved list, such as after you change the cache or game folder.
 - Third-party antivirus tools that do not expose Defender preferences still show the information state.
 
 ## Logs page
 
-The Logs page footer has an **Expand logs** button. It hides the Compatibility Report and gives the log console the full page height. The button changes to **Collapse logs** to restore the report. The expanded state stays active when you switch tabs, auto-scroll still follows new lines, and manual scroll position is kept. The button labels are translated in all 13 launcher languages.
+The Logs page footer has an **Expand logs** button next to **Copy** and **Clear**. It hides the Compatibility Report and gives the log console the full page height. The button then changes to **Collapse logs** to restore the report.
+
+- The expanded state stays active when you switch tabs. It resets at the next launcher start.
+- Auto-scroll still follows new log lines in the expanded view.
+- Manual scroll position is kept when you expand or collapse the console.
+- The button labels are translated in all supported launcher languages.
 
 ## Compatibility Report
 
-The Compatibility Report is a scroll container, so long report content scrolls inside its card. The section header and its **Refresh** and **Copy report** buttons wrap cleanly on narrow windows. The report card is also reachable with the keyboard.
+The Compatibility Report is a scroll container, so long report content scrolls inside its card. The section header and its **Refresh** and **Copy report** buttons wrap cleanly on narrow windows. The report card is also reachable with the keyboard and shows a focus outline.
 
-## Cache impact
+## Cache impact and runtime
 
-None. Existing shader, pipeline, texture and DirectStorage caches stay compatible. No preparation or shader rebuild is needed.
+None. Existing shader, pipeline, texture and DirectStorage caches stay compatible. No preparation or shader rebuild is needed. This release contains no runtime behavior changes.
 
 ## Downloads
 

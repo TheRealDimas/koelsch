@@ -4,7 +4,7 @@ import { getLanguage, t } from './i18n'
 // known messages for display only; the diagnostic log still receives the original.
 const formattedMessages: readonly [RegExp, string][] = [
   [/^KOELSCH could not resolve the import (\S+) \(0xC0000409\)\. See launcher\.log for details\.$/, 'KOELSCH could not resolve the import {0} (0xC0000409). See launcher.log for details.'],
-  [/^containers\s+scanning for shaders \(files scanned: (\d+), unique shaders: (\d+), processed: (\d+)\)$/i, '{0} files scanned · {1} shaders found · {2} processed'],
+
   [/^This build needs an x86-64-v3 CPU\. Unavailable features: ([A-Z0-9., ]+)\.$/, 'This build needs an x86-64-v3 CPU. Unavailable features: {0}.'],
   [/^Custom, up to (\d+) GB\.$/, 'Custom, up to {0} GB.'],
   [/^Custom and small \(up to (\d+) GB\)\. Shader preparation and the game can crash with 0xC0000005 \/ 0xC0000409 when it runs out\.$/, 'Custom and small (up to {0} GB). Shader preparation and the game can crash with 0xC0000005 / 0xC0000409 when it runs out.'],
@@ -51,6 +51,10 @@ export function backendText(source: string): string {
     return t('Scanning game shader archives (~1–2 min on first pass)…')
   }
   if (getLanguage() === 'en') return source
+  const scan = /^containers\s+scanning for shaders \(files scanned: (\d+)(?:\s*\/\s*(\d+))?, unique shaders: (\d+), processed: (\d+)\)$/i.exec(source)
+  if (scan) {
+    return t('{0} files scanned · {1} shaders found · {2} processed', scan[2] != null ? `${scan[1]} / ${scan[2]}` : scan[1], scan[3], scan[4])
+  }
   const conflict = /^The selected core differs from this installation\. Select (.+)\.$/.exec(source)
   if (conflict) return t('The selected core differs from this installation. Select {0}.', conflict[1])
   const script = /^Missing or linked launcher script: (.+)$/.exec(source)

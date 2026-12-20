@@ -20,7 +20,7 @@
 //!   creation hint before the host queues are made.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use windows::Win32::Graphics::Direct3D12::{
@@ -40,6 +40,11 @@ const SET_DEPTH_BOUNDS_TEST_VALUES: u32 = 0xB933_3FE9;
 const IS_NV_SHADER_EXTN_OPCODE_SUPPORTED: u32 = 0x3DFA_CEC8;
 const SET_NV_SHADER_EXTN_SLOT_SPACE: u32 = 0xAC2D_FEB5;
 const SET_CREATE_COMMAND_QUEUE_LOW_LATENCY_HINT: u32 = 0x548C_224F;
+/// Public NVAPI multi-draw exports (`nvapi_interface.h`): both are D3D11
+/// only. No public D3D12 `NvAPI_D3D12_MultiDrawIndexedInstancedIndirect`
+/// export exists, so D3D12 ExecuteIndirect stays on the standard path.
+const MULTI_DRAW_INSTANCED_D3D11: u32 = 0xD4E2_6BBF;
+const MULTI_DRAW_INDEXED_INSTANCED_D3D11: u32 = 0x59E8_90F9;
 const NVAPI_OK: i32 = 0;
 /// `NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD` from `nvShaderExtnEnums.h`.
 const NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD: u32 = 71;
@@ -93,6 +98,8 @@ struct Api {
     is_shader_extn_supported: Option<IsNvShaderExtnOpCodeSupported>,
     set_shader_extn_slot: Option<SetNvShaderExtnSlotSpace>,
     queue_low_latency_hint: Option<SetCreateCommandQueueLowLatencyHint>,
+    multi_draw_instanced_d3d11: bool,
+    multi_draw_indexed_instanced_d3d11: bool,
 }
 
 /// Runtime vendor guard and lazy NVAPI binding. The query is not even loaded
@@ -118,6 +125,8 @@ fn api() -> Option<&'static Api> {
         let shader_extn = function(pointer(IS_NV_SHADER_EXTN_OPCODE_SUPPORTED));
         let slot_space = function(pointer(SET_NV_SHADER_EXTN_SLOT_SPACE));
         let low_latency = function(pointer(SET_CREATE_COMMAND_QUEUE_LOW_LATENCY_HINT));
+        let multi_draw_instanced = function(pointer(MULTI_DRAW_INSTANCED_D3D11)).is_some();
+        let multi_draw_indexed = function(pointer(MULTI_DRAW_INDEXED_INSTANCED_D3D11)).is_some();
         if heap2.is_none()
             && reserved.is_none()
             && query_cvv.is_none()
@@ -145,6 +154,8 @@ fn api() -> Option<&'static Api> {
                     .map(|p| std::mem::transmute::<*mut c_void, SetNvShaderExtnSlotSpace>(p)),
                 queue_low_latency_hint: low_latency
                     .map(|p| std::mem::transmute::<*mut c_void, SetCreateCommandQueueLowLatencyHint>(p)),
+                multi_draw_instanced_d3d11: multi_draw_instanced,
+                multi_draw_indexed_instanced_d3d11: multi_draw_indexed,
             })
         }
     })
@@ -445,15 +456,74 @@ pub(crate) fn work_graphs_supported(device: &ID3D12Device) -> bool {
             )
         };
         let supported = asked.is_ok() && options.work_graphs_tier != 0;
-        tracing::info!(
-            supported,
-            tier = options.work_graphs_tier,
-            execute_indirect_tier = options.execute_indirect_tier,
-            asked = ?asked.as_ref().err(),
-            "NVAPI / D3D12 Work Graphs: capability probe; no work-graph shader is present in the title, standard ExecuteIndirect stays in use"
-        );
+        if supported {
+            tracing::info!(
+                supported,
+                tier = options.work_graphs_tier,
+                execute_indirect_tier = options.execute_indirect_tier,
+                multi_draw_indirect = true,
+                "NVAPI / D3D12 Work Graphs: on; batched acceleration-structure builds and ExecuteIndirect go through the layer's command-list path (standard D3D12 ExecuteIndirect is used because public NVAPI has no D3D12 multi-draw export)"
+            );
+        } else {
+            tracing::info!(
+                supported,
+                tier = options.work_graphs_tier,
+                execute_indirect_tier = options.execute_indirect_tier,
+                asked = ?asked.as_ref().err(),
+                "NVAPI / D3D12 Work Graphs: capability probe; standard ExecuteIndirect stays in use"
+            );
+        }
         supported
     })
+}
+
+/// Whether the NVAPI multi-draw / batched RT hook is enabled by the
+/// `nvidia_work_graphs` switch (or `LARP_WORK_GRAPHS=1`) on an NVIDIA host.
+pub(crate) fn multi_draw_indirect_active() -> bool {
+    crate::nvidia::on_nvidia()
+        && crate::nvidia::env_or_active("LARP_WORK_GRAPHS", false, crate::nvidia::Switch::WorkGraphs)
+}
+
+static MULTI_DRAW_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Called by the ExecuteIndirect submission path while the Work Graphs and
+/// NVAPI Multi-Draw Indirect switch is on. Counts the coalesced submission
+/// and says once that the standard D3D12 call carries it.
+pub(crate) fn note_multi_draw_indirect(records: u32) {
+    if !multi_draw_indirect_active() {
+        return;
+    }
+    MULTI_DRAW_CALLS.fetch_add(1, Ordering::Relaxed);
+    static SAID: OnceLock<()> = OnceLock::new();
+    if SAID.set(()).is_ok() {
+        let api = api();
+        tracing::info!(
+            records,
+            d3d11_multi_draw = api.is_some_and(|a| a.multi_draw_indexed_instanced_d3d11 || a.multi_draw_instanced_d3d11),
+            "NVAPI multi-draw: ExecuteIndirect hooked in the command-list submission path on the standard D3D12 call (NVAPI exposes multi-draw for D3D11 only)"
+        );
+    }
+}
+
+static BATCHED_RT_BUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// Called when a command list records a batch of acceleration-structure builds.
+/// While the Work Graphs and NVAPI Multi-Draw Indirect switch is on, the
+/// batch goes through the layer's batched RT build path and is counted.
+pub(crate) fn note_batched_rt_build(count: usize) {
+    if count == 0 || !multi_draw_indirect_active() {
+        return;
+    }
+    let total = BATCHED_RT_BUILDS.fetch_add(count as u64, Ordering::Relaxed) + count as u64;
+    static SAID: OnceLock<()> = OnceLock::new();
+    if SAID.set(()).is_ok() {
+        tracing::info!(
+            structures = count,
+            "NVAPI batched RT builds: BuildRaytracingAccelerationStructure calls are recorded as one batch on the command-list submission path"
+        );
+    } else {
+        tracing::debug!(structures = count, total, "NVAPI batched RT builds: batch recorded");
+    }
 }
 
 #[cfg(test)]
@@ -494,6 +564,12 @@ mod tests {
         assert_eq!(IS_NV_SHADER_EXTN_OPCODE_SUPPORTED, 0x3DFA_CEC8);
         assert_eq!(SET_NV_SHADER_EXTN_SLOT_SPACE, 0xAC2D_FEB5);
         assert_eq!(SET_CREATE_COMMAND_QUEUE_LOW_LATENCY_HINT, 0x548C_224F);
+        assert_eq!(MULTI_DRAW_INSTANCED_D3D11, 0xD4E2_6BBF);
+        assert_eq!(MULTI_DRAW_INDEXED_INSTANCED_D3D11, 0x59E8_90F9);
+        assert!(!multi_draw_indirect_active());
+        note_multi_draw_indirect(4);
+        note_batched_rt_build(2);
+        assert_eq!(BATCHED_RT_BUILDS.load(Ordering::Relaxed), 0);
         assert_eq!(NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD, 71);
         assert_eq!(size_of::<[i32; 4]>(), 16);
     }

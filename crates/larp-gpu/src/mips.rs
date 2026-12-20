@@ -2631,6 +2631,11 @@ struct Store {
     core_names: HashSet<Name>,
     core_cap: u64,
     core_bytes: u64,
+    /// Mip 0 names kept ahead of ordinary LRU eviction (12 GB+ tier).
+    mip0_locked: HashSet<Name>,
+    /// Pause LRU eviction while VRAM use is at or below this percent
+    /// (0 keeps normal eviction).
+    lru_eviction_percent: u32,
     /// Bytes dropped that the system may count still: submissions started
     /// and the frame at the drop, the bytes.
     going: VecDeque<(u64, u64, u64)>,
@@ -2774,6 +2779,15 @@ impl Store {
             self.trim_to_limit(frame);
             return;
         };
+        // 12 GB+ tier: keep resident textures (including locked Mip 0) until
+        // VRAM utilization passes 90%. An explicit LARP_KEPT_MIPS_MB override
+        // still takes precedence.
+        if self.lru_eviction_percent > 0 && kept_cap().is_none()
+            && lru_eviction_paused(f.used, f.budget, self.lru_eviction_percent)
+        {
+            self.limit = u64::MAX;
+            return;
+        }
         self.limit = kept_limit(f.target(), kept_cap());
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
@@ -2821,12 +2835,16 @@ impl Store {
 
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
         let prefer_core = self.core_bytes > self.core_cap;
-        // Prefer the side with slack first, but never refuse to free memory
+        let locked = |name: &Name| self.mip0_locked.contains(name);
+        // Prefer the side with slack first, and keep locked Mip 0 textures
+        // while any unlocked texture can leave. Never refuse to free memory
         // when only pinned entries remain: the hard pool/VRAM ceilings win.
         let picked = self
             .kept
             .iter()
-            .find(|(_, name)| preference(prefer_core, self.core_names.contains(name)))
+            .find(|(_, name)| !locked(name) && preference(prefer_core, self.core_names.contains(name)))
+            .or_else(|| self.kept.iter().find(|(_, name)| !locked(name)))
+            .or_else(|| self.kept.iter().find(|(_, name)| preference(prefer_core, self.core_names.contains(name))))
             .or_else(|| self.kept.iter().next())
             .map(|(&since, &name)| (since, name))?;
         self.kept.remove(&picked.0);
@@ -2880,16 +2898,61 @@ pub(crate) fn kept_bytes() -> u64 {
     KEPT_BYTES.load(Relaxed)
 }
 
+/// VRAM-tier policy attached to the Core + Detailed kept-texture pool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CorePoolPolicy {
+    /// Keep Mip 0 entries ahead of ordinary LRU eviction (12 GB+ tier).
+    pub lock_mip0: bool,
+    /// Pause LRU eviction while VRAM use is at or below this percent;
+    /// zero keeps the default eviction policy.
+    pub lru_eviction_percent: u32,
+}
+
+/// True while LRU eviction is paused for `used` / `budget` under `threshold`.
+fn lru_eviction_paused(used: u64, budget: u64, threshold_percent: u32) -> bool {
+    threshold_percent > 0
+        && budget != 0
+        && used.saturating_mul(100) <= budget.saturating_mul(u64::from(threshold_percent))
+}
+
+/// Mip 0 names selected for locking from prewarm entries `(path, index, first)`.
+fn locked_mip0_names(entries: &[(u32, u32, u32)], lock_mip0: bool) -> HashSet<Name> {
+    if !lock_mip0 {
+        return HashSet::new();
+    }
+    entries
+        .iter()
+        .filter(|&&(_, _, first)| first == 0)
+        .map(|&(path, index, first)| Name { path, index, first })
+        .collect()
+}
+
 /// Installs the Core World Texture Prewarm selection. Kept textures whose
 /// content name is listed are retained ahead of ordinary cached mips, up to
-/// `cap` bytes (the 35% live-VRAM pool cap). Called before the world renders.
+/// `cap` bytes. Called before the world renders.
 pub fn configure_core_pool(entries: &[(u32, u32, u32)], cap: u64) {
+    configure_core_pool_with_policy(entries, cap, CorePoolPolicy::default());
+}
+
+/// Installs the Core World Texture Prewarm selection with the VRAM-tier
+/// Mip 0 lock and LRU eviction threshold.
+///
+/// `mip0_locks` names the selected entries whose Mip 0 stays pinned on the
+/// 12 GB+ tier (city districts, interiors, water and NPCs).
+pub fn configure_core_pool_with_policy_and_locks(
+    entries: &[(u32, u32, u32)],
+    mip0_locks: &[(u32, u32, u32)],
+    cap: u64,
+    policy: CorePoolPolicy,
+) {
     with_mips(|m| {
         let store = &mut m.store;
         store.core_names = entries
             .iter()
             .map(|&(path, index, first)| Name { path, index, first })
             .collect();
+        store.mip0_locked = locked_mip0_names(mip0_locks, policy.lock_mip0);
+        store.lru_eviction_percent = policy.lru_eviction_percent;
         store.core_cap = cap;
         store.core_bytes = store
             .by_name
@@ -2898,6 +2961,45 @@ pub fn configure_core_pool(entries: &[(u32, u32, u32)], cap: u64) {
             .map(|(_, stored)| stored.bytes)
             .sum();
     });
+}
+
+/// Installs the Core World Texture Prewarm selection with the VRAM-tier
+/// Mip 0 lock and LRU eviction threshold.
+pub fn configure_core_pool_with_policy(
+    entries: &[(u32, u32, u32)],
+    cap: u64,
+    policy: CorePoolPolicy,
+) {
+    configure_core_pool_with_policy_and_locks(entries, entries, cap, policy);
+}
+
+#[cfg(test)]
+mod vram_policy_tests {
+    use super::*;
+
+    #[test]
+    fn enthusiast_lru_eviction_pauses_until_utilization_passes_90_percent() {
+        let budget = 16 << 30;
+        assert!(lru_eviction_paused(budget / 2, budget, 90));
+        assert!(lru_eviction_paused(budget * 90 / 100, budget, 90));
+        assert!(!lru_eviction_paused(budget * 90 / 100 + 1, budget, 90));
+        assert!(!lru_eviction_paused(budget, budget, 0));
+        assert!(!lru_eviction_paused(budget, 0, 90));
+    }
+
+    #[test]
+    fn mip0_lock_selects_only_mip0_entries_when_enabled() {
+        let entries = [(1, 2, 0), (3, 4, 2), (5, 6, 1), (7, 8, 0)];
+        let locked = locked_mip0_names(&entries, true);
+        assert_eq!(locked.len(), 2);
+        assert!(locked.contains(&Name { path: 1, index: 2, first: 0 }));
+        assert!(locked.contains(&Name { path: 7, index: 8, first: 0 }));
+        assert!(locked_mip0_names(&entries, false).is_empty());
+        let subset = [(1, 2, 0)];
+        let locked = locked_mip0_names(&subset, true);
+        assert_eq!(locked.len(), 1);
+        assert!(locked.contains(&Name { path: 1, index: 2, first: 0 }));
+    }
 }
 
 /// The store's look at the card's memory once per frame (`Host::mips_send`,

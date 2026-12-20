@@ -99,6 +99,7 @@ fn empty_config_has_the_windows_wire_defaults() {
             "nvidiaFastClearDepthBounds": false, "nvidiaAsyncPriority": false,
             "nvidiaVirtualMemoryAliasing": false, "nvidiaVrsTier2": false,
             "nvidiaAftermathDiagnostics": false,
+            "nvidiaDeepDvc": false, "nvidiaDeepDvcIntensity": 50,
             "amdFsrFrameGen": false, "amdAntiLag2": false,
             "amdRayDenoiserVrs": false, "amdAgsWave64": false,
             "amdAgsDepthBoundsSam": false, "amdRgdCrashDiagnostics": false,
@@ -187,6 +188,8 @@ fn nvidia_toggles_round_trip_through_config() {
     config.launch.nvidia_virtual_memory_aliasing = true;
     config.launch.nvidia_vrs_tier2 = true;
     config.launch.nvidia_aftermath_diagnostics = true;
+    config.launch.nvidia_deep_dvc = true;
+    config.launch.nvidia_deep_dvc_intensity = 80;
     let saved = to_value(&config).unwrap();
     for key in [
         "nvidiaNtc",
@@ -203,9 +206,11 @@ fn nvidia_toggles_round_trip_through_config() {
         "nvidiaVirtualMemoryAliasing",
         "nvidiaVrsTier2",
         "nvidiaAftermathDiagnostics",
+        "nvidiaDeepDvc",
     ] {
         assert_eq!(saved["launch"][key], true, "{key}");
     }
+    assert_eq!(saved["launch"]["nvidiaDeepDvcIntensity"], 80);
     let loaded: Config = serde_json::from_value(saved).unwrap();
     assert_eq!(loaded, config);
 }
@@ -237,6 +242,8 @@ fn vendor_toggles_console_profiles_and_ps5_pro_detail_persist_on_disk() {
     config.launch.nvidia_virtual_memory_aliasing = true;
     config.launch.nvidia_vrs_tier2 = true;
     config.launch.nvidia_aftermath_diagnostics = true;
+    config.launch.nvidia_deep_dvc = true;
+    config.launch.nvidia_deep_dvc_intensity = 65;
     config.launch.console = "series-x".into();
     config.save(base).unwrap();
     let reloaded = Config::load(base).unwrap();

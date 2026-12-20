@@ -60,6 +60,7 @@ struct Totals {
     containers: usize,
     with_dxil_part: usize,
     with_bitcode: usize,
+    without_bitcode: usize,
     standard_layout: usize,
     xdat: usize,
     xbop: usize,
@@ -106,6 +107,7 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
                 t.containers += 1;
                 let dxil = container.part(FourCC::DXIL);
                 t.with_dxil_part += usize::from(dxil.is_some());
+                let header = dxil.and_then(|p| DxilProgram::header(p.data).ok());
                 let program = dxil.and_then(|p| DxilProgram::parse(p.data).ok());
                 let mut listing = Vec::new();
                 // Independent of the bitcode: titles may strip it.
@@ -157,8 +159,8 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
                     }
                     _ => String::new(),
                 };
-                let line = match &program {
-                    Some(p) => {
+                let line = match (&header, &program) {
+                    (_, Some(p)) => {
                         t.with_bitcode += 1;
                         let x = p.xbox_extras();
                         t.standard_layout += usize::from(p.is_standard_layout());
@@ -175,7 +177,20 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
                             x.xbop
                         )
                     }
-                    None => "no parsable DXIL program".to_owned(),
+                    (Some(h), None) => {
+                        t.without_bitcode += 1;
+                        *t.kinds.entry(format!("{:?}", h.kind)).or_default() += 1;
+                        let data = dxil.expect("header requires DXIL part").data;
+                        format!(
+                            "{:?} sm{}.{} bitcode stripped or absent, xdat {}, xbop {}",
+                            h.kind,
+                            h.shader_model.0,
+                            h.shader_model.1,
+                            data.get(24..28) == Some(b"XDAT"),
+                            data.windows(4).any(|w| w == b"xbop")
+                        )
+                    }
+                    (None, None) => "no parsable DXIL program".to_owned(),
                 } + &native;
                 if verbose {
                     println!("{}{}: {line}", path.display(), source.label());
@@ -193,6 +208,7 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
     );
     println!("  with DXIL part       {}", t.with_dxil_part);
     println!("  with LLVM bitcode    {}", t.with_bitcode);
+    println!("  without LLVM bitcode {}", t.without_bitcode);
     println!("  PC-standard layout   {}", t.standard_layout);
     println!("  XDAT prefix          {}", t.xdat);
     println!("  xbop trailer         {}", t.xbop);

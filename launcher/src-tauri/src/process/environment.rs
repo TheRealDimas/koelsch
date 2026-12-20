@@ -121,6 +121,8 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DRS_AUTO_TUNING",
     "LARP_FAST_CLEAR_DEPTH_BOUNDS",
     "LARP_VRS_TIER2",
+    "LARP_DEEPDVC",
+    "LARP_DEEPDVC_INTENSITY",
     "LARP_WEATHER_FIX",
     "LARP_RAIN_FIX",
     "LARP_DS_TRIGGERS",
@@ -790,6 +792,12 @@ pub(super) fn build(
     }
     if launch.nvidia_aftermath_diagnostics {
         child.env("LARP_AFTERMATH", root.join("crashes"));
+    }
+    if launch.nvidia_deep_dvc {
+        let intensity = f32::from(launch.nvidia_deep_dvc_intensity.min(100)) / 100.0;
+        child
+            .env("LARP_DEEPDVC", "1")
+            .env("LARP_DEEPDVC_INTENSITY", format!("{intensity:.2}"));
     }
     ctx.play(&mut child, config);
     child.args(["--console", &launch.console]);

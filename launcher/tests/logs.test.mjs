@@ -217,9 +217,16 @@ test('both support actions use the diagnostics API and report copy failure witho
   assert.deepEqual(calls[2], ['open_link', { name: 'report-issue' }])
 })
 
+test('logs layout scrolls instead of painting the console over the compatibility report', () => {
+  const titleCss = readFileSync(new URL('../src/pages/titles.css', import.meta.url), 'utf8')
+  assert.match(titleCss, /\.logs-page\s*\{[^}]*overflow-y: auto/)
+  assert.match(titleCss, /\.logs-page \.console-shell\s*\{[^}]*flex: 1 0 auto/)
+  assert.match(titleCss, /\.logs-page \.console-surface\s*\{[^}]*flex: 1 1 110px/)
+  assert.match(titleCss, /\.quick-card\.compatibility-report\s*\{[^}]*flex: 0 0 40%[^}]*min-height: 180px/)
+})
+
 test('expanding logs hides the compatibility report and restores the console view', async () => {
   const titleCss = readFileSync(new URL('../src/pages/titles.css', import.meta.url), 'utf8')
-  assert.match(titleCss, /\.logs-page\.is-expanded \.console-shell\s*\{[^}]*flex: 1 1 auto/)
   assert.match(titleCss, /\.logs-page\.is-expanded \.compatibility-report\s*\{[^}]*display: none/)
   Object.assign(state, { tab: 'Logs', logsExpanded: false, autoScroll: true })
   const collapsed = logsPage.render()

@@ -19,7 +19,7 @@ pub mod spill;
 pub mod structure;
 
 pub use dxbc::{Container, FourCC, Part};
-pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
+pub use dxil::{DxilHeader, DxilProgram, ShaderKind, XboxExtras};
 pub use native::{
     HwStage, NativeProgram, ResourceType, RootParam, RootType, UsedResource, native_programs,
     native_stages,
@@ -80,21 +80,28 @@ pub fn classify(container: &Container<'_>) -> Result<ContainerClass, ShaderError
     let Some(dxil) = container.part(FourCC::DXIL) else {
         return Ok(ContainerClass::Auxiliary(AuxiliaryKind::RootSignatureOrMetadata));
     };
-    let kind = DxilProgram::parse(dxil.data)?.kind;
-    let header_auxiliary = match kind {
-        ShaderKind::Vertex | ShaderKind::Pixel | ShaderKind::Compute | ShaderKind::Mesh => None,
-        ShaderKind::Library
-        | ShaderKind::RayGeneration
-        | ShaderKind::Intersection
-        | ShaderKind::AnyHit
-        | ShaderKind::ClosestHit
-        | ShaderKind::Miss
-        | ShaderKind::Callable => Some(AuxiliaryKind::RayTracingLibrary),
-        ShaderKind::Amplification => Some(AuxiliaryKind::Amplification),
-        ShaderKind::Geometry | ShaderKind::Hull | ShaderKind::Domain => {
-            Some(AuxiliaryKind::HullDomainGeometry)
-        }
-        _ => Some(AuxiliaryKind::NonStage),
+    // Shipped console containers can strip LLVM bitcode, and some wrappers
+    // replace the DXIL header with a stub around their native XDAT programs.
+    // Read the header when it exists, but decide from the embedded native
+    // stages first so translation reaches the same RDNA2 unwrapper as Play.
+    let header = DxilProgram::header(dxil.data);
+    let header_auxiliary = match &header {
+        Ok(header) => match header.kind {
+            ShaderKind::Vertex | ShaderKind::Pixel | ShaderKind::Compute | ShaderKind::Mesh => None,
+            ShaderKind::Library
+            | ShaderKind::RayGeneration
+            | ShaderKind::Intersection
+            | ShaderKind::AnyHit
+            | ShaderKind::ClosestHit
+            | ShaderKind::Miss
+            | ShaderKind::Callable => Some(AuxiliaryKind::RayTracingLibrary),
+            ShaderKind::Amplification => Some(AuxiliaryKind::Amplification),
+            ShaderKind::Geometry | ShaderKind::Hull | ShaderKind::Domain => {
+                Some(AuxiliaryKind::HullDomainGeometry)
+            }
+            _ => Some(AuxiliaryKind::NonStage),
+        },
+        Err(_) => None,
     };
     // Check the actual native stages too: a blob whose header says Vertex,
     // Pixel, Compute or Mesh can still contain only HS/DS/GS native programs.
@@ -103,8 +110,10 @@ pub fn classify(container: &Container<'_>) -> Result<ContainerClass, ShaderError
         Err(error) => {
             // Auxiliary header kinds stay skipped even with unusual XDAT data;
             // a malformed supported-kind container remains a translation error.
-            if let Some(auxiliary) = header_auxiliary {
-                return Ok(ContainerClass::Auxiliary(auxiliary));
+            if matches!(header, Ok(_)) {
+                if let Some(auxiliary) = header_auxiliary {
+                    return Ok(ContainerClass::Auxiliary(auxiliary));
+                }
             }
             return Err(error);
         }
@@ -112,25 +121,34 @@ pub fn classify(container: &Container<'_>) -> Result<ContainerClass, ShaderError
     if stages.iter().any(|&stage| is_graphics_stage(stage)) {
         return Ok(ContainerClass::Shader);
     }
-    if let Some(auxiliary) = header_auxiliary {
-        if auxiliary == AuxiliaryKind::NonStage
-            && !stages.is_empty()
-            && stages.iter().all(|&stage| is_hull_domain_geometry_stage(stage))
-        {
-            return Ok(ContainerClass::Auxiliary(AuxiliaryKind::HullDomainGeometry));
+    if header.is_ok() {
+        if let Some(auxiliary) = header_auxiliary {
+            if auxiliary == AuxiliaryKind::NonStage
+                && !stages.is_empty()
+                && stages.iter().all(|&stage| is_hull_domain_geometry_stage(stage))
+            {
+                return Ok(ContainerClass::Auxiliary(AuxiliaryKind::HullDomainGeometry));
+            }
+            return Ok(ContainerClass::Auxiliary(auxiliary));
         }
+        // Standard PC DXIL has no native programs; keep it on the shader path.
+        if stages.is_empty() {
+            return Ok(ContainerClass::Shader);
+        }
+        let auxiliary = if stages.iter().all(|&stage| is_hull_domain_geometry_stage(stage)) {
+            AuxiliaryKind::HullDomainGeometry
+        } else {
+            AuxiliaryKind::NonStage
+        };
         return Ok(ContainerClass::Auxiliary(auxiliary));
     }
-    // Standard PC DXIL has no native programs; keep it on the shader path.
-    if stages.is_empty() {
-        return Ok(ContainerClass::Shader);
+    if !stages.is_empty() && stages.iter().all(|&stage| is_hull_domain_geometry_stage(stage)) {
+        return Ok(ContainerClass::Auxiliary(AuxiliaryKind::HullDomainGeometry));
     }
-    let auxiliary = if stages.iter().all(|&stage| is_hull_domain_geometry_stage(stage)) {
-        AuxiliaryKind::HullDomainGeometry
-    } else {
-        AuxiliaryKind::NonStage
-    };
-    Ok(ContainerClass::Auxiliary(auxiliary))
+    match header {
+        Err(error) => Err(error),
+        Ok(_) => unreachable!("handled above"),
+    }
 }
 
 // Adapted from hodenbaer's #1505 (bbc4959765855a2c1938f800e5d4c37eae6aa3af).
@@ -461,6 +479,121 @@ mod container_classification_tests {
         let bytes = container(&[(*b"DXIL", &[0; 8])]);
         assert!(matches!(classify_container(&bytes), Err(ShaderError::Malformed(_))));
         assert!(matches!(classify_container(b"not dxbc"), Err(ShaderError::NotDxbc)));
+    }
+
+    // A console shader container with the program header and native XDAT
+    // intact but the LLVM bitcode stripped to an empty range. The FSSM slot
+    // table marks only the chosen native stage present.
+    fn stripped_bitcode_with_native_stage(header_kind: u16, slot: usize) -> Vec<u8> {
+        const RECORD_AT: u64 = 0x68;
+        const ABSENT: u64 = 0xDEAD_BEEF_DEAD_BEEF;
+        let mut payload = vec![0u8; RECORD_AT as usize + 0x54];
+        payload[..8].copy_from_slice(&6u64.to_le_bytes());
+        for at in [0x08usize, 0x10, 0x18, 0x20, 0x28, 0x30, 0x48, 0x60] {
+            payload[at..at + 8].copy_from_slice(&ABSENT.to_le_bytes());
+        }
+        payload[slot..slot + 8].copy_from_slice(&RECORD_AT.to_le_bytes());
+        let mut fssm = b"FSSM".to_vec();
+        fssm.extend_from_slice(&0x101u32.to_le_bytes());
+        fssm.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        fssm.extend_from_slice(&payload);
+        let bound = zlib_rs::compress_bound(fssm.len());
+        let mut out = vec![0u8; bound];
+        let (packed, rc) = zlib_rs::compress_slice(&mut out, &fssm, zlib_rs::DeflateConfig::new(3));
+        assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+        let mut xbch = b"XBCH".to_vec();
+        xbch.extend_from_slice(&3u32.to_le_bytes());
+        xbch.extend_from_slice(&(packed.len() as u64).to_le_bytes());
+        xbch.extend_from_slice(&(fssm.len() as u64).to_le_bytes());
+        xbch.extend_from_slice(packed);
+        let mut part = vec![0u8; 0x30];
+        let version = (u32::from(header_kind) << 16) | 0x60;
+        part[0..4].copy_from_slice(&version.to_le_bytes());
+        part[8..12].copy_from_slice(b"DXIL");
+        part[12..16].copy_from_slice(&16u32.to_le_bytes());
+        part[16..20].copy_from_slice(&16u32.to_le_bytes());
+        part[20..24].copy_from_slice(&0u32.to_le_bytes());
+        part[24..28].copy_from_slice(b"XDAT");
+        part[28..32].copy_from_slice(&1u32.to_le_bytes());
+        part[36..40].copy_from_slice(&0x0du32.to_le_bytes());
+        part[40..44].copy_from_slice(&0x30u32.to_le_bytes());
+        part[44..48].copy_from_slice(&(xbch.len() as u32).to_le_bytes());
+        part.extend_from_slice(&xbch);
+        part.resize(part.len().next_multiple_of(4), 0);
+        let dwords = (part.len() / 4) as u32;
+        part[4..8].copy_from_slice(&dwords.to_le_bytes());
+        part
+    }
+
+    #[test]
+    fn stripped_bitcode_graphics_native_stages_are_shaders() {
+        for (kind, slot) in [(1, 0x28), (0, 0x30), (5, 0x60), (13, 0x48)] {
+            let part = stripped_bitcode_with_native_stage(kind, slot);
+            assert_eq!(
+                DxilProgram::parse(&part).unwrap_err(),
+                ShaderError::Malformed("bitcode lacks LLVM magic")
+            );
+            let bytes = container(&[(*b"DXIL", &part)]);
+            assert_eq!(
+                classify_container(&bytes).unwrap(),
+                ContainerClass::Shader,
+                "header kind {kind}, native slot {slot:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn stripped_bitcode_auxiliary_native_stages_are_not_malformed() {
+        for slot in [0x08, 0x10, 0x18, 0x20] {
+            let part = stripped_bitcode_with_native_stage(1, slot);
+            let bytes = container(&[(*b"DXIL", &part)]);
+            assert_eq!(
+                classify_container(&bytes).unwrap(),
+                ContainerClass::Auxiliary(AuxiliaryKind::HullDomainGeometry),
+                "native slot {slot:#x}"
+            );
+        }
+        let mut part = hex(VERTEX_KIND_HULL_NATIVE);
+        let magic = part
+            .windows(4)
+            .rposition(|w| w == [0x42, 0x43, 0xC0, 0xDE])
+            .unwrap();
+        part[magic..magic + 4].fill(0);
+        assert_eq!(
+            DxilProgram::parse(&part).unwrap_err(),
+            ShaderError::Malformed("bitcode lacks LLVM magic")
+        );
+        let bytes = container(&[(*b"DXIL", &part)]);
+        assert_eq!(
+            classify_container(&bytes).unwrap(),
+            ContainerClass::Auxiliary(AuxiliaryKind::HullDomainGeometry)
+        );
+    }
+
+    // Real stripped console wrappers: their DXIL part starts with a zeroed
+    // 24-byte stub instead of a program header and carries only an XDAT
+    // XBCH/FSSM compute program. There is no LLVM bitcode to parse.
+    const WRAPPED_CONSOLE_COMPUTE_A: &str = "445842430000000000000000000000000000000001000000ac00000001000000240000004458494c800000000000000000000000000000000000000000000000000000005844415401000000240000000d0000003000000050000000584243480300000038000000000000001401000000000000789c730b0ef66564646060616400033608c5f07edfda7ba460a83638c0259e016340ed6341925340574c2300b21a863141e37e00d8763027";
+    const WRAPPED_CONSOLE_COMPUTE_B: &str = "445842430000000000000000000000000000000001000000ae00000001000000240000004458494c820000000000000000000000000000000000000000000000000000005844415401000000240000000d000000300000005200000058424348030000003a000000000000001401000000000000789c730b0ef66564646060616400033608c5f07edfda7ba460a83638c0259e016340ed6341925340574c23c004b51eea0434d0b81f00d8963028";
+
+    #[test]
+    fn wrapped_stripped_console_shaders_classify_and_translate() {
+        for raw in [WRAPPED_CONSOLE_COMPUTE_A, WRAPPED_CONSOLE_COMPUTE_B] {
+            let bytes = hex(raw);
+            let container = Container::parse(&bytes).unwrap();
+            let dxil = container.part(FourCC::DXIL).unwrap();
+            assert!(
+                DxilProgram::header(dxil.data).is_err(),
+                "wrapper has no standard DXIL program header"
+            );
+            assert_eq!(
+                classify_container(&bytes).unwrap(),
+                ContainerClass::Shader,
+                "wrapped console shader must not be rejected for missing bitcode"
+            );
+            let translated = crate::emit::translate(&bytes).unwrap();
+            assert_eq!(translated.stage, HwStage::Cs);
+        }
     }
 }
 

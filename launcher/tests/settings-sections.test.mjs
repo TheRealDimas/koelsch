@@ -85,10 +85,12 @@ test('NVIDIA RTX lists all 15 feature switches with their explanations', () => {
     ['nvidiaVirtualMemoryAliasing', 'NVAPI Virtual Memory & Tiled Resource Aliasing', 'Shares VRAM pages across textures and buffers to prevent crashes on 8 GB GPUs.'],
     ['nvidiaVrsTier2', 'NVAPI Variable Rate Shading (VRS) Tier 2', 'Lowers shading detail in motion blur and screen edges to boost FPS.'],
     ['nvidiaAftermathDiagnostics', 'Nsight Aftermath Crash Diagnostics', 'Saves lightweight .nv-gpudmp files when a GPU hang occurs to pinpoint faulty shaders.'],
+    ['nvidiaDeepDvc', 'NVIDIA DeepDVC Clarity & Vibrance', 'Boosts contrast and color vibrance in the final picture for a sharper, more vivid image.'],
   ]
   assert.deepEqual(nvidia.keys, [
     'nvidiaNtc', 'neural_rendering', 'neural_rendering_scale',
     ...expected.filter(([key]) => key !== 'nvidiaNtc' && key !== 'neural_rendering').map(([key]) => key),
+    'nvidiaDeepDvcIntensity',
   ])
   for (const [key, label, description] of expected) {
     if (key === 'neural_rendering') {
@@ -104,6 +106,14 @@ test('NVIDIA RTX lists all 15 feature switches with their explanations', () => {
     assert.equal(field.label, label, key)
     assert.equal(field.description, description, key)
   }
+  const intensity = launchFields.find(f => f.key === 'nvidiaDeepDvcIntensity')
+  assert.equal(intensity.control, 'slider')
+  assert.equal(intensity.tab, 'nvidia')
+  assert.equal(intensity.label, 'DeepDVC Intensity')
+  assert.equal(intensity.description, 'Sets how strongly DeepDVC boosts contrast and vibrance.')
+  assert.equal(intensity.min, 0)
+  assert.equal(intensity.max, 100)
+  assert.equal(intensity.unit, '%')
 })
 
 test('AMD Radeon lists all six feature switches with their plain-English explanations', () => {
@@ -235,7 +245,7 @@ test('NVIDIA launch toggles save their boolean state and flash label', () => {
     assert.equal(config.launch[field.key], false, field.key)
     assert.equal(saved.at(-1), field.label + ': Off', field.key)
   }
-  assert.equal(saved.length, 28)
+  assert.equal(saved.length, 30)
 })
 
 const stickKeys = ['left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve']

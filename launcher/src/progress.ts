@@ -37,8 +37,15 @@ function stagePct(index: 1 | 2 | 3): number | null {
   const stage = stageState(index)
   if (!stage) return null
   if (stage.complete || stage.skipped) return 100
+  const stats = state.shaderStats
+  if (index === 1 && stats?.scanning) {
+    if (stats.scanFiles == null || stats.scanTotalFiles == null || stats.scanTotalFiles <= 0) return null
+    const ratio = Math.min(1, Math.min(stats.scanFiles, stats.scanTotalFiles) / stats.scanTotalFiles)
+    return Math.round(ratio * 20)
+  }
   if (stage.done == null || stage.total == null || stage.total <= 0) return null
-  return Math.min(100, Math.round((Math.min(stage.done, stage.total) / stage.total) * 100))
+  const ratio = Math.min(1, Math.min(stage.done, stage.total) / stage.total)
+  return Math.min(100, Math.round((index === 1 ? 0.2 + ratio * 0.8 : ratio) * 100))
 }
 
 function stageCounter(index: 1 | 2 | 3): string {
@@ -51,6 +58,13 @@ function stageCounter(index: 1 | 2 | 3): string {
   const done = stage.done != null ? stage.done.toLocaleString(locale) : null
   const total = stage.total != null ? stage.total.toLocaleString(locale) : null
   if (index === 1) {
+    const stats = state.shaderStats
+    if (stats?.scanning) {
+      const files = stats.scanFiles != null ? stats.scanFiles.toLocaleString(locale) : null
+      const totalFiles = stats.scanTotalFiles != null ? stats.scanTotalFiles.toLocaleString(locale) : null
+      if (files != null && totalFiles != null) return t('{0} / {1} files scanned', files, totalFiles)
+      return t('Scanning game shader archives…')
+    }
     return done != null && total != null ? t('{0} / {1} shaders', done, total) : t('Waiting')
   }
   if (index === 2) {
@@ -126,6 +140,12 @@ function progressValues(): {
   const activeIndex: 1 | 2 | 3 | null = stats.activeStage === 1 || stats.activeStage === 2 || stats.activeStage === 3
     ? stats.activeStage
     : null
+  const scanning = !!stats.scanning
+  const scanFiles = scanning && stats.scanFiles != null ? stats.scanFiles : null
+  const scanTotal = scanning && stats.scanTotalFiles != null ? stats.scanTotalFiles : null
+  const scanFraction = scanFiles != null && scanTotal != null && scanTotal > 0
+    ? Math.min(1, Math.min(scanFiles, scanTotal) / scanTotal)
+    : null
   let fraction = 0
   let hasStages = false
   let stageData = false
@@ -135,18 +155,28 @@ function progressValues(): {
     hasStages = true
     if (stage.done != null || stage.total != null || stage.complete || stage.skipped) stageData = true
     if (stage.complete || stage.skipped) fraction += 1
-    else if (stage.done != null && stage.total != null && stage.total > 0) {
-      fraction += Math.min(stage.done, stage.total) / stage.total
+    else if (index === 1 && scanning && stats.activeStage === 1) {
+      stageData = true
+      if (scanFraction != null) fraction += scanFraction * 0.2
+    } else if (stage.done != null && stage.total != null && stage.total > 0) {
+      const ratio = Math.min(stage.done, stage.total) / stage.total
+      fraction += index === 1 ? 0.2 + ratio * 0.8 : ratio
     }
   }
   const active = activeIndex ? stageState(activeIndex) : undefined
-  const done = active?.done ?? state.process?.done ?? stats.done ?? null
-  const total = active?.total ?? state.process?.total ?? stats.total ?? null
-  const pct = hasStages && stageData
-    ? Math.min(100, Math.round((fraction / 3) * 100))
-    : done != null && total != null && total > 0
-      ? Math.min(100, Math.round((Math.min(done, total) / total) * 100))
-      : null
+  const done = active?.done ?? state.process?.done ?? stats.done ?? scanFiles ?? null
+  const total = active?.total ?? state.process?.total ?? stats.total ?? scanTotal ?? null
+  let pct: number | null = null
+  if (scanning && scanFraction == null) pct = null
+  else if (hasStages && stageData) {
+    pct = Math.min(100, Math.round((fraction / 3) * 100))
+  } else if (scanFraction != null) {
+    pct = Math.min(100, Math.round(scanFraction * 0.2 * 100))
+  } else if (done != null && total != null && total > 0) {
+    const ratio = Math.min(1, Math.min(done, total) / total)
+    const scannedWithTotal = stats.scanFiles != null && stats.scanTotalFiles != null && stats.scanTotalFiles > 0
+    pct = Math.min(100, Math.round((scannedWithTotal ? 0.2 + ratio * 0.8 : ratio) * 100))
+  }
   const elapsed = state.telemetry?.startedAt ? Date.now() - state.telemetry.startedAt : 0
   const fallbackRate = done != null && done > 0 && elapsed > 0 ? done / (elapsed / 1000) : null
   const rate = activeIndex === 3
@@ -227,7 +257,7 @@ function logsProgressVisible(): boolean {
   if (state.process?.active && state.process.kind === 'play') return false
   return shaderPreparing() || stats.done != null || stats.total != null || stats.activeStage != null ||
     stats.finalState != null || stats.warm || stats.compatibility || stats.prewarmLevel != null ||
-    stats.prepared != null || stageProgressPresent()
+    stats.prepared != null || stats.scanFiles != null || stageProgressPresent()
 }
 
 function logsPanelVisible(): boolean {
@@ -264,6 +294,7 @@ function logsProgressTitle(active: boolean, prewarmMode: boolean, v: { done: num
   }
   if (active) {
     if (stats?.compatibility) return t('Translating shaders in compatibility mode')
+    if (stats?.scanning) return t('Preparing shaders')
     if (v.done != null && v.total != null && v.total > 0 && v.done >= v.total) return t('Finishing…')
     return t('Preparing shaders')
   }
@@ -276,7 +307,7 @@ function logsProgressCellsHtml(v: { done: number | null; total: number | null })
   const stats = state.shaderStats
   const locale = getLanguage()
   const format = (value: number | null | undefined): string => value != null ? value.toLocaleString(locale) : '-'
-  const label = !prewarmRun() && stats && typeof stats.label === 'string' ? stats.label : 'Processed'
+  const label = stats?.scanning ? stats.label : !prewarmRun() && stats && typeof stats.label === 'string' ? stats.label : 'Processed'
   const progress = v.done != null && v.total != null
     ? `${format(v.done)} / ${format(v.total)}`
     : v.done != null ? format(v.done) : '-'

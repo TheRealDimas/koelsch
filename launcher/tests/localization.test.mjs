@@ -964,6 +964,8 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
     assert.equal(t('Play'), catalog.Play)
     assert.equal(backendText('containers   scanning for shaders (files scanned: 9, unique shaders: 7, processed: 4)'),
       t('{0} files scanned · {1} shaders found · {2} processed', '9', '7', '4'))
+    assert.equal(backendText('containers   scanning for shaders (files scanned: 9/20, unique shaders: 7, processed: 4)'),
+      t('{0} files scanned · {1} shaders found · {2} processed', '9 / 20', '7', '4'))
     assert.equal(backendText('Headlights accepts only one key. Remove extra bindings before saving.'),
       t('{0}: {1}', 'Headlights', t('Keep only one key for this action.')), code)
     assert.ok(backendText('Custom, up to 42 GB.').includes('42'))

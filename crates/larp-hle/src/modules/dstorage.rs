@@ -48,6 +48,16 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL, E_PENDING};
 use super::xgameruntime::{Guid, HRESULT, Methods, Object, S_OK, add_ref, missing, put};
 use crate::{HleModule, hle_export};
 
+/// Minimum in-flight request capacity for a DirectStorage queue. Small
+/// requests are raised to 2048; the title's larger queue request (4159) is
+/// kept unchanged.
+pub const MAX_QUEUE_CAPACITY: u16 = 2048;
+
+/// Raises small requested queue capacities to [`MAX_QUEUE_CAPACITY`].
+fn queue_capacity(requested: u16) -> u16 {
+    requested.max(MAX_QUEUE_CAPACITY)
+}
+
 /// The factory interface the title asks for.
 const FACTORY: Guid = Guid::new(
     0x6295_9d11,
@@ -225,7 +235,7 @@ extern "system" fn create_queue(
     let mut lanes = scheduler.lock();
     let id = lanes.next_id;
     lanes.next_id += 1;
-    let lane = Lane::new(desc.priority, desc.capacity);
+    let lane = Lane::new(desc.priority, queue_capacity(desc.capacity));
     let queue = Queue {
         id,
         unsubmitted: Arc::clone(&lane.unsubmitted),
@@ -769,9 +779,11 @@ fn scheduler() -> Option<&'static Scheduler> {
             lanes.burst_threshold = (burst_started > 0).then_some((started * 2).max(4));
         }
         // Console XCRDAPI payloads are zlib or BCPack, which DirectStorage/RTX IO
-        // cannot take as GPU work, so compressed requests always stay on the
-        // urgent CPU fallback; `decompression_priority` still reports whether
-        // the host DirectStorage Xe / NTC hardware path is configured.
+        // cannot take as GPU work, so compressed requests stay on the urgent
+        // worker fallback; decoded block mips use the GPU compute detile pass
+        // with CPU detile fallback, and their uploads use the copy queue with
+        // double-buffered fences. `decompression_priority` still reports
+        // whether the host DirectStorage Xe / NTC hardware path is configured.
         tracing::info!(
             workers = started,
             requested = workers,
@@ -2601,6 +2613,14 @@ mod queue_tests {
         assert_ne!(lanes.start().unwrap().boost, ReadBoost::None);
         assert_eq!(active_priority(-1, true, true, ReadBoost::None, true, 2), -1);
         assert_eq!(active_priority(0, false, true, ReadBoost::None, true, 0), 0);
+    }
+
+    #[test]
+    fn small_directstorage_queues_are_raised_to_2048_while_title_capacity_stays() {
+        assert_eq!(MAX_QUEUE_CAPACITY, 2048);
+        assert_eq!(queue_capacity(8), 2048);
+        assert_eq!(queue_capacity(2048), 2048);
+        assert_eq!(queue_capacity(4159), 4159);
     }
 
     #[test]

@@ -24,11 +24,10 @@
 //!   creation are the map of blobs still queued, held for a lookup, an
 //!   insert or a removal and never over a disk call, and the count of
 //!   bytes queued ([`ByteGate`]), which a pipeline worker waits on, before
-//!   it takes the map, while the queue is full (a sixteenth of the installed
-//!   physical RAM, between 256 MiB and 2 GiB, and no more than three quarters
-//!   of the commit headroom); a title thread does not wait, and its blob is
-//!   then not kept. Pipeline workers wait up to 100 ms for room, and offline
-//!   preparation workers wait up to 5 s, so their blobs are kept.
+//!   it takes the map, while the queue is full (at most 256 MiB and no more
+//!   than an eighth of the commit headroom, down to 16 MiB); a thread whose
+//!   blob finds no room in its patience is then not kept. Pipeline workers
+//!   and offline preparation workers wait up to 100 ms for room.
 //!   What the queue holds
 //!   when the process is killed is lost and compiled again by the next run.
 //! - The host refuses a blob of another adapter, driver or vkd3d-proton
@@ -955,15 +954,12 @@ impl ByteGate {
 /// The blobs' bytes queued for the writers ([`ByteGate`]).
 static QUEUED_BYTES: ByteGate = ByteGate::new();
 
-/// The writers' queue cap. [`queue_cap`] scales it with the installed
-/// physical RAM: [`QUEUE_FLOOR`] (256 MiB) on small systems, [`QUEUE_CAP`]
-/// (1 GiB) on 16 GiB, 1.5 GiB on 24 GiB and [`QUEUE_MAX`] (2 GiB) on 32 GiB
-/// and more. Three quarters of the commit headroom caps that, down to
-/// [`QUEUE_FLOOR`], while 16-32 GiB systems with normal headroom keep at
-/// least 1 GiB.
-const QUEUE_CAP: u64 = 1024 << 20;
-const QUEUE_MAX: u64 = 2048 << 20;
-const QUEUE_FLOOR: u64 = 256 << 20;
+/// The writers' queue cap. [`queue_cap`] keeps the queue at most [`QUEUE_CAP`]
+/// (256 MiB), tightened to an eighth of the commit headroom down to
+/// [`QUEUE_FLOOR`] (16 MiB). The larger limits caused prewarm rebuilds to
+/// exhaust memory.
+const QUEUE_CAP: u64 = 256 << 20;
+const QUEUE_FLOOR: u64 = 16 << 20;
 
 /// How long a live pipeline worker (`super::make`) waits for room before
 /// its blob is not kept. Bounds the wait where a writer has stopped or the
@@ -973,9 +969,9 @@ const QUEUE_FLOOR: u64 = 256 << 20;
 const ROOM_PATIENCE: Duration = Duration::from_millis(100);
 
 /// How long an offline preparation worker (`prepare-shaders`, Prewarm)
-/// waits for room before its blob is not kept: enough for a writer to
-/// flush queued blobs, short enough to bound a slow or stuck disk.
-const OFFLINE_ROOM_PATIENCE: Duration = Duration::from_secs(5);
+/// waits for room before its blob is not kept. The same brief wait as a live
+/// worker bounds a slow or stuck writer without stalling preparation.
+const OFFLINE_ROOM_PATIENCE: Duration = Duration::from_millis(100);
 
 thread_local! {
     /// How long this thread waits for room. Every thread, including the
@@ -992,7 +988,7 @@ pub(crate) fn waits_for_room() {
 }
 
 /// Called by each offline preparation worker as it starts
-/// (`prepare-shaders`, Prewarm): its blobs wait up to five seconds
+/// (`prepare-shaders`, Prewarm): its blobs wait briefly
 /// ([`OFFLINE_ROOM_PATIENCE`]) for room in the writers' queue so compiled
 /// blobs are flushed to disk instead of dropped and compiled again.
 pub(crate) fn waits_briefly_for_room() {
@@ -1004,19 +1000,16 @@ fn room_patience() -> Duration {
     ROOM_WAIT.get()
 }
 
-/// What the writers' queue may hold. A sixteenth of the installed physical
-/// RAM (`crate::host::total_physical_ram`), at least [`QUEUE_FLOOR`]
-/// (256 MiB) and at most [`QUEUE_MAX`] (2 GiB): 512 MiB on 8 GiB, 1 GiB on
-/// a 16 GiB system, 1.5 GiB on a 24 GiB one and 2 GiB on a 32 GiB or larger
-/// one. Three quarters of the commit headroom
-/// (`crate::host::available_commit_headroom`) caps that down to
-/// [`QUEUE_FLOOR`]: with the old eighth of headroom a 2 GiB headroom gave the
-/// 268 MB cap, while three quarters of it keeps at least 1 GiB on 16-32 GiB
-/// systems. When a value is not known, the cap is 1 GiB.
-fn queue_cap(physical_ram: Option<u64>, headroom: Option<u64>) -> u64 {
-    let ram = physical_ram.map_or(QUEUE_CAP, |ram| (ram / 16).clamp(QUEUE_FLOOR, QUEUE_MAX));
-    let headroom = headroom.map_or(QUEUE_MAX, |headroom| (headroom / 4 * 3).clamp(QUEUE_FLOOR, QUEUE_MAX));
-    ram.min(headroom)
+/// What the writers' queue may hold: at most [`QUEUE_CAP`] (256 MiB), and
+/// no more than an eighth of the commit headroom
+/// (`crate::host::available_commit_headroom`), tightened down to
+/// [`QUEUE_FLOOR`] (16 MiB). The cap stays bounded so a prewarm rebuild
+/// cannot exhaust commit.
+fn queue_cap(headroom: Option<u64>) -> u64 {
+    match headroom {
+        Some(headroom) => (headroom / 8).clamp(QUEUE_FLOOR, QUEUE_CAP),
+        None => QUEUE_CAP,
+    }
 }
 
 /// Set by [`save_soon`]: the next writer to take a job appends the list of
@@ -1088,7 +1081,7 @@ fn ensure_parent_dir(parent: &Path) -> std::io::Result<()> {
 /// [`OFFLINE_ROOM_PATIENCE`], none for a title thread) is not kept.
 fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
     let len = blob.len() as u64;
-    let cap = queue_cap(crate::host::total_physical_ram(), crate::host::available_commit_headroom());
+    let cap = queue_cap(crate::host::available_commit_headroom());
     let patience = room_patience();
     let began = Instant::now();
     let room = QUEUED_BYTES.acquire(len, cap, patience);
@@ -1377,7 +1370,7 @@ const END_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How long an offline prepare-shaders / Prewarm flush waits at the end:
 /// [`END_PATIENCE`] plus a second per 64 MiB still queued, capped at 60 s,
-/// so a full 1-2 GiB queue can flush before the process exits.
+/// so a full 256 MiB queue can flush before the process exits.
 fn offline_flush_patience(queued: u64) -> Duration {
     let extra = Duration::from_secs(queued / (64 << 20));
     END_PATIENCE.saturating_add(extra).min(Duration::from_secs(60))
@@ -1777,8 +1770,7 @@ mod tests {
     fn offline_workers_wait_briefly_for_room() {
         assert!(ROOM_PATIENCE >= Duration::from_millis(50));
         assert!(ROOM_PATIENCE <= Duration::from_millis(100));
-        assert!(OFFLINE_ROOM_PATIENCE >= Duration::from_secs(2));
-        assert!(OFFLINE_ROOM_PATIENCE <= Duration::from_secs(30));
+        assert_eq!(OFFLINE_ROOM_PATIENCE, ROOM_PATIENCE);
         let gate = ByteGate::new();
         // A normal thread waits briefly, then the blob is not kept.
         assert!(gate.acquire(90, 100, room_patience()));
@@ -1787,26 +1779,6 @@ mod tests {
         assert!(began.elapsed() >= Duration::from_millis(40));
         assert!(began.elapsed() < Duration::from_secs(1));
         gate.release(90);
-        // An offline preparation worker waits for a writer to make room
-        // instead of dropping its compiled blob.
-        let gate = Arc::new(ByteGate::new());
-        assert!(gate.acquire(90, 100, OFFLINE_ROOM_PATIENCE));
-        let waiting = {
-            let gate = Arc::clone(&gate);
-            std::thread::spawn(move || {
-                waits_briefly_for_room();
-                let began = Instant::now();
-                let kept = gate.acquire(20, 100, room_patience());
-                (kept, began.elapsed())
-            })
-        };
-        std::thread::sleep(Duration::from_millis(25));
-        gate.release(90);
-        let (kept, waited) = waiting.join().unwrap();
-        assert!(kept, "the offline blob waits until the writer frees room");
-        assert!(waited >= Duration::from_millis(15));
-        assert!(waited < Duration::from_secs(1));
-        gate.release(20);
         let offline = std::thread::spawn(|| {
             waits_briefly_for_room();
             room_patience()
@@ -1816,47 +1788,20 @@ mod tests {
     }
 
     #[test]
-    fn queue_cap_scales_with_ram_and_tightens_as_commit_headroom_drops() {
-        assert_eq!(queue_cap(None, None), QUEUE_CAP);
-        assert_eq!(queue_cap(None, Some(64 * GIB)), QUEUE_CAP);
-        assert_eq!(queue_cap(Some(2 * GIB), None), QUEUE_FLOOR);
-        assert_eq!(queue_cap(Some(4 * GIB), None), QUEUE_FLOOR);
-        assert_eq!(queue_cap(Some(8 * GIB), None), 512 * MIB);
-        assert_eq!(queue_cap(Some(12 * GIB), None), 768 * MIB);
-        assert_eq!(queue_cap(Some(16 * GIB), None), 1024 * MIB);
-        assert_eq!(queue_cap(Some(24 * GIB), None), 1536 * MIB);
-        assert_eq!(queue_cap(Some(32 * GIB), None), QUEUE_MAX);
-        assert_eq!(queue_cap(Some(64 * GIB), Some(64 * GIB)), QUEUE_MAX);
-        assert_eq!(queue_cap(Some(16 * GIB), Some(8 * GIB)), GIB);
-        assert_eq!(queue_cap(Some(16 * GIB), Some(2 * GIB)), GIB);
-        assert_eq!(queue_cap(Some(16 * GIB), Some(GIB)), 768 * MIB);
-        assert_eq!(queue_cap(Some(16 * GIB), Some(0)), QUEUE_FLOOR);
-        assert_eq!(QUEUE_CAP, 1024 * MIB);
-        assert_eq!(QUEUE_FLOOR, 256 * MIB);
-        // The old 268 MB cap came from taking an eighth of tight commit
-        // headroom; three quarters of it keeps 1024 MiB+ on 16-32 GiB.
-        for ram in [16 * GIB, 24 * GIB, 32 * GIB] {
-            for headroom in [2 * GIB, 2_100_000_000, 4 * GIB, 64 * GIB] {
-                assert!(
-                    queue_cap(Some(ram), Some(headroom)) >= 1024 * MIB,
-                    "ram={ram} headroom={headroom}"
-                );
-            }
-            assert!(queue_cap(Some(ram), None) >= 1024 * MIB);
-            // Very low headroom still tightens the queue safely.
-            assert!(queue_cap(Some(ram), Some(0)) <= QUEUE_FLOOR);
-        }
-        let mut last_ram = 0;
-        for ram in (0..=64 * GIB).step_by(64 * MIB as usize) {
-            let cap = queue_cap(Some(ram), Some(64 * GIB));
-            assert!(cap >= last_ram && (QUEUE_FLOOR..=QUEUE_MAX).contains(&cap));
-            last_ram = cap;
-        }
-        let mut last_headroom = 0;
+    fn queue_cap_stays_bounded_and_tightens_as_commit_headroom_drops() {
+        assert_eq!(queue_cap(None), QUEUE_CAP);
+        assert_eq!(queue_cap(Some(64 * GIB)), QUEUE_CAP);
+        assert_eq!(queue_cap(Some(8 * GIB)), QUEUE_CAP);
+        assert_eq!(queue_cap(Some(2 * GIB)), QUEUE_CAP);
+        assert_eq!(queue_cap(Some(GIB)), 128 * MIB);
+        assert_eq!(queue_cap(Some(0)), QUEUE_FLOOR);
+        assert_eq!(QUEUE_CAP, 256 * MIB);
+        assert_eq!(QUEUE_FLOOR, 16 * MIB);
+        let mut last = 0;
         for headroom in (0..=16 * GIB).step_by(64 * MIB as usize) {
-            let cap = queue_cap(Some(16 * GIB), Some(headroom));
-            assert!(cap >= last_headroom && (QUEUE_FLOOR..=QUEUE_MAX).contains(&cap));
-            last_headroom = cap;
+            let cap = queue_cap(Some(headroom));
+            assert!(cap >= last && (QUEUE_FLOOR..=QUEUE_CAP).contains(&cap));
+            last = cap;
         }
     }
 
@@ -1864,7 +1809,7 @@ mod tests {
     fn offline_flush_waits_longer_for_a_full_queue() {
         assert_eq!(offline_flush_patience(0), END_PATIENCE);
         assert_eq!(offline_flush_patience(64 * MIB), Duration::from_secs(3));
-        assert_eq!(offline_flush_patience(QUEUE_MAX), Duration::from_secs(34));
+        assert_eq!(offline_flush_patience(QUEUE_CAP), Duration::from_secs(6));
         assert_eq!(offline_flush_patience(64 * GIB), Duration::from_secs(60));
     }
 

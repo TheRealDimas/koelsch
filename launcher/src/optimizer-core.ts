@@ -9,6 +9,7 @@ export const OPTIMIZER_LAUNCH_FLAGS = [
   'nvidiaMegaGeometry', 'nvidiaOmmDmm', 'nvidiaSer', 'nvidiaDirectQueuePso',
   'nvidiaDrsAutoTuning', 'nvidiaFastClearDepthBounds', 'nvidiaAsyncPriority',
   'nvidiaVirtualMemoryAliasing', 'nvidiaVrsTier2', 'nvidiaAftermathDiagnostics',
+  'nvidiaDeepDvc',
   'amdFsrFrameGen', 'amdAntiLag2', 'amdRayDenoiserVrs', 'amdAgsWave64',
   'amdAgsDepthBoundsSam', 'amdRgdCrashDiagnostics',
   'intelXessAiUpscaling', 'intelXessMultiFrameGeneration', 'intelXeLowLatency',

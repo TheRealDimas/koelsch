@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (for example v0.0.7-beta)'
+        description: 'Release tag (for example v0.0.8-beta)'
         required: true
         type: string
 
@@ -58,11 +58,11 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install pnpm and NSIS
+      - name: Install pnpm and WiX
         shell: pwsh
         run: |
           npm install --global pnpm@11.21.0
-          choco install nsis --no-progress -y
+          dotnet tool install --global wix --version 5.0.2
 
       - name: Build release files
         shell: pwsh
@@ -78,6 +78,6 @@ jobs:
           generate_release_notes: true
           files: |
             dist/koelsch-win64.zip
-            dist/KOELSCH-Setup.exe
+            dist/KOELSCH-Setup.msi
             dist/SHA256SUMS.txt
             dist/koelsch.exe

@@ -79,6 +79,44 @@ test('a final prepared report supersedes compatibility progress and can be relab
   assert.ok(stats.summary(false).includes('Processed 5 / 5'))
 })
 
+test('scanning lines report file totals and hand off to shader progress', () => {
+  const stats = new ShaderStats()
+  stats.ingest('PREWARM_STAGE 1/3 shaders')
+  const scan = 'containers   scanning for shaders (files scanned: 60/120, unique shaders: 20, processed: 12)'
+  assert.ok(stats.ingest(scan))
+  assert.equal(stats.scanning, true)
+  assert.equal(stats.label, 'Scanned')
+  assert.deepEqual([stats.scanFiles, stats.scanTotalFiles, stats.scanUnique, stats.scanProcessed], [60, 120, 20, 12])
+  assert.equal(stats.stagePercent(1), 10)
+  assert.equal(stats.done, null)
+  assert.equal(stats.total, null)
+
+  stats.ingest('containers   scanning for shaders (files scanned: 120/120, unique shaders: 40, processed: 40)')
+  assert.equal(stats.stagePercent(1), 20)
+
+  assert.ok(stats.ingest('PROGRESS 0/100'))
+  assert.equal(stats.scanning, false)
+  assert.equal(stats.label, 'Processed')
+  assert.equal(stats.stagePercent(1), 20)
+  stats.ingest('PROGRESS 50/100')
+  assert.equal(stats.stagePercent(1), 60)
+
+  // Quick warm rescans while workers translate; keep the known shader total.
+  stats.ingest('containers   scanning for shaders (files scanned: 1/120, unique shaders: 1, processed: 0)')
+  assert.equal(stats.scanning, false)
+  assert.equal(stats.scanFiles, 120)
+  assert.equal(stats.total, 100)
+})
+
+test('legacy scan lines without a total stay indeterminate until shader progress', () => {
+  const stats = new ShaderStats()
+  assert.ok(stats.ingest('containers   scanning for shaders (files scanned: 9, unique shaders: 7, processed: 4)'))
+  assert.equal(stats.scanning, true)
+  assert.equal(stats.scanFiles, 9)
+  assert.equal(stats.scanTotalFiles, null)
+  assert.equal(stats.stagePercent(1), null)
+})
+
 test('three-stage prewarm protocol tracks shaders, pipelines and core textures', () => {
   const stats = new ShaderStats()
   assert.ok(stats.ingest('PREWARM_MODE complete-core'))

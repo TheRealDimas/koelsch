@@ -28,6 +28,8 @@ mod byteviews;
 mod cullfirst;
 pub mod nvprofile;
 pub mod nvidia;
+pub mod nvtx;
+pub mod rtxmu;
 mod nvapi;
 /// Whether this build has NVIDIA Aftermath crash dumps (`aftermath` feature).
 pub fn aftermath_built() -> bool {

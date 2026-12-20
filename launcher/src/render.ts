@@ -598,6 +598,20 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       </div>`
   } else if (field.control === 'toggle') {
     controlHtml = renderSwitch('option', field.key, field.label, Boolean(val), dim.disabled)
+  } else if (field.control === 'slider') {
+    cellClass += ' wide'
+    const min = field.min ?? 0
+    const max = field.max ?? 100
+    const raw = Number(val ?? 50)
+    const num = Number.isFinite(raw) ? Math.max(min, Math.min(max, Math.round(raw))) : 50
+    const pct = ((num - min) / Math.max(1, max - min)) * 100
+    controlHtml = `
+      <div class="slider-control">
+        <input type="range" id="${id}" class="slider-input" data-option="${esc(field.key)}"
+          min="${min}" max="${max}" step="1" value="${num}" style="--fill:${pct}%"
+          aria-label="${tx(field.label)}"${dim.disabled ? ' disabled' : ''}>
+        <span class="slider-readout" id="slider-readout-${esc(field.key)}">${num}${esc(field.unit ?? '')}</span>
+      </div>`
   } else {
     cellClass += field.key === 'mipBias' ? ' wide' : ' num-cell'
     controlHtml = `

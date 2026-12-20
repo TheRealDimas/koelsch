@@ -139,12 +139,19 @@ pub fn promote_band(base: u32, headroom: bool, m: Mode, speed_tier: u32) -> u32 
     if !headroom || speed_tier == 0 {
         return base;
     }
+    // High-speed driving promotes straight to Mip 0 (band 3) so road
+    // asphalt, traffic signs and building facades are crisp before they
+    // reach the close-range thresholds.
+    if speed_tier >= 3 {
+        return 3;
+    }
     let jump = if speed_tier == 1 {
         1
     } else {
         m.jump_levels().min(3)
     };
-    (base + jump).min(3)
+    let promoted = (base + jump).min(3);
+    if speed_tier >= 2 && m.zero_copy() { 3 } else { promoted }
 }
 
 /// Distance threshold multiplier from camera speed and field of view.
@@ -191,6 +198,12 @@ pub fn priority_weight(
     } else {
         1.0
     }
+}
+
+/// Forward-frustum mip request priority multiplier. Scales with vehicle or
+/// camera speed along the forward axis and never drops below 1.0.
+pub fn forward_priority(forward: [f32; 3], velocity: [f32; 3], fov_degrees: f32) -> f32 {
+    priority_weight(forward, forward, velocity, fov_degrees).clamp(1.0, 3.0)
 }
 
 /// Persistent upload ring sizing for dedicated texture uploads.
@@ -248,9 +261,17 @@ mod tests {
         assert_eq!(promote_band(0, true, Mode::Balanced, 2), 2);
         assert_eq!(promote_band(0, true, Mode::Fast, 2), 3);
         assert_eq!(promote_band(0, true, Mode::Fast, 3), 3);
+        assert_eq!(promote_band(0, true, Mode::Balanced, 3), 3);
         assert_eq!(promote_band(0, true, Mode::Ultra, 3), 3);
         assert_eq!(promote_band(2, true, Mode::Ultra, 3), 3);
         assert_eq!(promote_band(3, true, Mode::Fast, 3), 3);
+        // Forward motion scales mip request priority with speed.
+        let still = forward_priority([0.0, 0.0, 1.0], [0.0; 3], 90.0);
+        let driving = forward_priority([0.0, 0.0, 1.0], [0.0, 0.0, 20.0], 90.0);
+        let reverse = forward_priority([0.0, 0.0, 1.0], [0.0, 0.0, -20.0], 90.0);
+        assert_eq!(still, 1.0);
+        assert!(driving > 2.0, "{driving}");
+        assert_eq!(reverse, 1.0);
     }
 
     #[test]

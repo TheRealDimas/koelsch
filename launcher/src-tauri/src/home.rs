@@ -6,7 +6,7 @@
 use std::{
     collections::HashSet,
     env, fs,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, BufReader, Read},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -273,44 +273,64 @@ fn shader_cache_entries(dir: &Path) -> u64 {
     count
 }
 
-fn valid_created_record(body: &[u8]) -> bool {
-    let Some(&shader_count) = body.first() else {
-        return false;
-    };
-    let header_len = 1usize
-        .saturating_add(usize::from(shader_count).saturating_mul(9))
-        .saturating_add(1);
-    if body.len() < header_len {
+fn skip_exact(reader: &mut impl Read, mut len: u64) -> bool {
+    let mut buf = [0u8; 8192];
+    while len > 0 {
+        let take = len.min(buf.len() as u64) as usize;
+        if reader.read_exact(&mut buf[..take]).is_err() {
+            return false;
+        }
+        len -= take as u64;
+    }
+    true
+}
+
+/// Validates one length-prefixed created record without holding its body in
+/// memory, so a large creation log cannot stall startup or exhaust the heap.
+fn valid_created_record(reader: &mut impl Read, size: u64) -> bool {
+    if size == 0 {
         return false;
     }
-    let mut at = 1usize;
+    let mut first = [0u8; 1];
+    if reader.read_exact(&mut first).is_err() {
+        return false;
+    }
+    let shader_count = usize::from(first[0]);
+    let shader_bytes = (shader_count as u64).saturating_mul(9);
+    if 1 + shader_bytes + 1 > size {
+        return false;
+    }
+    let mut header = [0u8; 9];
     for _ in 0..shader_count {
-        if body[at] > 7 {
+        if reader.read_exact(&mut header).is_err() || header[0] > 7 {
             return false;
         }
-        at += 9;
     }
-    let has_state = body[at] != 0;
-    at += 1;
-    if !has_state {
-        return true;
+    let mut state = [0u8; 1];
+    if reader.read_exact(&mut state).is_err() {
+        return false;
     }
-    while at < body.len() {
-        let Some(end) = at.checked_add(8) else {
-            return false;
-        };
-        if end > body.len() {
-            return false;
-        }
-        let len = u32::from_le_bytes(body[at + 4..at + 8].try_into().unwrap_or_default()) as usize;
-        at = end;
-        let Some(next) = at.checked_add(len) else {
-            return false;
-        };
-        if next > body.len() {
+    let mut consumed = 1 + shader_bytes + 1;
+    if state[0] == 0 {
+        return skip_exact(reader, size - consumed);
+    }
+    while consumed < size {
+        if size - consumed < 8 {
             return false;
         }
-        at = next;
+        let mut head = [0u8; 8];
+        if reader.read_exact(&mut head).is_err() {
+            return false;
+        }
+        consumed += 8;
+        let len = u64::from(u32::from_le_bytes(head[4..8].try_into().unwrap_or_default()));
+        if len > size - consumed {
+            return false;
+        }
+        if !skip_exact(reader, len) {
+            return false;
+        }
+        consumed += len;
     }
     true
 }
@@ -326,35 +346,60 @@ fn warm_manifest_entries(dir: &Path) -> u64 {
         if !name.starts_with("warm-manifest-v2-") || !name.ends_with(".bin") {
             continue;
         }
-        let Ok(bytes) = fs::read(entry.path()) else {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
             continue;
-        };
-        if bytes.len() >= 72 && &bytes[..8] == b"VICMAN02" && (bytes.len() - 72) % 32 == 0 {
-            best = best.max(((bytes.len() - 72) / 32) as u64);
+        }
+        let len = meta.len();
+        if len < 72 || (len - 72) % 32 != 0 {
+            continue;
+        }
+        let Ok(mut file) = fs::File::open(entry.path()) else { continue };
+        let mut magic = [0u8; 8];
+        if file.read_exact(&mut magic).is_ok() && &magic == b"VICMAN02" {
+            best = best.max((len - 72) / 32);
         }
     }
     best
 }
 
+fn created_pipeline_records(path: &Path) -> u64 {
+    let Ok(file) = fs::File::open(path) else {
+        return 0;
+    };
+    let Ok(meta) = file.metadata() else {
+        return 0;
+    };
+    let len = meta.len();
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut magic = [0u8; 8];
+    if reader.read_exact(&mut magic).is_err() || &magic != b"VICPSOS1" {
+        return 0;
+    }
+    let mut at = 8u64;
+    let mut count = 0u64;
+    let mut header = [0u8; 4];
+    while at + 4 <= len {
+        if reader.read_exact(&mut header).is_err() {
+            break;
+        }
+        at += 4;
+        let size = u64::from(u32::from_le_bytes(header));
+        if size > len - at {
+            break;
+        }
+        if !valid_created_record(&mut reader, size) {
+            break;
+        }
+        at += size;
+        count = count.saturating_add(1);
+    }
+    count
+}
+
 fn pipeline_records(cache: &Path) -> u64 {
     let pipelines = cache.join("pipelines");
-    let mut count = 0u64;
-    if let Ok(bytes) = fs::read(pipelines.join("created-pipelines.bin"))
-        && bytes.starts_with(b"VICPSOS1")
-    {
-        let mut at = 8usize;
-        while at + 4 <= bytes.len() {
-            let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or_default()) as usize;
-            at += 4;
-            let Some(end) = at.checked_add(len) else { break };
-            let Some(body) = bytes.get(at..end) else { break };
-            if !valid_created_record(body) {
-                break;
-            }
-            at = end;
-            count = count.saturating_add(1);
-        }
-    }
+    let count = created_pipeline_records(&pipelines.join("created-pipelines.bin"));
     if count > 0 { count } else { warm_manifest_entries(&pipelines) }
 }
 
@@ -409,25 +454,23 @@ fn category_key_index(key: &str) -> usize {
     }
 }
 
-/// Valid unique decoded records in `cache/dstorage`, plus category totals.
-fn dstorage_counts(cache: &Path) -> (u64, u64, [u64; 5]) {
-    let empty = (0, 0, [0u64; 5]);
+/// Valid unique decoded records in `cache/dstorage`. Reads only the fixed
+/// index and one metadata call: it never seeks through the multi-gigabyte
+/// `data.bin` file, so startup stays fast.
+fn dstorage_counts(cache: &Path) -> (u64, u64) {
     let dstorage = cache.join("dstorage");
     let Ok(index) = fs::read(dstorage.join("index.bin")) else {
-        return empty;
+        return (0, 0);
     };
     if index.len() < 48 || &index[..16] != DSTORAGE_MAGIC {
-        return empty;
+        return (0, 0);
     }
-    let mut data = fs::File::open(dstorage.join("data.bin")).ok();
-    let data_len = data
-        .as_ref()
-        .and_then(|file| file.metadata().ok())
-        .map_or(0, |metadata| metadata.len());
+    let data_len = fs::metadata(dstorage.join("data.bin"))
+        .ok()
+        .map(|metadata| metadata.len());
     let mut seen = HashSet::<[u8; DSTORAGE_KEY]>::new();
     let mut entries = 0u64;
     let mut decoded_bytes = 0u64;
-    let mut categories = [0u64; 5];
     for record in index[48..].chunks_exact(DSTORAGE_RECORD) {
         let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap_or_default());
         let own = word(DSTORAGE_RECORD - 4);
@@ -436,40 +479,23 @@ fn dstorage_counts(cache: &Path) -> (u64, u64, [u64; 5]) {
         }
         let key: [u8; DSTORAGE_KEY] = record[..DSTORAGE_KEY].try_into().unwrap_or([0u8; DSTORAGE_KEY]);
         let offset = u64::from_le_bytes(record[DSTORAGE_KEY..DSTORAGE_KEY + 8].try_into().unwrap_or_default());
-        let path_len = word(DSTORAGE_KEY + 8) as usize;
+        let path_len = word(DSTORAGE_KEY + 8) as u64;
         let len = word(DSTORAGE_KEY + 12);
-        let mut slot = None;
-        if let Some(file) = data.as_mut() {
-            let record_len = (DSTORAGE_DATA_HEAD + path_len + len as usize) as u64;
+        if let Some(data_len) = data_len {
+            let record_len = (DSTORAGE_DATA_HEAD as u64)
+                .saturating_add(path_len)
+                .saturating_add(u64::from(len));
             if offset < 48 || offset.saturating_add(record_len) > data_len {
                 continue;
             }
-            let mut head = [0u8; DSTORAGE_DATA_HEAD];
-            if file.seek(SeekFrom::Start(offset)).is_err() || file.read_exact(&mut head).is_err() {
-                continue;
-            }
-            if &head[..4] != b"LDSR"
-                || u32::from_le_bytes(head[4..8].try_into().unwrap_or_default()) as usize != path_len
-                || head[8..DSTORAGE_DATA_HEAD] != key
-            {
-                continue;
-            }
-            let mut path = vec![0u8; path_len];
-            if file.read_exact(&mut path).is_err() {
-                continue;
-            }
-            slot = Some(category_index(&String::from_utf8_lossy(&path)));
         }
         if !seen.insert(key) {
             continue;
         }
         entries = entries.saturating_add(1);
         decoded_bytes = decoded_bytes.saturating_add(u64::from(len));
-        if let Some(slot) = slot {
-            categories[slot] = categories[slot].saturating_add(1);
-        }
     }
-    (entries, decoded_bytes, categories)
+    (entries, decoded_bytes)
 }
 
 fn core_texture_counts(cache: &Path) -> (u64, u64, [u64; 5]) {
@@ -511,14 +537,24 @@ fn core_texture_counts(cache: &Path) -> (u64, u64, [u64; 5]) {
 
 fn detailed_texture_counts(cache: &Path) -> (u64, u64, [u64; 5]) {
     let empty = (0, 0, [0u64; 5]);
-    let Ok(bytes) = fs::read(cache.join("textures/detailed-textures-manifest.bin")) else {
+    let path = cache.join("textures/detailed-textures-manifest.bin");
+    let Ok(meta) = fs::metadata(&path) else {
         return empty;
     };
-    if bytes.len() < 128 || &bytes[..8] != b"KDTXMAN1" {
+    let len = meta.len();
+    if len < 128 {
         return empty;
     }
-    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or_default());
-    let long = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or_default());
+    let Ok(file) = fs::File::open(&path) else {
+        return empty;
+    };
+    let mut reader = BufReader::new(file);
+    let mut header = [0u8; 128];
+    if reader.read_exact(&mut header).is_err() || &header[..8] != b"KDTXMAN1" {
+        return empty;
+    }
+    let word = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap_or_default());
+    let long = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap_or_default());
     if word(8) != 1 || word(16) != 80 {
         return empty;
     }
@@ -530,11 +566,14 @@ fn detailed_texture_counts(cache: &Path) -> (u64, u64, [u64; 5]) {
     }
     let header_total = categories.iter().sum::<u64>();
     let entries = if declared > 0 {
-        let entries = declared.min(((bytes.len() - 128) / 80) as u64);
+        let entries = declared.min(((len - 128) / 80) as u64);
         if entries > 0 && header_total != entries {
             categories = [0; 5];
-            let end = 128 + entries as usize * 80;
-            for chunk in bytes[128..end].chunks_exact(80) {
+            let mut chunk = [0u8; 80];
+            for _ in 0..entries {
+                if reader.read_exact(&mut chunk).is_err() {
+                    break;
+                }
                 let slot = usize::from(chunk[69]);
                 if slot < categories.len() {
                     categories[slot] = categories[slot].saturating_add(1);
@@ -554,7 +593,7 @@ fn detailed_texture_counts(cache: &Path) -> (u64, u64, [u64; 5]) {
 }
 
 fn cache_format_counts(cache: &Path) -> ScanCounts {
-    let dstorage = dstorage_counts(cache);
+    let (dstorage_entries, dstorage_bytes) = dstorage_counts(cache);
     let core = core_texture_counts(cache);
     let detailed = detailed_texture_counts(cache);
     let mut categories = if detailed.0 > 0 { detailed.2 } else { [0u64; 5] };
@@ -564,8 +603,8 @@ fn cache_format_counts(cache: &Path) -> ScanCounts {
     ScanCounts {
         translated_shaders: shader_cache_entries(&cache.join("shaders")),
         pipeline_records: pipeline_records(cache),
-        dstorage_entries: dstorage.0,
-        dstorage_bytes: dstorage.1,
+        dstorage_entries,
+        dstorage_bytes,
         core_textures: core.0,
         detailed_textures: detailed.0,
         complete_textures: detailed.0.saturating_add(core.0),
@@ -797,18 +836,38 @@ fn copy_missing(source: &Path, dest: &Path) -> io::Result<()> {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        if !dest.exists() {
-            fs::copy(source, dest)?;
+        if dest.exists() {
+            return Ok(());
         }
-        return Ok(());
+        // Copy through a temporary name so an interrupted migration never
+        // leaves a truncated file that later runs treat as complete.
+        let Some(name) = dest.file_name() else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination has no file name"));
+        };
+        let mut temp_name = name.to_os_string();
+        temp_name.push(format!(".{}.legacy-part", std::process::id()));
+        let temporary = dest.with_file_name(temp_name);
+        fs::copy(source, &temporary)?;
+        if dest.exists() {
+            let _ = fs::remove_file(&temporary);
+            return Ok(());
+        }
+        match fs::rename(&temporary, dest) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = fs::remove_file(&temporary);
+                if dest.exists() { Ok(()) } else { Err(error) }
+            }
+        }
+    } else {
+        fs::create_dir_all(dest)?;
+        let mut entries: Vec<_> = fs::read_dir(source)?.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            copy_missing(&entry.path(), &dest.join(entry.file_name()))?;
+        }
+        Ok(())
     }
-    fs::create_dir_all(dest)?;
-    let mut entries: Vec<_> = fs::read_dir(source)?.flatten().collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        copy_missing(&entry.path(), &dest.join(entry.file_name()))?;
-    }
-    Ok(())
 }
 
 /// Copy one legacy folder into KOELSCH_HOME without changing or
@@ -1169,5 +1228,50 @@ mod tests {
         assert_eq!(counts.complete_textures, 3);
         assert_eq!(counts.texture_categories, [1, 2, 0, 0, 0]);
         assert_eq!(counts.texture_cache_bytes, 19);
+
+        // A full manifest with per-entry rows reports every prewarmed block,
+        // and the Play page texture counter also includes the core rows.
+        let mut full = vec![0u8; 128 + 2 * 80];
+        full[..8].copy_from_slice(b"KDTXMAN1");
+        full[8..12].copy_from_slice(&1u32.to_le_bytes());
+        full[12..16].copy_from_slice(&2u32.to_le_bytes());
+        full[16..20].copy_from_slice(&80u32.to_le_bytes());
+        full[32..40].copy_from_slice(&19u64.to_le_bytes());
+        full[40..44].copy_from_slice(&2u32.to_le_bytes());
+        // Header categories match the two rows: one vehicle, one water.
+        full[56 + 1 * 4..60 + 1 * 4].copy_from_slice(&1u32.to_le_bytes());
+        full[56 + 4 * 4..60 + 4 * 4].copy_from_slice(&1u32.to_le_bytes());
+        full[128 + 69] = 1;
+        full[128 + 80 + 69] = 4;
+        fs::write(cache.join("textures/detailed-textures-manifest.bin"), full).unwrap();
+        let counts = cache_counts(&cache);
+        assert_eq!(counts.core_textures, 1);
+        assert_eq!(counts.detailed_textures, 2);
+        assert_eq!(counts.complete_textures, 3);
+        assert_eq!(counts.texture_categories, [0, 2, 0, 0, 1]);
+        assert_eq!(counts.texture_cache_bytes, 29);
+    }
+
+    #[test]
+    fn pipeline_records_stream_large_bodies_and_stop_at_a_torn_tail() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let pipelines = cache.join("pipelines");
+        fs::create_dir_all(&pipelines).unwrap();
+        let payload = vec![7u8; 20_000];
+        let mut body = vec![0u8, 1];
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        body.extend_from_slice(&payload);
+        let mut created = b"VICPSOS1".to_vec();
+        for _ in 0..2 {
+            created.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            created.extend_from_slice(&body);
+        }
+        created.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        created.extend_from_slice(&body[..10]);
+        fs::write(pipelines.join("created-pipelines.bin"), created).unwrap();
+        let counts = cache_counts(&cache);
+        assert_eq!(counts.pipeline_records, 2);
     }
 }

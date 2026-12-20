@@ -554,6 +554,8 @@ fn nvidia_switches_change_play_env_and_clear_on_other_vendors() {
     launch.nvidia_virtual_memory_aliasing = true;
     launch.nvidia_vrs_tier2 = true;
     launch.nvidia_aftermath_diagnostics = true;
+    launch.nvidia_deep_dvc = true;
+    launch.nvidia_deep_dvc_intensity = 70;
     let play_args = [
         "run",
         "@/game $ 雪/game_scarlett_master.exe",
@@ -584,6 +586,8 @@ fn nvidia_switches_change_play_env_and_clear_on_other_vendors() {
         ("LARP_ALIAS_SHARE", "1"),
         ("LARP_ALIAS_TILED", "1"),
         ("LARP_AFTERMATH", "@/crashes"),
+        ("LARP_DEEPDVC", "1"),
+        ("LARP_DEEPDVC_INTENSITY", "0.70"),
     ]);
     assert_command(&action(&nvidia, root, Kind::Play, false), root, &play_args, expected);
     let mut shader_env = basic();
@@ -623,9 +627,11 @@ fn nvidia_switches_change_play_env_and_clear_on_other_vendors() {
         ("nvidia_virtual_memory_aliasing", amd.launch.nvidia_virtual_memory_aliasing),
         ("nvidia_vrs_tier2", amd.launch.nvidia_vrs_tier2),
         ("nvidia_aftermath_diagnostics", amd.launch.nvidia_aftermath_diagnostics),
+        ("nvidia_deep_dvc", amd.launch.nvidia_deep_dvc),
     ] {
         assert!(!value, "{name} must be cleared for a non-NVIDIA launch");
     }
+    assert_eq!(amd.launch.nvidia_deep_dvc_intensity, 50);
     assert_command(&action(&amd, root, Kind::Play, false), root, &play_args, play());
     assert!(config.launch.nvidia_ntc, "the saved profile is not changed");
 
@@ -687,6 +693,7 @@ const MANAGED: &str = "
     HIDE_PIPELINE_BANNER GAME_LANGUAGE ULTRAWIDE MODS_DIR NO_TEARING VSYNC ASYNC_COMPUTE
     ASYNC_PRIORITY DRS_AUTO_TUNING DIRECT_QUEUE_PSO SER
     NTC RTX_IO WORK_GRAPHS MEGA_GEOMETRY OMM_DMM FAST_CLEAR_DEPTH_BOUNDS VRS_TIER2
+    DEEPDVC DEEPDVC_INTENSITY
     WEATHER_FIX RAIN_FIX DS_TRIGGERS DS_HAPTICS DS_TRIGGER_STRENGTH DS_LIGHTBAR MIP_BIAS
     KEPT_MIPS_MB DSTORAGE_CACHE_GB RESOLUTION DISPLAY_MODE HDR HDR_PAPER_WHITE FRAME_RATE UPSCALER
     UPSCALER_SCALE SHARPENING SHARPENER RR FRAME_GENERATION FRAME_GENERATOR REFLEX

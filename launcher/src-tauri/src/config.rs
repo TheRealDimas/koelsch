@@ -136,6 +136,12 @@ pub struct LaunchOptions {
     pub nvidia_virtual_memory_aliasing: bool,
     pub nvidia_vrs_tier2: bool,
     pub nvidia_aftermath_diagnostics: bool,
+    /// NVIDIA DeepDVC (Dynamic Vibrance & Contrast) through Streamline/NGX.
+    #[serde(default)]
+    pub nvidia_deep_dvc: bool,
+    /// DeepDVC intensity percent (0..100, default 50).
+    #[serde(default = "default_deepdvc_intensity")]
+    pub nvidia_deep_dvc_intensity: u8,
     pub amd_fsr_frame_gen: bool,
     #[serde(rename = "amdAntiLag2")]
     pub amd_antilag2: bool,
@@ -170,6 +176,10 @@ fn default_handheld_profile() -> String {
     "balanced".into()
 }
 
+fn default_deepdvc_intensity() -> u8 {
+    50
+}
+
 impl LaunchOptions {
     /// Clears every NVIDIA RTX switch for one non-NVIDIA launch.
     pub(crate) fn clear_nvidia(&mut self) {
@@ -187,6 +197,8 @@ impl LaunchOptions {
         self.nvidia_virtual_memory_aliasing = false;
         self.nvidia_vrs_tier2 = false;
         self.nvidia_aftermath_diagnostics = false;
+        self.nvidia_deep_dvc = false;
+        self.nvidia_deep_dvc_intensity = default_deepdvc_intensity();
     }
 
     /// Clears every AMD Radeon switch for one non-AMD launch.
@@ -305,6 +317,8 @@ impl Default for LaunchOptions {
             nvidia_virtual_memory_aliasing: false,
             nvidia_vrs_tier2: false,
             nvidia_aftermath_diagnostics: false,
+            nvidia_deep_dvc: false,
+            nvidia_deep_dvc_intensity: default_deepdvc_intensity(),
             amd_fsr_frame_gen: false,
             amd_antilag2: false,
             amd_ray_denoiser_vrs: false,

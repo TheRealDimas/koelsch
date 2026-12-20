@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.0.8-beta - VRAM-tiered texture prewarm, one-click vendor tuning and MSI installer
+
+### Installer
+- **Windows MSI installer:** Replace `KOELSCH-Setup.exe` (NSIS) with `KOELSCH-Setup.msi` built with WiX Toolset 5. It installs per user into `%LOCALAPPDATA%\KOELSCH` without administrator rights or a UAC prompt. It adds Desktop and Start Menu shortcuts, HKCU Apps & Features metadata, the app icon and an uninstaller, and keeps user runtimes and extra files in place.
+- **Upgrade and cleanup:** Reuse an existing MSI or NSIS install folder, including a custom NSIS folder, through the saved `Software\KOELSCH\InstallDir` value. Remove old `vodka-launcher.exe`, `Uninstall.exe`, `Uninstall KOELSCH.lnk` and the legacy NSIS uninstall registry key. Uninstall removes only installed files and empty folders.
+- **Release pipeline:** `scripts/build-release.ps1`, `scripts/release-check.ps1`, the release workflow and packaging tests build, inspect and publish the MSI. CI installs WiX 5.0.2 and uploads `KOELSCH-Setup.msi`. Documentation and runtime warnings point to the MSI.
+
+### Launcher
+- **One-click vendor switches:** Add master cards to the NVIDIA RTX, AMD Radeon and Intel Arc tabs. The switch enables all features that match the detected GPU and have a verified runtime. It shows the enabled count and missing optional runtimes, and links to **System -> Runtimes**. On the wrong GPU it shows a hint and stays disabled. **Undo** restores every vendor toggle in one step. All labels are translated in 13 languages.
+- **NVIDIA DeepDVC:** Add **NVIDIA DeepDVC Clarity & Vibrance** and a 0 to 100% **DeepDVC Intensity** slider with a default of 50%. The launcher passes the setting to Streamline on NVIDIA RTX GPUs. The feature stays off when the optional Streamline DeepDVC plugin is missing, and HDR10 output is left unchanged. All labels are translated in 13 languages.
+- **Shader scan progress:** Show file scanning as a real progress stage before shader translation. Scan lines now include the total file count, and the Logs page, Prepare drawer and Play progress show **Scanned** counts before translation starts. Progress bars treat scanning as the first 20% of shader preparation.
+- **Settings sliders:** Add slider controls with a live readout and fill to the settings view for percentage options such as DeepDVC intensity.
+- **Auto zoom:** Increase automatic UI zoom by 5% and change the maximized shrink factor from 90% to 95%. The interface uses more of the window while manual zoom stays predictable.
+- **Logs layout:** Let the Logs page scroll when the progress panel, console and Compatibility Report are taller than the pane. The report keeps a minimum height and the console footer no longer paints over it.
+- **Cache status and clear:** Refresh cache counts after **Clear / Rebuild Texture & Shader Cache**. Counts read large pipeline and manifest files as a stream instead of loading them into memory. Cache clear keeps rebuild inputs (`created-pipelines.bin`, warm manifests, core and detailed texture source catalogs and `requests-v1.tsv`) so the next Complete or Complete + Core prewarm can replay pipelines and detailed textures.
+
+### Runtime
+- **VRAM-tiered texture prewarm:** Choose an 8 GB, 12 GB or 12 GB+ pool from the live DXGI budget. The 8 GB tier (up to 9 GB budget) uses a 38% combined cap, 64 KiB tile-rounded mip-tail cost estimates, Mip 0/1 priority for NPCs, vehicles, roads and signs, and a Mip 1 cap for distant props. The 12 GB tier (above 9 GB through 13 GB) uses a 52% cap and pinned System RAM staging from 6 GiB free up to 3.5 GiB. The 12 GB+ tier (above 13 GB) uses a 62% cap, locks Mip 0 for selected city, interior, water and NPC textures, and pauses LRU eviction until VRAM use passes 90%. `LARP_PREWARM_VRAM_PERCENT` still accepts 30 to 62. Auto-Optimizer tiers now leave VRAM and RAM staging on Auto instead of writing fixed 35% or 40% values.
+- **Texture selection and streaming:** Derive core texture entries from the detailed manifest when no explicit core list exists, without double counting, and skip missing or truncated blocks. Forward camera motion raises mip-request priority. High-speed driving promotes straight to Mip 0 so road, sign and facade textures sharpen sooner.
+- **DirectStorage and copy queue:** Raise small requested DirectStorage queue capacities to 2048 while keeping the title's larger queue. Record all mips of one texture upload as one copy batch. Double-buffer copy fences so the direct queue waits on the newest signal.
+- **Pipeline blob writer queue:** Cap queued pipeline blobs at 256 MiB and at one eighth of commit headroom, down to a 16 MiB floor. Use the same 100 ms wait for offline workers as live workers to prevent prewarm rebuilds from exhausting memory.
+- **Stripped console shaders:** Parse the fixed DXIL header without LLVM bitcode, classify containers with stripped or absent bitcode by their native stages, and translate wrapped stripped console shaders through the same RDNA2 unwrapper as Play. `koelsch.exe shader-info` reports containers without bitcode; use `--verbose` for per-container XDAT/xbop details.
+- **RT memory and profiling:** On NVIDIA hosts, pack small prebuilt BLAS structures into shared 64 MiB slabs on 256-byte boundaries, raise the own-slab threshold to 32 MiB, and keep a compaction budget of at least 96 structures (`LARP_RTXMU=0` disables). Add optional NVTX ranges for frame submission, shader translation, copy transfers and DirectStorage texture uploads. Markers load from `nvToolsExt64_1.dll` when present (`LARP_NVTX=0` disables). DeepDVC runs on the final SDR back buffer through Streamline when requested. Work Graphs diagnostics log batched RT build and ExecuteIndirect hook activity; D3D12 ExecuteIndirect stays on the standard call because public NVAPI multi-draw is D3D11 only.
+
+### Cache impact
+- **Shader translator:** The DXIL header parsing and container classification changes are part of the hashed translator sources, so the CPU shader cache key changes once. The first launch or preparation re-translates shaders. Pipeline blob, texture manifest, core/detailed texture and DirectStorage cache formats stay compatible; changed shader translations can rebuild affected pipelines once.
+- **Texture prewarm:** Existing manifests are reused. The new VRAM tiers can select a different resident texture set, and no full texture cache rebuild is needed. Cache clear keeps rebuild manifests so Complete and Complete + Core prewarm can replay work.
+
 ## 0.0.7-beta - Launcher fixes for cover art, Defender checks and logs
 
 ### Launcher

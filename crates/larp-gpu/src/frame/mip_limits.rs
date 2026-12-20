@@ -36,6 +36,7 @@ static CAMERA_SOURCE: OnceLock<fn() -> Option<Camera>> = OnceLock::new();
 /// forward direction (f32 bits per axis) and field of view (f32 bits).
 static SPEED_BITS: AtomicU32 = AtomicU32::new(0);
 static FORWARD_BITS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static VELOCITY_BITS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static FOV_BITS: AtomicU32 = AtomicU32::new(0);
 
 fn f32_bits(v: f32) -> u32 {
@@ -46,20 +47,29 @@ fn bits_f32(v: u32) -> f32 {
     f32::from_bits(v)
 }
 
-fn publish_motion(speed: f64, forward: [f64; 3], fov: f64) {
-    if !(speed.is_finite() && speed >= 0.0 && fov.is_finite()) {
+fn publish_motion(speed: f64, forward: [f64; 3], velocity: [f64; 3], fov: f64) {
+    if !(speed.is_finite() && speed >= 0.0 && fov.is_finite()
+        && velocity.iter().all(|v| v.is_finite()))
+    {
         SPEED_BITS.store(0.0f32.to_bits(), Relaxed);
+        for axis in &VELOCITY_BITS {
+            axis.store(0.0f32.to_bits(), Relaxed);
+        }
         return;
     }
     SPEED_BITS.store(f32_bits(speed as f32), Relaxed);
     for i in 0..3 {
         FORWARD_BITS[i].store(f32_bits(forward[i] as f32), Relaxed);
+        VELOCITY_BITS[i].store(f32_bits(velocity[i] as f32), Relaxed);
     }
     FOV_BITS.store(f32_bits(fov as f32), Relaxed);
 }
 
 fn forget_motion() {
     SPEED_BITS.store(0.0f32.to_bits(), Relaxed);
+    for axis in &VELOCITY_BITS {
+        axis.store(0.0f32.to_bits(), Relaxed);
+    }
 }
 
 /// Camera speed in metres per second from the last frame step.
@@ -72,6 +82,15 @@ pub fn camera_forward() -> Option<[f32; 3]> {
     let f = [bits_f32(FORWARD_BITS[0].load(Relaxed)), bits_f32(FORWARD_BITS[1].load(Relaxed)), bits_f32(FORWARD_BITS[2].load(Relaxed))];
     let n = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
     (n > 1e-4 && n.is_finite()).then(|| [f[0] / n, f[1] / n, f[2] / n])
+}
+
+/// Camera velocity vector in metres per second from the last frame step.
+pub fn camera_velocity() -> [f32; 3] {
+    [
+        bits_f32(VELOCITY_BITS[0].load(Relaxed)),
+        bits_f32(VELOCITY_BITS[1].load(Relaxed)),
+        bits_f32(VELOCITY_BITS[2].load(Relaxed)),
+    ]
 }
 
 /// Vertical/field of view in degrees from the last frame step (90 default).
@@ -106,9 +125,22 @@ pub fn promoted_band(base: u32) -> u32 {
     crate::texture_stream::promote_band(base, headroom_ok(), crate::texture_stream::mode(), speed_tier())
 }
 
-/// Velocity/FOV prefetch multiplier applied to streaming distance thresholds.
+/// Forward-frustum mip request priority multiplier from camera motion.
+pub fn forward_priority() -> f32 {
+    let forward = camera_forward().unwrap_or([0.0, 0.0, 1.0]);
+    crate::texture_stream::forward_priority(forward, camera_velocity(), camera_fov())
+}
+
+/// Velocity/FOV prefetch multiplier applied to streaming distance thresholds,
+/// scaled by forward-frustum priority so road, sign and facade tiles ahead of
+/// a fast vehicle promote earlier.
 pub fn prefetch_lead() -> f32 {
-    crate::texture_stream::prefetch_lead(camera_speed(), camera_fov(), crate::texture_stream::mode())
+    let base = crate::texture_stream::prefetch_lead(
+        camera_speed(),
+        camera_fov(),
+        crate::texture_stream::mode(),
+    );
+    base * forward_priority().min(1.5)
 }
 
 /// Called once, before the title starts.
@@ -222,6 +254,7 @@ struct Step {
     stopped: bool,
     speed: f64,
     forward: [f64; 3],
+    velocity: [f64; 3],
     fov: f64,
 }
 
@@ -241,12 +274,12 @@ fn norm(a: [f64; 3]) -> f64 {
 /// position, as the title's viewport record does).
 fn classify(previous: &Camera, current: &Camera, seconds: f64) -> Step {
     if !(seconds.is_finite() && seconds > 0.0) {
-        return Step { cut: false, boost: NATIVE, stopped: false, speed: 0.0, forward: [0.0; 3], fov: 90.0 };
+        return Step { cut: false, boost: NATIVE, stopped: false, speed: 0.0, forward: [0.0; 3], velocity: [0.0; 3], fov: 90.0 };
     }
     let (right0, up0, back0, at0) = (axis(previous, 0), axis(previous, 1), axis(previous, 2), axis(previous, 3));
     let (right1, up1, back1, at1) = (axis(current, 0), axis(current, 1), axis(current, 2), axis(current, 3));
     if !([right0, up0, back0, at0, right1, up1, back1, at1].into_iter().flatten().all(f64::is_finite)) {
-        return Step { cut: false, boost: NATIVE, stopped: false, speed: 0.0, forward: [0.0; 3], fov: 90.0 };
+        return Step { cut: false, boost: NATIVE, stopped: false, speed: 0.0, forward: [0.0; 3], velocity: [0.0; 3], fov: 90.0 };
     }
     let moved = [at1[0] - at0[0], at1[1] - at0[1], at1[2] - at0[2]];
     let jump = norm(moved);
@@ -273,7 +306,8 @@ fn classify(previous: &Camera, current: &Camera, seconds: f64) -> Step {
     let forward = [-back1[0], -back1[1], -back1[2]];
     let forward_len = norm(forward);
     let forward = if forward_len > 1e-9 { [forward[0] / forward_len, forward[1] / forward_len, forward[2] / forward_len] } else { [0.0; 3] };
-    Step { cut, boost, stopped, speed, forward, fov: f64::from(current.fov_degrees) }
+    let velocity = [moved[0] / seconds, moved[1] / seconds, moved[2] / seconds];
+    Step { cut, boost, stopped, speed, forward, velocity, fov: f64::from(current.fov_degrees) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,7 +354,7 @@ impl Tracker {
             return Activity { quarters: NATIVE, cutscene: false, low_velocity: false };
         }
         let step = classify(&previous, &camera, seconds);
-        publish_motion(step.speed, step.forward, step.fov);
+        publish_motion(step.speed, step.forward, step.velocity, step.fov);
         if step.cut {
             self.cut = CUTSCENE_FRAMES;
         } else if self.cut > 0 {

@@ -241,14 +241,18 @@ pub(crate) struct Host {
     /// sends ([`Host::sends_signal`]).
     sends_at: std::sync::atomic::AtomicU64,
     /// The copy queue: copies from upload memory into buffers in the
-    /// card's memory, run beside the host queues ([`Host::copy_send`]); its
-    /// fence, signalled behind each send.
+    /// card's memory and texture uploads, run beside the host queues
+    /// ([`Host::copy_send`]).
     copy_queue: ID3D12CommandQueue,
-    copy_fence: ID3D12Fence,
-    /// The last value signalled on `copy_fence` (sent under the submission
-    /// lock).
+    /// Double-buffered copy fences, alternated on each signalled copy batch.
+    /// A global monotonic value identifies the latest signal; the fence slot
+    /// is `value & 1`. Queue order makes the newest fence cover all earlier
+    /// copy batches, so the DIRECT queue only waits on the newest signal.
+    copy_fences: [ID3D12Fence; 2],
+    /// The last value signalled on the active copy fence (sent under the
+    /// submission lock).
     copy_sent: std::sync::atomic::AtomicU64,
-    /// Per host queue, the value of `copy_fence` it was told to wait for
+    /// Per host queue, the value of the copy fence it was told to wait for
     /// last, or found reached ([`Host::behind_copies`]).
     copy_waited: Mutex<[u64; 2]>,
     /// Signalled on the graphics queue behind changes to the tile mappings
@@ -415,6 +419,37 @@ impl<R: std::borrow::Borrow<ID3D12Resource>> CopyUp<R> {
 }
 
 mod copy_stream;
+
+/// Double-buffered copy fence slot for a global copy signal `value`.
+fn copy_fence_slot(value: u64) -> usize {
+    (value as usize) & 1
+}
+
+/// Records every subresource of one texture upload on one command list in a
+/// single batch: all mip levels of a streamed texture are submitted together.
+unsafe fn record_upload_copies(
+    list: &ID3D12GraphicsCommandList,
+    texture: &ID3D12Resource,
+    buffer: &ID3D12Resource,
+    copies: &[(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)],
+) {
+    // SAFETY: the caller keeps both resources alive and the list open.
+    unsafe {
+        for &(subresource, footprint) in copies {
+            let to = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(texture),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+            };
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(buffer),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+            };
+            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+        }
+    }
+}
 
 /// Share one copy list across preparation phases for disjoint destinations.
 /// Each drain resolves its own overlaps. Flush before a later drain of the
@@ -588,7 +623,12 @@ fn copy_spans(places: impl ExactSizeIterator<Item = (usize, u64, u64)>) -> Vec<C
 
 #[cfg(test)]
 mod copy_span_tests {
-    use super::{CopyBatch, CopyClass, copy_spans, copy_stream};
+    use super::{CopyBatch, CopyClass, copy_fence_slot, copy_spans, copy_stream};
+
+    #[test]
+    fn copy_fences_alternate_between_two_slots() {
+        assert_eq!([0, 1, 2, 3, 4].map(copy_fence_slot), [0, 1, 0, 1, 0]);
+    }
 
     #[test]
     fn copy_batch_defers_small_uploads_but_publishes_large_early_dma() {
@@ -2886,7 +2926,10 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             Type: D3D12_COMMAND_LIST_TYPE_COPY,
             ..Default::default()
         })?;
-        let copy_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        let copy_fences: [ID3D12Fence; 2] = [
+            device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
+            device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
+        ];
         let tiles_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -2920,7 +2963,7 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             sends_made: std::sync::atomic::AtomicBool::new(false),
             sends_at: std::sync::atomic::AtomicU64::new(0),
             copy_queue,
-            copy_fence,
+            copy_fences,
             copy_sent: std::sync::atomic::AtomicU64::new(0),
             copy_waited: Mutex::new([0; 2]),
             tiles_fence,
@@ -10648,6 +10691,11 @@ impl Host {
         }
     }
 
+    /// The copy fence holding signal `value` (double-buffered alternation).
+    pub(crate) fn copy_fence_for(&self, value: u64) -> &ID3D12Fence {
+        &self.copy_fences[copy_fence_slot(value)]
+    }
+
     #[cfg(test)]
     pub(crate) fn slab_test_copy(&self, from: &ID3D12Resource, to: &ID3D12Resource, len: u64) {
         let _guard = self.submitted.lock().unwrap();
@@ -10663,7 +10711,7 @@ impl Host {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             // SAFETY: this queue signalled its own fence after the copy.
-            let done = unsafe { self.copy_fence.GetCompletedValue() };
+            let done = unsafe { self.copy_fence_for(value).GetCompletedValue() };
             assert_ne!(done, u64::MAX, "device removed");
             if done >= value {
                 break;
@@ -10711,15 +10759,17 @@ impl Host {
         batch.flush(self, number);
     }
 
-    /// Signals [`Host::copy_fence`] once behind any unsignalled copy-queue
+    /// Signals the active copy fence once behind any unsignalled copy-queue
     /// work so [`Host::copy_queue`] can advance and signal concurrently with
-    /// CPU submission preparation. Called under the submission lock, as
-    /// [`Host::copy_send`] is.
+    /// CPU submission preparation. Fences alternate (double buffering) and
+    /// each receives a strictly increasing global value. Called under the
+    /// submission lock, as [`Host::copy_send`] is.
     fn signal_copies(&self) {
         if COPIES_UNSIGNALLED.swap(false, Ordering::Relaxed) {
             let value = self.copy_sent.load(Ordering::Acquire) + 1;
+            let fence = self.copy_fence_for(value);
             // SAFETY: our queue and its fence.
-            if let Err(e) = unsafe { self.copy_queue.Signal(&self.copy_fence, value) } {
+            if let Err(e) = unsafe { self.copy_queue.Signal(fence, value) } {
                 fail(format_args!("the copy queue's fence could not be signalled ({e})"));
             }
             self.copy_sent.store(value, Ordering::Release);
@@ -10748,13 +10798,14 @@ impl Host {
         }
         waited[queue] = value;
         COPY_WAITS[0].fetch_add(1, Ordering::Relaxed);
+        let fence = self.copy_fence_for(value);
         // SAFETY: a plain query.
-        if unsafe { self.copy_fence.GetCompletedValue() } >= value {
+        if unsafe { fence.GetCompletedValue() } >= value {
             return;
         }
         // SAFETY: our queue and the copy queue's fence, at a value whose
-        // signal is on the copy queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
+        // signal is on the copy queue. Copy queue order covers older batches.
+        if let Err(e) = unsafe { self.queues[queue].Wait(fence, value) } {
             fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
         }
         COPY_WAITS[1].fetch_add(1, Ordering::Relaxed);
@@ -11101,19 +11152,12 @@ impl Host {
                     for op in &resolved {
                         if let ResolvedOp::Upload { op_idx, into } = *op {
                             if let Op::Upload { buffer, copies, .. } = &ops[op_idx] {
-                                for &(subresource, footprint) in copies {
-                                    let to = D3D12_TEXTURE_COPY_LOCATION {
-                                        pResource: std::mem::transmute_copy(&seen[into].texture),
-                                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
-                                    };
-                                    let from = D3D12_TEXTURE_COPY_LOCATION {
-                                        pResource: std::mem::transmute_copy(buffer),
-                                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
-                                    };
-                                    copy_list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
-                                }
+                                record_upload_copies(
+                                    &copy_list,
+                                    &seen[into].texture,
+                                    buffer,
+                                    copies,
+                                );
                             }
                         }
                     }
@@ -11174,19 +11218,12 @@ impl Host {
                         match rop {
                             ResolvedOp::Upload { op_idx, into } => {
                                 if let Op::Upload { buffer, copies, .. } = &ops[op_idx] {
-                                    for &(subresource, footprint) in copies {
-                                        let to = D3D12_TEXTURE_COPY_LOCATION {
-                                            pResource: std::mem::transmute_copy(&seen[into].texture),
-                                            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
-                                        };
-                                        let from = D3D12_TEXTURE_COPY_LOCATION {
-                                            pResource: std::mem::transmute_copy(buffer),
-                                            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                                            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
-                                        };
-                                        list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
-                                    }
+                                    record_upload_copies(
+                                        &list,
+                                        &seen[into].texture,
+                                        buffer,
+                                        copies,
+                                    );
                                 }
                             }
                             ResolvedOp::GpuUpload { prepared, subresource, into } => {
@@ -14227,6 +14264,7 @@ impl Host {
         // which tell the title the GPU is done; each range once per
         // submission, however many dispatches declared it (the world's
         // passes declare the same big ranges dozens of times).
+        let _nvtx_copies = crate::nvtx::range(c"copies_ms transfers");
         let copying = std::time::Instant::now();
         // For copies in the card's memory the compare has run there: the
         // pieces that differ are fetched and merged.
@@ -14251,6 +14289,7 @@ impl Host {
             add(C::NothingBackUs, gpu.as_micros() as u64);
         }
         COPY_BACK[0].fetch_add(copying.elapsed().as_micros() as u64, Ordering::Relaxed);
+        drop(_nvtx_copies);
         for list in runs {
             // Read backs first: a value written at the bottom of the pipe
             // may be what tells the title that they are there.
@@ -16516,6 +16555,7 @@ impl HostList {
         #[cfg(debug_assertions)]
         let planned_len = PLANNED.with_borrow(FastMap::len);
         let mut copies = CopyRuns::default();
+        let _nvtx_copies = crate::nvtx::range(c"copies_ms transfers");
         #[cfg(feature = "diagnostics")]
         use crate::copystat::{C, add};
         let _zone = larp_tracy::zone!("steps of a list");
@@ -16761,6 +16801,7 @@ impl HostList {
             PREPARING[0].fetch_add(copies.elapsed.as_micros() as u64, Ordering::Relaxed);
             PREPARING[1].fetch_add(copies.bytes, Ordering::Relaxed);
         }
+        drop(_nvtx_copies);
         #[cfg(debug_assertions)]
         debug_assert_eq!(planned_len, PLANNED.with_borrow(FastMap::len));
     }
@@ -18674,6 +18715,31 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
             crate::barriers::record_textures(list, &unread);
+            // NVIDIA DeepDVC (Streamline/NGX): run on the final composed back
+            // buffer before its present transition. A no-op unless Streamline
+            // is up, the optional sl.deepdvc plugin is installed and the
+            // launcher enabled DeepDVC.
+            if crate::streamline::deepdvc_active() {
+                // DeepDVC works on SDR output only; HDR10 frames stay untouched.
+                if crate::hdr::hdr_active() {
+                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !SAID.swap(true, Ordering::Relaxed) {
+                        tracing::info!("DeepDVC: skipped while HDR10 is active (SDR pictures only)");
+                    }
+                } else {
+                    if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                        to(&mut state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                    }
+                    crate::streamline::deepdvc_evaluate(
+                        frame,
+                        list,
+                        &back,
+                        state.0 as u32,
+                        width,
+                        height,
+                    );
+                }
+            }
             if state != D3D12_RESOURCE_STATE_PRESENT {
                 list.ResourceBarrier(&[transition(&back, state, D3D12_RESOURCE_STATE_PRESENT)]);
             }

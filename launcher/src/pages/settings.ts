@@ -78,7 +78,9 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
   const choice = field?.choices?.find(([id]) => id === String(value))
   const valStr = choice ? launchChoiceLabel(choice[1])
     : typeof value === 'boolean' ? (value ? t('On') : t('Off'))
-    : value == null ? t('Default') : formatChoiceLabel(String(value))
+    : value == null ? t('Default')
+    : field?.control === 'slider' ? `${formatChoiceLabel(String(value))}${field.unit ?? ''}`
+    : formatChoiceLabel(String(value))
   void saveConfig(`${label}: ${valStr}`).catch(() => undefined)
   refreshSettingsViewPreservingFocus()
 }
@@ -90,6 +92,7 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   if (target instanceof HTMLInputElement) {
     if (target.type === 'checkbox') value = target.checked
     else if (target.type === 'number') value = target.value === '' ? null : target.valueAsNumber
+    else if (target.type === 'range') value = Number(target.value)
   } else if (key === 'subrenderWorkers') {
     value = Number(target.value)
   }
