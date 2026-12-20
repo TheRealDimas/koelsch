@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.4-beta - CPU & memory optimization, Intel Arc support and Auto-Optimizer
+
+### Performance and build
+- **Release build tuning:** Use x86-64-v3 with AVX2, FMA and BMI2 for the runtime and launcher, fat LTO, one codegen unit, `opt-level = 3`, `panic = "abort"` and stripped binaries. External `.pdb` files are kept in `dist/symbols` for crash diagnostics. mimalloc remains the global Rust allocator.
+- **CPU detection and pinning:** Detect AMD Zen generations, 3D V-Cache, AVX-512/VNNI and Intel hybrid P/E-core CPUs. Keep title, audio and D3D12 submission threads on high-frequency P-cores or the 3D V-Cache CCD, and move background texture, shader preparation and cache-writer threads to secondary/E-cores.
+- **Windows power and scheduling:** Disable EcoQoS throttling and request the 1 ms timer while in-game, then restore the previous OS settings on exit. MMCSS `Games` and `Pro Audio` priorities are automatic while the CPU boost/timer lock is enabled, with environment overrides preserved.
+- **Lower per-frame overhead:** Present and barrier bracketing use inline `SmallVec` storage instead of per-call heap vectors. Constant-buffer scratch chunks stay 64 KiB aligned.
+- **Cache residency:** When at least 16 GiB RAM is installed and 8 GiB is free, keep up to 256 MiB of shader and pipeline cache files mapped, touched and locked in the working set for faster in-game pipeline loading.
+
+### Launcher
+- **Auto-Optimizer:** Add Low-End, Mid-End, High-End and Auto plans on the Play and System pages. Plans choose vendor-aware upscaling, frame generation, texture and memory settings, keep Undo, and accept manual edits as custom.
+- **Intel Arc support:** Add an Intel Arc settings tab with XeSS AI upscaling, XeSS multi-frame generation, XeLL, IGCL/ReBAR, Xe wave/SIMD scheduling, VRS Tier 2 and DirectStorage Xe decompression controls. Hardware detection reports Arc Alchemist/Battlemage, IGCL driver version and Resizable BAR state.
+- **CPU settings:** Add Settings → Advanced toggles for AMD X3D/CCD pinning, Zen 4/5 AVX-512, Intel hybrid isolation and the CPU boost/timer lock. First-run defaults enable the matching CPU optimizations automatically.
+- **PC Setup:** Add the one-click **Add Windows Defender Folder Exclusion** helper for the Koelsch install, cache and game folders.
+- **Hardware reporting:** Show detailed CPU topology, cache, hybrid and architecture facts in the System page and diagnostics. Intel Arc runtimes install from System → Runtimes with SHA-256 verification.
+
+### Runtime and shaders
+- Add Intel Arc runtime hooks, IGCL driver and Resizable BAR queries, Arc PSO cache identity, XeSS/XeLL integration and an F11 alert when Arc Resizable BAR is off.
+- Add AVX-512 DSP and XMA audio paths with scalar fallback, CPU-aware audio and background thread placement, and automatic thread power-throttling opt-outs.
+- Refresh live F9/F10 limiter data while the overlay is open, and respect explicit F10 queue-priority choices over the launcher default.
+- Cache impact: existing shader and pipeline cache formats stay compatible. Changed translation outputs and the selected CPU/GPU feature set may rebuild affected pipelines once.
+
 ## 0.0.3-beta - Detailed texture prewarm and beta rollback fixes
 
 ### Prewarm
