@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.7-beta - Launcher fixes for cover art, Defender checks and logs
+
+### Launcher
+- **Library cover art:** Draw box art full-bleed with `object-fit: cover` and remove the extra drop shadow so artwork fills each card without gaps.
+- **Windows Defender check:** Handle the standard-user message `N/A: Must be an administrator to view exclusions` as a hidden exclusion list instead of an unknown check. After the elevated fix, verify that Windows kept every exclusion and save the verified paths under the KOELSCH home root. Read that record only while Windows hides the list, so the check turns green for standard users and still warns when a new folder is added.
+- **Logs page:** Add an **Expand logs** button to hide the Compatibility Report and let the console use the full page height. Use **Collapse logs** to restore the report. Auto-scroll, scroll position and the expanded state across tabs stay intact. Translate the labels in all 13 languages.
+- **Compatibility Report layout:** Scroll long report content inside its card and keep the Refresh and Copy report buttons readable on narrow windows.
+- **Cache impact:** None. Existing shader, pipeline, texture and DirectStorage caches stay compatible.
+
 ## 0.0.6-beta - KOELSCH_HOME layout, runtime performance port and launcher fixes
 
 ### Launcher
