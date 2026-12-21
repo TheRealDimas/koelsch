@@ -147,13 +147,23 @@ $lines.Add('</Wix>')
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('koelsch-setup-' + [guid]::NewGuid().ToString('N'))
 try {
     [void][IO.Directory]::CreateDirectory($temp)
+    # WiX's native cabinet tool fails (WIX0001, closed pipe) when a source path
+    # is long. Copy the payload, icon and source into this short temp folder.
+    $stagedPayload = Join-Path $temp 'payload'
+    [void][IO.Directory]::CreateDirectory($stagedPayload)
+    foreach ($item in Get-ChildItem -LiteralPath $payload -Force) {
+        Copy-Item -LiteralPath $item.FullName -Destination $stagedPayload -Recurse -Force
+    }
+    $stagedIcon = Join-Path $temp 'icon.ico'
+    Copy-Item -LiteralPath $icon -Destination $stagedIcon -Force
+    $wxs = Join-Path $temp 'koelsch-setup.wxs'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'koelsch-setup.wxs') -Destination $wxs -Force
     $payloadWxs = Join-Path $temp 'payload.wxs'
     [IO.File]::WriteAllText($payloadWxs, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+    $built = Join-Path $temp 'setup.msi'
 
     $parent = Split-Path -Parent $output
     if ($parent) { [void][IO.Directory]::CreateDirectory($parent) }
-    if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output -Force }
-    $wxs = Join-Path $PSScriptRoot 'koelsch-setup.wxs'
     $msiVersion = ($Version -split '-', 2)[0]
     # CloseApplication is in the WiX util extension. Restore the pinned version
     # if this machine does not have it cached, so clean checkouts can build.
@@ -173,11 +183,12 @@ try {
     if ($extensionExit -ne 0) {
         throw "WiX util extension 5.0.2 could not be installed. Run: '$Wix' extension add -g WixToolset.Util.wixext/5.0.2"
     }
-    & $Wix build $wxs $payloadWxs -o $output -arch x64 -ext 'WixToolset.Util.wixext/5.0.2' -d 'ExplicitPayload=1' -d "Version=$msiVersion" -d "FullVersion=$Version" -d "PayloadDir=$payload" -d "IconPath=$icon" -pdbtype none
+    & $Wix build $wxs $payloadWxs -o $built -arch x64 -ext 'WixToolset.Util.wixext/5.0.2' -d 'ExplicitPayload=1' -d "Version=$msiVersion" -d "FullVersion=$Version" -d "PayloadDir=$stagedPayload" -d "IconPath=$stagedIcon" -pdbtype none
     if ($LASTEXITCODE -ne 0) { throw "WiX build failed with exit code $LASTEXITCODE." }
-    if (-not (Test-Path -LiteralPath $output -PathType Leaf) -or (Get-Item -LiteralPath $output).Length -eq 0) {
+    if (-not (Test-Path -LiteralPath $built -PathType Leaf) -or (Get-Item -LiteralPath $built).Length -eq 0) {
         throw "Installer '$output' was not created."
     }
+    Copy-Item -LiteralPath $built -Destination $output -Force
 } finally {
     if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
