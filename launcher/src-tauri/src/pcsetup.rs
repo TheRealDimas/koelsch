@@ -458,7 +458,7 @@ pub(crate) fn check_preset(facts: &Facts, console: &str, texture: &str) -> Optio
 const GAME_FILES: &[(&str, &str)] = &[
     (
         "appdata0.rpf",
-        "appdata0.rpf next to game_scarlett_master.exe",
+        "Game archive next to the game executable",
     ),
     (
         "data/ttdb/graphics/ttdb_graphics.ttpf",

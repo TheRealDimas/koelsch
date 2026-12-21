@@ -17,7 +17,8 @@
   gap: 8px;
 }
 
-.title-actions {
+.title-actions,
+.title-folder-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -109,11 +110,11 @@
   flex-wrap: wrap;
 }
 
-/* The progress panel, console, and report can be taller than the pane together.
-   Scroll the page instead of shrinking the console below its contents, which
-   lets the log surface and footer paint over the report. The shell keeps its
-   content height, and the surface uses a fixed basis that grows into spare
-   space, so wrapped toolbar or footer rows never collide with the report. */
+/* The progress panel, console, and compatibility report can be taller than the
+   pane together. Scroll the logs page instead of clipping the report or
+   shrinking the console below its contents. The shell keeps its content
+   height, and the surface uses a fixed basis that grows into spare space, so
+   wrapped toolbar or footer rows never collide with the report. */
 .logs-page {
   display: flex;
   flex-direction: column;
@@ -135,12 +136,9 @@
   display: none;
 }
 
-/* Two classes so this scroll container beats the later `.quick-card { overflow: visible }` rule. */
+/* Show every report check. The Logs page scrolls as one surface. */
 .quick-card.compatibility-report {
-  flex: 0 0 40%;
-  min-height: 180px;
-  overflow-x: hidden;
-  overflow-y: auto;
+  flex: 0 0 auto;
   padding-bottom: 14px;
 }
 

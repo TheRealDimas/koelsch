@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Config, GAME_EXE};
 
 pub(crate) const PRIMARY_TITLE: &str = "7952987A";
-pub(crate) const PRIMARY_NAME: &str = "Grand Theft Auto VI";
+pub(crate) const PRIMARY_NAME: &str = "Xbox Series Title";
 pub(crate) const TITLE_ID_ENV: &str = "KOELSCH_TITLE_ID";
 pub(crate) const TITLE_MODS_ENV: &str = "KOELSCH_TITLE_MODS_DIR";
 pub(crate) const VFS_DIRS_ENV: &str = "KOELSCH_VFS_DIRS";

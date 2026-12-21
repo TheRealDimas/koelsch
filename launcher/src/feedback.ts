@@ -77,18 +77,21 @@ function updateSyncPill(): void {
   pill.classList.remove('is-error')
   pill.hidden = state.tab === 'Play' && !state.savingCount && !state.saveFlashText
   if (pill.hidden) return
-  if (state.savingCount > 0) {
-    pill.classList.add('is-busy')
-    pill.innerHTML = `<span class="dot live"></span><span>${tx('Saving…')}</span>`
-  } else if (state.saveFlashText) {
-    pill.classList.remove('is-busy')
-    pill.innerHTML = `<span class="dot ok"></span><span>${tx('Saved')}</span>`
-  } else {
-    pill.classList.remove('is-busy')
-    pill.innerHTML = `<span class="dot ok"></span><span>${tx('Auto-saved')}</span>`
-  }
-  pill.classList.toggle('is-flash', state.savingCount === 0 && !!state.saveFlashText)
-  pill.title = state.saveFlashText || t('Changes save automatically')
+  const mode = state.savingCount > 0 ? 'busy' : state.saveFlashText ? 'flash' : 'idle'
+  const html = mode === 'busy'
+    ? `<span class="dot live"></span><span>${tx('Saving…')}</span>`
+    : mode === 'flash'
+      ? `<span class="dot ok"></span><span>${tx('Saved')}</span>`
+      : `<span class="dot ok"></span><span>${tx('Auto-saved')}</span>`
+  const title = state.saveFlashText || t('Changes save automatically')
+  // A visible status must not rewrite the same live region on every chrome refresh.
+  const memory = pill as HTMLElement & { syncMode?: string }
+  if (memory.syncMode === mode && pill.title === title && pill.innerHTML === html) return
+  pill.classList.toggle('is-busy', mode === 'busy')
+  pill.classList.toggle('is-flash', mode === 'flash')
+  pill.title = title
+  pill.innerHTML = html
+  memory.syncMode = mode
 }
 
 // A second click while "Copied" is showing must restore the original label, not "Copied".

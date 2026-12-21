@@ -141,7 +141,6 @@
 /* The global keyboard legend rule forces LTR. Let logical insets follow
    the search field instead, including in Arabic. */
 html[dir="rtl"] #pane .settings-tools .search-wrap kbd { direction: inherit; }
-.settings-tools .sync-pill:not(.is-flash, .is-busy, .is-error) { visibility: hidden; }
 .settings-group .callout { border-inline-start: none; }
 .settings-shell { container-type: inline-size; }
 @container (max-width: 635px) {

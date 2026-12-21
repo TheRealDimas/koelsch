@@ -15,7 +15,7 @@ The launcher is built into <TargetDir>\launcher.
 Packages existing builds. Both must carry a build ID of the current commit, from the same run
 of this script.
 .PARAMETER SkipInstaller
-Builds only portable packages and removes any previous MSI installer from dist.
+Builds only portable packages and removes any previous MSI installer and Setup.exe bootstrapper from dist.
 .PARAMETER WithLinux
 Also package koelsch-linux-x86_64.tar.gz for Wine or Proton using Python 3.10+ on PATH.
 Omitting this switch removes any previous Linux archive from dist.
@@ -198,6 +198,17 @@ if ($version -cnotmatch '^\d+\.\d+\.\d+(?:-(?:beta|rc)(?:\.\d+)?)?$' -or $mismat
 # Resolve the installer tool before the long build: a missing WiX should fail now,
 # not after the fat-LTO link and shader pass (the pnpm check below does the same).
 $wix = if (-not $SkipInstaller) { Find-Wix } else { $null }
+$setupWrapper = Join-Path $PSScriptRoot 'setup-wrapper.rs'
+$rustc = $null
+if ($wix) {
+    if (-not (Test-Path -LiteralPath $setupWrapper -PathType Leaf)) {
+        throw "Missing installer bootstrapper source '$setupWrapper'."
+    }
+    $rustcCommand = Get-Command -Name rustc.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $rustcCommand) { throw 'rustc.exe is needed to build the KOELSCH-Setup.exe bootstrapper.' }
+    $rustc = $rustcCommand.Source
+}
 if ($BuildId -and $BuildId -cnotmatch ('^' + $commit.Substring(0, 12) + '-[0-9]{14}$')) {
     throw 'BuildId must match the current commit and a 14-digit UTC timestamp.'
 }
@@ -368,6 +379,7 @@ foreach ($source in $sources) {
 $package = 'koelsch-win64'
 $zipName = "$package.zip"
 $setupName = 'KOELSCH-Setup.msi'
+$bootstrapperName = 'KOELSCH-Setup.exe'
 $linuxName = 'koelsch-linux-x86_64.tar.gz'
 $dist = Join-Path $repo 'dist'
 # Crash diagnostics use the external PDBs; keep them beside the release files
@@ -394,7 +406,7 @@ $rootFiles = @('koelsch.exe', 'koelsch-launcher.exe', 'LICENSE', 'README.md', 'C
 $subfolders = @{
     'linux' = '^((setup|run|common)\.sh|README\.md)$'
     'scripts' = '^get-runtimes\.ps1$'
-    'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS|unifrakturcook-OFL)\.txt$'
+    'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS|unifrakturcook-OFL|Archivo-OFL)\.txt$'
     'shader-replace' = '^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs)$'
 }
 $copies = [ordered]@{
@@ -410,6 +422,7 @@ $copies = [ordered]@{
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'
     'licenses/unifrakturcook-OFL.txt' = 'launcher\src\fonts\unifrakturcook-OFL.txt'
+    'licenses/Archivo-OFL.txt' = 'crates\larp-overlay\assets\OFL.txt'
 }
 
 # A release folder where someone installed runtimes or copied personal data is in use.
@@ -503,6 +516,7 @@ try {
     $sumLines.Add("$exeHash  koelsch.exe")
 
     $setup = $null
+    $bootstrapper = $null
     if ($wix) {
         $setupScript = Join-Path $PSScriptRoot 'build-installer.ps1'
         $icon = Join-Path $launcherDir 'src-tauri\icons\icon.ico'
@@ -515,6 +529,15 @@ try {
         }
         $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
         $sumLines.Add("$setupHash  $setupName")
+        $bootstrapper = Join-Path $stage $bootstrapperName
+        Invoke-Build $repo @{ KOELSCH_SETUP_MSI = $setup } {
+            & $rustc --edition=2021 --crate-name koelsch_setup -O -C panic=abort -C strip=symbols -C target-cpu=x86-64-v3 $setupWrapper -o $bootstrapper
+        }
+        if (-not (Test-Path -LiteralPath $bootstrapper -PathType Leaf) -or (Get-Item -LiteralPath $bootstrapper).Length -lt 1MB) {
+            throw "Setup bootstrapper '$bootstrapper' is missing or unexpectedly small."
+        }
+        $bootstrapperHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bootstrapper).Hash.ToLowerInvariant()
+        $sumLines.Add("$bootstrapperHash  $bootstrapperName")
     }
 
     if ($WithLinux) {
@@ -533,10 +556,10 @@ try {
 
     if (Test-Path -LiteralPath $release) { [IO.Directory]::Move($release, $backup) }
     try {
-        # A locked old installer must stop a portable-only release before the new
-        # folder or zip appears. File.Delete is a no-op when no installer exists.
-        if ($SkipInstaller) { [IO.File]::Delete((Join-Path $dist $setupName)) }
-        [IO.File]::Delete((Join-Path $dist 'KOELSCH-Setup.exe'))
+        # A locked old installer or bootstrapper must stop the release before the
+        # new folder or zip appears. File.Delete is a no-op when neither exists.
+        [IO.File]::Delete((Join-Path $dist $setupName))
+        [IO.File]::Delete((Join-Path $dist $bootstrapperName))
         if (-not $WithLinux) { [IO.File]::Delete((Join-Path $dist $linuxName)) }
         [IO.Directory]::Move($payload, $release)
     } catch {
@@ -547,6 +570,7 @@ try {
     Move-Item -LiteralPath (Join-Path $stage 'koelsch.exe') -Destination (Join-Path $dist 'koelsch.exe') -Force
     if ($setup) {
         Move-Item -LiteralPath $setup -Destination (Join-Path $dist $setupName) -Force
+        Move-Item -LiteralPath $bootstrapper -Destination (Join-Path $dist $bootstrapperName) -Force
     }
     if ($WithLinux) {
         Move-Item -LiteralPath $linuxArchive -Destination (Join-Path $dist $linuxName) -Force
@@ -564,6 +588,6 @@ try {
     }
 }
 
-$installerNote = if ($wix) { ", $(Join-Path $dist $setupName)" } else { '' }
+$installerNote = if ($wix) { ", $(Join-Path $dist $bootstrapperName), $(Join-Path $dist $setupName)" } else { '' }
 $linuxNote = if ($WithLinux) { ", $(Join-Path $dist $linuxName)" } else { '' }
 Write-Host "Wrote $(Join-Path $dist $zipName)$installerNote$linuxNote and SHA256SUMS.txt: v$version, build $buildId ($($shaderFiles.Count) shader files)."

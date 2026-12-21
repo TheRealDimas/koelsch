@@ -1,5 +1,4 @@
-//! The performance advisor: what limits the frame rate now (the `Limiter:`
-//! row of the performance panel, F9, and of the settings menu, F10), and
+//! The performance advisor: what limits the frame rate now in F9 and F10, and
 //! alerts in the middle of the top of the picture for problems the player
 //! can fix: the card's memory full, the PC's memory (RAM and pagefile) or
 //! the shared GPU memory nearly gone, and a large pipeline backlog in the
@@ -8,16 +7,15 @@
 //! Adapted conceptually from TrustNo1/Darner at revision `04007a3`,
 //! `crates/darner-gpu/src/overlay/display.rs` (GPL-3.0-or-later): naming
 //! the frame's limiter from the GPU's busy share, the frame cap and memory
-//! pressure, with the setting that helps. Rewritten for VODKA's overlay
+//! pressure, with the setting that helps. Rewritten for KOELSCH's overlay
 //! and figures; this file is distributed under GPL-3.0-or-later like the
-//! rest of VODKA.
+//! rest of KOELSCH.
 //!
 //! Cost: a present adds one relaxed counter ([`frame`], by
 //! `super::perf::frame`). A worker thread, started from the frame line's
 //! once-a-second call (`super::perf::second`), samples every [`TICK`]
-//! while frames are presented and every [`LIVE_TICK`] while F9 or F10
-//! shows: the system's memory figures and the layer's own atomics, never on
-//! the recording threads. Healthy with
+//! while frames are presented: the system's memory figures and the
+//! layer's own atomics, never on the recording threads. Healthy with
 //! `perf_alerts = auto` (the default) nothing is shown, so the present
 //! still reads one flag. An alert shows only after its problem lasted
 //! [`SUSTAIN`] ([`SHADERS_SUSTAIN`] for pending pipelines) and clears
@@ -29,7 +27,7 @@
 //! Full memory and a pipeline backlog count as problems only when they hurt: a
 //! card nearly full or a few pipelines queued while the frames keep to
 //! the cap (or to [`UNCAPPED_IMPAIRED`] without one) raise nothing, and
-//! the limiter stays `FPS cap`. Only the card past its budget (Windows
+//! the limiter still shows the cap. Only the card past its budget (Windows
 //! moving the rest into shared GPU memory), the layer's streaming
 //! pressure past its target, low RAM and pagefile, or a flood of
 //! pipelines are problems whatever the frame rate. Ordinary CPU-bound,
@@ -43,7 +41,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::{Band, Panel, Row, Span, Tone};
+use larp_overlay::{KeyHint, Limiter, Notice};
+
 use crate::console::Console;
 
 const VRAM_MODEL: &str = include_str!("../../../../launcher/src/vram-model.json");
@@ -52,13 +51,11 @@ pub(crate) mod vram;
 
 /// The key that dismisses an alert, as its text says. F8 is taken by the
 /// vehicle auto-center cycle (`larp_hle` mnk) and, in diagnostics builds,
-/// by the pass recorder; F5, F6, F7, F9 and F10 are VODKA's too.
+/// by the pass recorder; F5, F6, F7, F9 and F10 are KOELSCH's too.
 pub const DISMISS_KEY: &str = "F11";
 
-/// How often the worker samples and decides with no watcher.
+/// How often the worker samples and decides.
 pub const TICK: Duration = Duration::from_millis(500);
-/// How often the worker refreshes the limiter while F9 or F10 watches it.
-pub const LIVE_TICK: Duration = Duration::from_millis(100);
 /// A memory problem lasts this long before its alert shows.
 pub const SUSTAIN: Duration = Duration::from_secs(5);
 /// A large pipeline backlog lasts this long before its alert shows.
@@ -89,26 +86,15 @@ const HEAVY_COMPILE: u64 = 10;
 const FLOOD_COMPILE: u64 = 20;
 /// The GPU's busy share (percent) from which it is the limit.
 const GPU_BOUND_BUSY: f32 = 85.0;
-/// The share of the frame cap at which the cap is the limit.
+/// The share of the frame cap that confirms the cap is the limit.
 const CAP_SHARE: f32 = 0.95;
 /// The share of the frame cap under which capped frames suffer.
 const CAP_IMPAIRED: f32 = 0.90;
 /// Frames a second under which frames without a cap suffer.
 pub const UNCAPPED_IMPAIRED: f32 = 45.0;
-/// The highest cap F10's `Frame-rate cap` offers (`larp_game` settings'
+/// The highest cap F10's `Frame rate limit` offers (`larp_game` settings'
 /// `frame_rate` choices): at it, raising the cap is no advice.
 pub const HIGHEST_CAP: u32 = 60;
-
-/// Columns of the alert banner and of the `always` limiter bar.
-pub(super) const ALERT_COLUMNS: u16 = 84;
-/// Where the summary starts in the bar, after `Limiter:`.
-const BAR_VALUE_AT: u16 = 9;
-/// The longest summary ([`Diagnosis::summary`]), figures up to 9999 GB:
-/// what the settings menu's row holds after its `Limiter:` label.
-pub const SUMMARY_MOST: usize = 66;
-/// The longest `Why` or `Fix` line in F9: 30 columns less the label and its gap.
-pub const LIMITER_DETAIL_MOST: usize = 26;
-const BAR_COLUMNS: u16 = BAR_VALUE_AT + SUMMARY_MOST as u16;
 
 /// `perf_alerts`: when the advisor shows anything outside F9 and F10.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +165,24 @@ pub struct Usage {
 }
 
 impl Usage {
+    fn figure(self) -> String {
+        format!("{:.1} of {:.1} GB", gb(self.used), gb(self.budget))
+    }
+
+    fn from_group([budget, used]: [u64; 2]) -> Option<Self> {
+        (budget != 0).then_some(Self { budget, used })
+    }
+
+    fn observed_fit(self) -> &'static str {
+        if self.used >= self.budget {
+            "over"
+        } else if self.budget - self.used <= (vram::model().margin((self.budget >> 20) as i64) as u64) << 20 {
+            "tight"
+        } else {
+            "fits"
+        }
+    }
+
     fn share_at_least(self, share: f64) -> bool {
         self.used as f64 >= self.budget as f64 * share
     }
@@ -209,10 +213,7 @@ pub struct AdvisorSample {
     pub neural_rendering: bool,
     pub ray_reconstruction: bool,
     pub frame_generation: bool,
-    /// Frame Warp is on.
-    pub frame_warp: bool,
-    /// The title's output size, when known.
-    pub resolution: Option<(u32, u32)>,
+    pub upscaling: bool,
 }
 
 /// Whether the frame rate suffers: under 90% of the cap, or without one
@@ -263,8 +264,8 @@ pub enum GpuFix {
     NeuralRendering,
     /// Frame generation is off: it multiplies what is shown.
     FrameGeneration,
-    /// Both as they are: a lighter render.
-    Resolution,
+    EnableUpscaling,
+    UpscalingMode,
 }
 
 /// Which settings can free VRAM in the current configuration.
@@ -272,11 +273,25 @@ pub enum GpuFix {
 pub enum VramFix {
     NeuralRendering,
     RayReconstruction,
+    EnableUpscaling,
     TextureDetail,
 }
 
+impl VramFix {
+    fn advice(self) -> &'static str {
+        match self {
+            Self::NeuralRendering => "Turn off Neural Rendering or lower the texture quality",
+            Self::RayReconstruction => "Turn off Ray Reconstruction or lower the texture quality",
+            Self::EnableUpscaling => "Turn on upscaling or lower the texture quality",
+            Self::TextureDetail => "Lower the texture quality or upscaling mode",
+        }
+    }
+}
+
 fn vram_fix(s: &AdvisorSample) -> VramFix {
-    if s.neural_rendering {
+    if !s.upscaling {
+        VramFix::EnableUpscaling
+    } else if s.neural_rendering {
         VramFix::NeuralRendering
     } else if s.ray_reconstruction {
         VramFix::RayReconstruction
@@ -297,7 +312,7 @@ pub enum Diagnosis {
     CompilingShaders { left: u64 },
     FrameCap { cap: u32 },
     GpuBound { busy: f32, fix: GpuFix },
-    CpuBound { busy: f32, frame_generation: bool },
+    CpuBound { busy: f32, frame_generation: bool, upscaling: bool },
 }
 
 /// Classifies `s`: the card's memory, then the PC's, then pending pipelines,
@@ -324,17 +339,40 @@ pub fn diagnose(s: &AdvisorSample) -> Diagnosis {
         return Diagnosis::Measuring;
     };
     if busy >= GPU_BOUND_BUSY {
-        let fix = if s.neural_rendering {
+        let fix = if !s.upscaling {
+            GpuFix::EnableUpscaling
+        } else if s.neural_rendering {
             GpuFix::NeuralRendering
         } else if !s.frame_generation {
             GpuFix::FrameGeneration
         } else {
-            GpuFix::Resolution
+            GpuFix::UpscalingMode
         };
         Diagnosis::GpuBound { busy, fix }
     } else {
-        Diagnosis::CpuBound { busy, frame_generation: s.frame_generation }
+        Diagnosis::CpuBound { busy, frame_generation: s.frame_generation, upscaling: s.upscaling }
     }
+}
+
+/// The advisor counts whole game frames every half second. Even 19 frames
+/// in 501 ms fall just below 95% of a 40 FPS cap. Allow one healthy dip
+/// after a confirmed cap, without carrying that grace into the next tick.
+fn live_diagnosis(s: &AdvisorSample, previous_cap: &mut Option<u32>) -> Diagnosis {
+    let previous = previous_cap.take();
+    let diagnosis = diagnose(s);
+    match diagnosis {
+        Diagnosis::FrameCap { cap } => *previous_cap = Some(cap),
+        Diagnosis::CpuBound { .. } | Diagnosis::GpuBound { .. } => {
+            if let Some(cap) = previous
+                && s.cap == Some(cap)
+                && s.fps.is_some_and(|fps| fps >= cap as f32 * CAP_IMPAIRED)
+            {
+                return Diagnosis::FrameCap { cap };
+            }
+        }
+        _ => {}
+    }
+    diagnosis
 }
 
 fn gb(bytes: u64) -> f64 {
@@ -385,6 +423,24 @@ fn architecture(adapter: &str) -> &'static str {
     "unknown"
 }
 
+// Keep both classifications and the logged numbers on a single sample.
+#[derive(Debug, PartialEq)]
+struct FitFields {
+    config_fit: &'static str,
+    observed_fit: &'static str,
+    budget_gb: f64,
+    used_gb: f64,
+}
+
+fn fit_fields(config: Option<&Config>, usage: Usage, arch: &str) -> FitFields {
+    FitFields {
+        config_fit: config.map_or("unknown", |c| c.fit(usage.budget, arch)),
+        observed_fit: usage.observed_fit(),
+        budget_gb: gb(usage.budget),
+        used_gb: gb(usage.used),
+    }
+}
+
 /// Approximate working set for log triage only. The alert itself still
 /// depends on sustained, measured pressure.
 #[derive(Default)]
@@ -408,6 +464,9 @@ impl Config {
             settings.frame_generator = "xess".into();
             each
         } else {
+            if let Some(generator) = crate::dlssfg::running() {
+                settings.frame_generator = generator.name().to_ascii_lowercase();
+            }
             crate::dlssfg::generated_each() + 1
         };
         Some(Self {
@@ -428,12 +487,7 @@ impl Config {
         s.console = if self.console == Console::SeriesX { "series-x" } else { "series-s" }.into();
         s.resolution = format!("{}x{}", self.output.0, self.output.1);
         if s.upscaler.is_empty() { s.upscaler = "default".into(); }
-        if s.upscaler_mode.is_empty() { s.upscaler_mode = "default".into(); }
-        if s.scaling_mode.is_empty() { s.scaling_mode = "default".into(); }
-        if s.dlss_preset.is_empty() { s.dlss_preset = "default".into(); }
         if s.dlss_int8.is_empty() { s.dlss_int8 = "off".into(); }
-        if s.frame_generator.is_empty() { s.frame_generator = "default".into(); }
-        if s.texture_detail.is_empty() { s.texture_detail = "default".into(); }
         // Use live feature state for log triage. The last-run record keeps
         // the running settings so the launcher can compare like with like.
         s.ray_reconstruction = if self.rr { "on" } else { "off" }.into();
@@ -464,7 +518,7 @@ impl Config {
         !self.rr && matches!(arch, "turing" | "ampere") && matches!(self.preset.as_deref(), Some("M" | "L"))
     }
 
-    fn log(&self, budget: u64, arch: &str) {
+    fn log(&self, usage: Usage, arch: &str) {
         let console = if self.console == Console::SeriesX { "series_x" } else { "series_s" };
         let (w, h) = self.output;
         let mut features = vec![console.to_owned(), format!("{w}x{h}")];
@@ -486,24 +540,29 @@ impl Config {
         if self.heavy_preset(arch) {
             features.push("heavy_compute".into());
         }
+        let FitFields { config_fit, observed_fit, budget_gb, used_gb } = fit_fields(Some(self), usage, arch);
         tracing::info!(
-            config_fit = %self.fit(budget, arch), est_gb = format_args!("{:.2}", self.estimate_mib(budget, arch) as f64 / 1024.0),
-            budget_gb = format_args!("{:.2}", gb(budget)), %arch,
+            %config_fit, est_gb = format_args!("{:.2}", self.estimate_mib(usage.budget, arch) as f64 / 1024.0),
+            budget_gb = format_args!("{budget_gb:.2}"), %arch,
+            observed_fit, used_gb = format_args!("{used_gb:.2}"),
             features = format_args!("[{}]", features.join(",")), "performance advisor: configuration estimate"
         );
     }
 }
 
-fn current_fit() -> Option<(Config, u64, &'static str)> {
+fn current_fit() -> Option<(Config, Usage, &'static str)> {
     let config = Config::current()?;
-    let budget = crate::cardmem::fresh_figures()?.budget;
+    let crate::cardmem::Figures { used, budget, .. } = crate::cardmem::fresh_figures()?;
     if budget == 0 {
         return None;
     }
-    let arch = crate::host::host()
+    Some((config, Usage { used, budget }, current_arch()))
+}
+
+fn current_arch() -> &'static str {
+    crate::host::host()
         .and_then(|h| h.nr_adapter())
-        .map_or("unknown", |desc| architecture(&String::from_utf16_lossy(&desc.Description)));
-    Some((config, budget, arch))
+        .map_or("unknown", |desc| architecture(&String::from_utf16_lossy(&desc.Description)))
 }
 
 // Let frame generation, neural rendering and the in-world budget settle.
@@ -512,167 +571,54 @@ fn ready_to_stamp(world: Option<Duration>) -> bool {
 }
 
 impl Diagnosis {
-    /// The `Limiter:` row's text, at most [`SUMMARY_MOST`] characters.
-    pub fn summary(&self) -> String {
-        match *self {
-            Diagnosis::Measuring => "measuring...".into(),
-            Diagnosis::VramFull { usage, fix } => {
-                let fix = match fix {
-                    VramFix::NeuralRendering => "turn off NR or Texture detail",
-                    VramFix::RayReconstruction => "lower Texture detail or RR",
-                    VramFix::TextureDetail => "lower Texture detail or DLSS",
-                };
-                match usage {
-                    Some(u) => format!("VRAM FULL ({:.1}/{:.1} GB) - {fix}", gb(u.used), gb(u.budget)),
-                    None => format!("VRAM FULL - {fix}"),
-                }
+    /// The same advice in F9, F10 and the limiter bar.
+    pub fn limiter(&self) -> Option<Limiter> {
+        let (headline, figure, tip) = match *self {
+            Self::Measuring => return None,
+            Self::VramFull { usage, fix } => ("VRAM is full".into(), usage.map(Usage::figure), fix.advice()),
+            Self::LowMemory { left, shared } => {
+                let what = if shared { "Shared GPU memory is low" } else { "System memory is low" };
+                (what.into(), Some(format!("{:.1} GB left", gb(left))), "Close background apps")
             }
-            Diagnosis::LowMemory { left, shared: false } => {
-                format!("LOW MEMORY ({:.1} GB left) - close background apps", gb(left))
-            }
-            Diagnosis::LowMemory { left, shared: true } => {
-                format!("LOW MEMORY ({:.1} GB shared GPU left) - close background apps", gb(left))
-            }
-            Diagnosis::CompilingShaders { left } => format!("Preparing pipelines ({left} left)"),
-            Diagnosis::FrameCap { cap } if cap >= HIGHEST_CAP => {
-                format!("Capped at {cap} FPS (F10 -> Frame-rate cap)")
-            }
-            Diagnosis::FrameCap { cap } => format!("FPS cap ({cap} FPS) - raise cap in F10"),
-            Diagnosis::GpuBound { busy, fix } => {
-                let fix = match fix {
-                    GpuFix::NeuralRendering => "turn off Neural Rendering or lower DLSS mode",
-                    GpuFix::FrameGeneration => "enable Frame Gen or lower DLSS mode",
-                    GpuFix::Resolution => "lower DLSS mode or resolution",
-                };
-                format!("GPU ({busy:.0}% busy) - {fix}")
-            }
-            Diagnosis::CpuBound { busy, frame_generation } => {
-                let fix = if frame_generation {
-                    "close background apps (graphics won't help)"
+            Self::CompilingShaders { left } => (
+                "Preparing shaders".into(),
+                Some(format!("{} left", larp_overlay::count(left))),
+                "Stutters should ease when this finishes",
+            ),
+            Self::FrameCap { cap } => {
+                let tip = if cap < HIGHEST_CAP {
+                    "Raise the frame rate limit in F10"
                 } else {
-                    "enable Frame Gen (lower graphics won't help)"
+                    "F10 has no higher frame rate limit"
                 };
-                format!("CPU (GPU {busy:.0}% busy) - {fix}")
+                (format!("Capped at {cap} FPS"), None, tip)
             }
-        }
-    }
-
-    /// The figure for the performance panel's `limiter` row, at most 21
-    /// characters.
-    pub fn short(&self) -> String {
-        match *self {
-            Diagnosis::Measuring => "-".into(),
-            Diagnosis::VramFull { usage: Some(u), .. } => format!("VRAM {:.1}/{:.1} GB", gb(u.used), gb(u.budget)),
-            Diagnosis::VramFull { usage: None, .. } => "VRAM full".into(),
-            Diagnosis::LowMemory { left, shared: false } => format!("RAM {:.1} GB left", gb(left)),
-            Diagnosis::LowMemory { left, shared: true } => format!("shared {:.1} GB left", gb(left)),
-            Diagnosis::CompilingShaders { left } if left > 999_999 => "999k+ pipelines left".into(),
-            Diagnosis::CompilingShaders { left } => format!("{left} pipelines left"),
-            Diagnosis::FrameCap { cap } => format!("FPS cap {cap}"),
-            Diagnosis::GpuBound { busy, .. } => format!("GPU {busy:.0}% busy"),
-            Diagnosis::CpuBound { busy, .. } => format!("CPU (GPU {busy:.0}%)"),
-        }
-    }
-
-    /// Why the limiter is here: short lines for the F9 panel, each at most
-    /// [`LIMITER_DETAIL_MOST`] characters.
-    pub fn why(&self, sample: Option<&AdvisorSample>) -> Vec<&'static str> {
-        match *self {
-            Diagnosis::Measuring => Vec::new(),
-            Diagnosis::VramFull { .. } => vec!["settings use too much VRAM"],
-            Diagnosis::LowMemory { shared: false, .. } => vec!["RAM + pagefile are low"],
-            Diagnosis::LowMemory { shared: true, .. } => vec!["shared GPU memory is low"],
-            Diagnosis::CompilingShaders { .. } => vec!["pipelines are compiling"],
-            Diagnosis::FrameCap { .. } => vec!["FPS cap is active"],
-            Diagnosis::CpuBound { frame_generation: true, .. } => vec!["CPU limit with Frame Gen"],
-            Diagnosis::CpuBound { frame_generation: false, .. } => vec!["CPU is the limit, not GPU"],
-            Diagnosis::GpuBound { fix, .. } => {
-                let mut why = Vec::new();
-                if let Some(s) = sample {
-                    if s.neural_rendering {
-                        why.push("Neural Rendering is on");
-                    }
-                    if s.ray_reconstruction {
-                        why.push("Ray Reconstruction is on");
-                    }
-                    if s.frame_generation {
-                        why.push("Frame Gen adds GPU work");
-                    }
-                    if let Some((w, h)) = s.resolution {
-                        if w >= 3840 && h >= 2160 {
-                            why.push("4K output is heavy");
-                        } else if w >= 2560 && h >= 1440 {
-                            why.push("1440p output is heavy");
-                        }
-                    }
-                    if s.frame_warp {
-                        why.push("Frame Warp is on");
-                    }
-                }
-                if why.is_empty() {
-                    why.push(match fix {
-                        GpuFix::NeuralRendering => "Neural Rendering is on",
-                        GpuFix::FrameGeneration => "Frame Gen is off",
-                        GpuFix::Resolution => "high graphics settings",
-                    });
-                }
-                why.truncate(2);
-                why
+            Self::GpuBound { busy, fix } => {
+                let tip = match fix {
+                    GpuFix::NeuralRendering => "Turn off Neural Rendering or lower the upscaling mode",
+                    GpuFix::FrameGeneration => "Turn on frame generation or lower the upscaling mode",
+                    GpuFix::EnableUpscaling => "Turn on upscaling",
+                    GpuFix::UpscalingMode => "Lower the upscaling mode",
+                };
+                ("GPU is the limit".into(), Some(format!("{busy:.0}% busy")), tip)
             }
-        }
-    }
-
-    /// How to reduce the load for more performance: short lines for the F9
-    /// panel, each at most [`LIMITER_DETAIL_MOST`] characters.
-    pub fn reduce(&self, sample: Option<&AdvisorSample>) -> Vec<&'static str> {
-        match *self {
-            Diagnosis::Measuring => Vec::new(),
-            Diagnosis::VramFull { fix, .. } => match fix {
-                VramFix::NeuralRendering => vec!["off Neural Rendering", "lower Texture detail/DLSS"],
-                VramFix::RayReconstruction => vec!["off Ray Reconstruction", "or lower Texture detail"],
-                VramFix::TextureDetail => vec!["lower Texture detail", "or lower DLSS/resolution"],
-            },
-            Diagnosis::LowMemory { .. } => vec!["close background apps", "or free disk space"],
-            Diagnosis::CompilingShaders { .. } => vec!["wait; clears by itself"],
-            Diagnosis::FrameCap { cap } if cap >= HIGHEST_CAP => vec!["no higher cap in F10"],
-            Diagnosis::FrameCap { .. } => vec!["raise the cap in F10"],
-            Diagnosis::GpuBound { fix: GpuFix::NeuralRendering, .. } => {
-                vec!["off Neural Rendering", "or lower DLSS mode"]
-            }
-            Diagnosis::GpuBound { fix: GpuFix::FrameGeneration, .. } => {
-                vec!["enable Frame Gen", "if offered, or lower DLSS"]
-            }
-            Diagnosis::GpuBound { fix: GpuFix::Resolution, .. } => {
-                if sample.is_some_and(|s| s.ray_reconstruction) {
-                    vec!["lower DLSS or resolution", "or off Ray Reconstruction"]
-                } else if sample.is_some_and(|s| s.frame_warp) {
-                    vec!["lower DLSS or resolution", "or turn off Frame Warp"]
+            Self::CpuBound { busy, frame_generation, upscaling } => {
+                let tip = if frame_generation {
+                    "Close background apps. Lower graphics won't help"
+                } else if !upscaling {
+                    "Turn on upscaling, then frame generation"
                 } else {
-                    vec!["lower DLSS or resolution"]
-                }
+                    "Turn on frame generation. Lower graphics won't help"
+                };
+                ("CPU is the limit".into(), Some(format!("GPU {busy:.0}% busy")), tip)
             }
-            Diagnosis::CpuBound { frame_generation: true, .. } => {
-                vec!["close background apps", "lower graphics won't help"]
-            }
-            Diagnosis::CpuBound { frame_generation: false, .. } => {
-                vec!["enable Frame Gen", "if offered; or close apps"]
-            }
-        }
+        };
+        Some(Limiter { headline, figure, tip: Some(tip.into()), urgent: self.is_memory() })
     }
 
     /// A memory problem: the performance panel shows it even when small.
     pub fn is_memory(&self) -> bool {
         matches!(self, Diagnosis::VramFull { .. } | Diagnosis::LowMemory { .. })
-    }
-
-    /// The colour the limiter is said in.
-    pub fn tone(&self) -> Tone {
-        match self {
-            Diagnosis::Measuring => Tone::Dim,
-            Diagnosis::VramFull { .. } | Diagnosis::LowMemory { .. } => Tone::Rgb(super::danger_rgb()),
-            Diagnosis::CompilingShaders { .. } => Tone::Fixed,
-            Diagnosis::FrameCap { .. } | Diagnosis::GpuBound { .. } | Diagnosis::CpuBound { .. } => Tone::Value,
-        }
     }
 }
 
@@ -683,16 +629,9 @@ pub enum AlertKind {
     Memory = 1,
     SharedMemory = 2,
     Shaders = 3,
-    IntelRebar = 4,
 }
 
-const KINDS: [AlertKind; 5] = [
-    AlertKind::Vram,
-    AlertKind::Memory,
-    AlertKind::SharedMemory,
-    AlertKind::Shaders,
-    AlertKind::IntelRebar,
-];
+const KINDS: [AlertKind; 4] = [AlertKind::Vram, AlertKind::Memory, AlertKind::SharedMemory, AlertKind::Shaders];
 
 impl AlertKind {
     fn sustain(self) -> Duration {
@@ -711,8 +650,6 @@ pub enum Cause {
     SharedFull { usage: Usage },
     /// Pipelines queued.
     Shaders { left: u64 },
-    /// Intel Arc Resizable BAR is disabled in firmware/driver.
-    IntelRebar,
 }
 
 /// Which alerts' problems `s` has, by [`AlertKind`], and their figures.
@@ -725,8 +662,7 @@ pub fn conditions(s: &AdvisorSample) -> [Option<Cause>; KINDS.len()] {
     let shared = shared_full(s).map(|usage| Cause::SharedFull { usage });
     let heavy = s.compiling >= FLOOD_COMPILE || (s.compiling >= HEAVY_COMPILE && impaired(s));
     let shaders = (!s.startup && heavy).then_some(Cause::Shaders { left: s.compiling });
-    let rebar = crate::intel::rebar_warning().then_some(Cause::IntelRebar);
-    [vram, memory, shared, shaders, rebar]
+    [vram, memory, shared, shaders]
 }
 
 /// One alert's problem over time.
@@ -863,118 +799,68 @@ impl Alerts {
 
     /// The banner for the top of the picture: the alert shown, with what
     /// raised it, else the limiter bar with `always`, else none.
-    pub fn banner(&self, mode: Mode, diagnosis: &Diagnosis) -> Option<Panel> {
+    pub fn banner(&self, mode: Mode, diagnosis: &Diagnosis) -> Option<Notice> {
         match (self.shown, mode) {
-            (Some(kind), _) => self.tracks[kind as usize].cause.map(alert_panel),
-            (None, Mode::Always) if !self.bar_hidden => Some(bar_panel(diagnosis)),
+            (Some(kind), _) => self.tracks[kind as usize].cause.map(Cause::warning),
+            (None, Mode::Always) if !self.bar_hidden => diagnosis.limiter().map(Notice::Limiter),
             _ => None,
         }
     }
 }
 
-/// The three lines of an alert: what is wrong, what helps, how to hide it.
-pub fn alert_lines(cause: Cause) -> [String; 3] {
-    const VRAM_EFFECT: &str = "FPS drops, stutters & slow/blurry textures";
-    const MEMORY_EFFECT: &str = "risk of heavy stutters or crash";
-    const MEMORY_FIX: &str = "Fix: Close browser/background apps, or free disk space for Windows pagefile";
-    let (what, fix) = match cause {
-        Cause::Vram { usage, fix } => (
-            match usage {
-                Some(u) => format!("VRAM NEARLY FULL ({:.1} / {:.1} GB) - {VRAM_EFFECT}", gb(u.used), gb(u.budget)),
-                None => format!("VRAM NEARLY FULL - {VRAM_EFFECT}"),
-            },
-            match fix {
-                VramFix::NeuralRendering => {
-                    "Fix: Press F10 -> turn off Neural Rendering, lower Texture detail, or lower DLSS"
-                }
-                VramFix::RayReconstruction => {
-                    "Fix: Press F10 -> lower Texture detail, turn off Ray Reconstruction, or DLSS"
-                }
-                VramFix::TextureDetail => {
-                    "Fix: Press F10 -> lower Texture detail, lower DLSS mode, or lower resolution"
-                }
-            },
-        ),
-        Cause::LowCommit { left } => {
-            (format!("LOW MEMORY ({:.1} GB RAM + pagefile left) - {MEMORY_EFFECT}", gb(left)), MEMORY_FIX)
-        }
-        Cause::SharedFull { usage } => (
-            format!(
-                "GPU SHARED MEMORY NEARLY FULL ({:.1} / {:.1} GB) - {MEMORY_EFFECT}",
-                gb(usage.used),
-                gb(usage.budget)
+impl Cause {
+    fn warning(self) -> Notice {
+        let (headline, detail) = match self {
+            Self::Vram { usage, fix } => {
+                let headline = match usage {
+                    Some(u) => format!("VRAM nearly full, {}", u.figure()),
+                    None => "VRAM nearly full".into(),
+                };
+                let detail = format!("FPS drops, stutters and blurry textures are likely. {}.", fix.advice());
+                (headline, detail)
+            }
+            Self::LowCommit { left } => (
+                format!("System memory is low, {:.1} GB left", gb(left)),
+                "The game may stutter or crash. Close background apps or free up disk space.".into(),
             ),
-            MEMORY_FIX,
-        ),
-        Cause::Shaders { left } => (
-            format!("PREPARING PIPELINES ({left} left) - brief stutters or pop-in possible"),
-            "Tip: The queue clears automatically. Shader Preparation may help on the next run.",
-        ),
-        Cause::IntelRebar => (
-            "INTEL ARC RESIZABLE BAR IS OFF - lower FPS and stutters in heavy scenes".to_owned(),
-            "Fix: Enable Resizable BAR in BIOS or Intel Graphics Software, then restart Windows",
-        ),
-    };
-    [what, fix.to_owned(), format!("{DISMISS_KEY} to dismiss  |  F10 -> HDR & FX -> Perf Alerts to disable")]
+            Self::SharedFull { usage } => (
+                format!("Shared GPU memory nearly full, {}", usage.figure()),
+                "The game may stutter or crash. Close background apps.".into(),
+            ),
+            Self::Shaders { left } => (
+                format!("Preparing shaders, {} left", larp_overlay::count(left)),
+                "The game may stutter or show objects late until the shaders are ready.".into(),
+            ),
+        };
+        let keys = vec![
+            KeyHint { keys: vec!["F10".into()], action: "Settings".into() },
+            KeyHint { keys: vec![DISMISS_KEY.into()], action: "Dismiss".into() },
+        ];
+        Notice::Warning { headline, detail, keys }
+    }
 }
 
-/// The alert's panel, for the overlay's top ([`super::show_alert`]).
-pub(super) fn alert_panel(cause: Cause) -> Panel {
-    let first = match cause {
-        Cause::Vram { .. } | Cause::LowCommit { .. } | Cause::SharedFull { .. } => Tone::Rgb(super::danger_rgb()),
-        Cause::Shaders { .. } | Cause::IntelRebar => Tone::Rgb(super::warn_rgb()),
-    };
-    let tones = [first, Tone::Rgb(super::ok_rgb()), Tone::Dim];
-    let rows = alert_lines(cause)
-        .into_iter()
-        .zip(tones)
-        .map(|(text, tone)| Row { band: Band::Plain, spans: vec![Span { column: 0, text, tone }] })
-        .collect();
-    Panel { columns: ALERT_COLUMNS, rows }
-}
-
-fn bar_panel(diagnosis: &Diagnosis) -> Panel {
-    let spans = vec![
-        Span { column: 0, text: "Limiter:".into(), tone: Tone::Dim },
-        Span { column: BAR_VALUE_AT, text: diagnosis.summary(), tone: diagnosis.tone() },
-    ];
-    Panel { columns: BAR_COLUMNS, rows: vec![Row { band: Band::Plain, spans }] }
-}
-
-/// The latest diagnosis and its sample, and a number that changes with its
-/// summary.
-static LATEST: Mutex<Option<(Diagnosis, AdvisorSample)>> = Mutex::new(None);
+/// The latest diagnosis, and a number that changes with the displayed advice.
+static LATEST: Mutex<Option<Diagnosis>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-fn publish(latest: Option<(Diagnosis, AdvisorSample)>) {
-    let mut held = LATEST.lock().unwrap_or_else(|e| e.into_inner());
-    if held.map(|(d, _)| d.summary()) != latest.map(|(d, _)| d.summary()) {
+fn publish(diagnosis: Option<Diagnosis>) {
+    let mut latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
+    if latest.as_ref().and_then(Diagnosis::limiter) != diagnosis.as_ref().and_then(Diagnosis::limiter) {
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
-    *held = latest;
-}
-
-/// The latest diagnosis and sample; `None` before the first sample or while
-/// nothing watches (`perf_alerts = off` with F9 and F10 closed).
-pub fn latest_with_sample() -> Option<(Diagnosis, AdvisorSample)> {
-    *LATEST.lock().unwrap_or_else(|e| e.into_inner())
+    *latest = diagnosis;
 }
 
 /// The latest diagnosis; `None` before the first sample or while nothing
 /// watches (`perf_alerts = off` with F9 and F10 closed).
 pub fn latest() -> Option<Diagnosis> {
-    latest_with_sample().map(|(diagnosis, _)| diagnosis)
+    *LATEST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Changes whenever [`latest`]'s summary does: the settings menu draws
-/// itself again when it moved.
+/// The settings menu redraws when the displayed limiter or alert status changes.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
-}
-
-/// The settings menu's `Limiter:` row: its text and colour.
-pub fn limiter() -> (String, Tone) {
-    latest().map_or_else(|| ("measuring...".into(), Tone::Dim), |d| (d.summary(), d.tone()))
 }
 
 /// What the alerts' state says for the settings menu; empty with nothing
@@ -982,8 +868,8 @@ pub fn limiter() -> (String, Tone) {
 pub fn status() -> String {
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     match mode() {
-        Mode::Auto if state.alerts.dismissed => format!("Alerts dismissed with {DISMISS_KEY} for this session."),
-        Mode::Always if state.alerts.bar_hidden => format!("Limiter bar hidden with {DISMISS_KEY}; press it again to show."),
+        Mode::Auto if state.alerts.dismissed => "Performance alerts dismissed until you restart the game.".into(),
+        Mode::Always if state.alerts.bar_hidden => format!("Limiter bar hidden. Press {DISMISS_KEY} to show it again."),
         _ => String::new(),
     }
 }
@@ -991,11 +877,12 @@ pub fn status() -> String {
 /// The worker's state, shared with [`hotkey`].
 struct Shared {
     alerts: Alerts,
+    previous_cap: Option<u32>,
     /// The banner given to the overlay last.
-    drawn: Option<Panel>,
+    drawn: Option<Notice>,
 }
 
-static STATE: Mutex<Shared> = Mutex::new(Shared { alerts: Alerts::new(), drawn: None });
+static STATE: Mutex<Shared> = Mutex::new(Shared { alerts: Alerts::new(), previous_cap: None, drawn: None });
 
 /// [`DISMISS_KEY`] was pressed (`larp_hle`'s gameinput). Whether it did
 /// anything; if not the title keeps the key.
@@ -1005,6 +892,7 @@ pub fn hotkey() -> bool {
     if !state.alerts.hotkey(mode) {
         return false;
     }
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     tracing::info!(?mode, "performance advisor: {DISMISS_KEY} pressed, banner hidden or shown");
     if state.alerts.shown.is_none() && state.drawn.take().is_some() {
         super::hide_alert();
@@ -1018,6 +906,7 @@ fn reset() {
     let drawn = {
         let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
         state.alerts = Alerts::new();
+        state.previous_cap = None;
         state.drawn.take()
     };
     if drawn.is_some() {
@@ -1046,47 +935,30 @@ pub(crate) fn start() {
 }
 
 fn run() {
-    let mut last_alert = Instant::now();
-    // `(when, FRAMES)` samples for the frame rate over about [`TICK`].
-    // Watched, the window fills with [`LIVE_TICK`] samples.
-    let mut history = std::collections::VecDeque::new();
-    history.push_back((last_alert, FRAMES.load(Ordering::Relaxed)));
+    let mut last = (Instant::now(), FRAMES.load(Ordering::Relaxed));
     let stamped = std::sync::OnceLock::new();
     loop {
-        std::thread::sleep(LIVE_TICK);
+        std::thread::sleep(TICK);
         let now = Instant::now();
-        let watched = super::menu_shown() || super::perf::panel_open();
-        let step_alerts = now.duration_since(last_alert) >= TICK;
-        if !watched && !step_alerts {
-            continue;
-        }
-        if step_alerts {
-            last_alert = now;
-        }
         let frames = FRAMES.load(Ordering::Relaxed);
-        history.push_back((now, frames));
-        while history.len() > 2 && now.duration_since(history[1].0) >= TICK {
-            history.pop_front();
-        }
-        let (since, from) = *history.front().expect("history has a sample");
-        let presented = frames.saturating_sub(from);
-        let seconds = now.duration_since(since).as_secs_f32();
-        let fps = (presented > 0 && seconds > 0.0).then(|| presented as f32 / seconds);
+        let presented = frames.saturating_sub(last.1);
+        let seconds = now.duration_since(last.0).as_secs_f32();
+        last = (now, frames);
         let result = std::panic::catch_unwind(|| {
             if presented == 0 {
                 // Nothing presented: nothing to draw on, nothing queried.
-                if step_alerts {
-                    STATE.lock().unwrap_or_else(|e| e.into_inner()).alerts.pause();
-                }
+                let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                state.previous_cap = None;
+                state.alerts.pause();
             } else {
                 if stamped.get().is_none()
                     && !crate::pipeline::startup_active()
                     && ready_to_stamp(crate::world_drawn_for())
-                    && let Some((config, budget, arch)) = current_fit()
+                    && let Some((config, usage, arch)) = current_fit()
                 {
-                    stamped.get_or_init(|| config.log(budget, arch));
+                    stamped.get_or_init(|| config.log(usage, arch));
                 }
-                tick(now, fps, step_alerts);
+                tick(now, (seconds > 0.0).then(|| presented as f32 / seconds));
             }
         });
         if result.is_err() {
@@ -1095,45 +967,60 @@ fn run() {
     }
 }
 
-fn tick(now: Instant, fps: Option<f32>, step_alerts: bool) {
+fn tick(now: Instant, fps: Option<f32>) {
     let mode = mode();
     let watched = super::menu_shown() || super::perf::panel_open();
     if mode == Mode::Off && !watched {
         publish(None);
         let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        if step_alerts {
-            state.alerts.step(now, [None; KINDS.len()], mode);
-        }
+        state.previous_cap = None;
+        state.alerts.step(now, [None; KINDS.len()], mode);
         if state.drawn.take().is_some() {
             super::hide_alert();
         }
         return;
     }
     let sample = gather(fps);
-    let diagnosis = diagnose(&sample);
-    publish(Some((diagnosis, sample)));
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let diagnosis = live_diagnosis(&sample, &mut state.previous_cap);
+    publish(Some(diagnosis));
     let previous = state.alerts.shown;
-    if step_alerts {
-        state.alerts.step_sample(now, &sample, mode);
-    }
-    let banner = state.alerts.banner(mode, &diagnosis);
+    state.alerts.step_sample(now, &sample, mode);
+    // The bar would repeat the progress card right above it.
+    let told = matches!(diagnosis, Diagnosis::CompilingShaders { .. }) && super::top_shown();
+    let banner = state.alerts.banner(mode, &diagnosis).filter(|b| !(told && matches!(b, Notice::Limiter(_))));
     if banner == state.drawn {
         return;
     }
     match &banner {
-        Some(panel) => super::show_alert(panel.clone()),
+        Some(notice) => super::show_notice(notice.clone()),
         None => super::hide_alert(),
     }
-    let shown = state.alerts.shown;
+    let new_alert = match (state.alerts.shown, &banner) {
+        (Some(kind), Some(Notice::Warning { headline, .. })) if previous != Some(kind) => {
+            Some((kind, headline.clone()))
+        }
+        _ => None,
+    };
     state.drawn = banner;
     drop(state);
-    if let Some(kind) = shown && shown != previous {
+    if let Some((kind, summary)) = new_alert {
         if kind == AlertKind::Vram {
-            let config_fit = current_fit().map_or("unknown", |(config, budget, arch)| config.fit(budget, arch));
-            tracing::info!(?kind, %config_fit, summary = %diagnosis.summary(), "performance advisor: alert shown");
+            // Apply the same launch cap as startup without resampling the card
+            // or changing the alert threshold and shared-memory accounting.
+            if let Some(mut usage) = sample.vram {
+                usage.budget = crate::cardmem::effective_budget(usage.budget);
+                let FitFields { config_fit, observed_fit, budget_gb, used_gb } =
+                    fit_fields(Config::current().as_ref(), usage, current_arch());
+                tracing::info!(?kind, %config_fit, %observed_fit,
+                    budget_gb = format_args!("{budget_gb:.2}"), used_gb = format_args!("{used_gb:.2}"),
+                    %summary, "performance advisor: alert shown");
+            } else {
+                tracing::info!(?kind, config_fit = "unknown", observed_fit = "unknown",
+                    %summary, "performance advisor: alert shown");
+            }
         } else {
-            tracing::info!(?kind, summary = %diagnosis.summary(), "performance advisor: alert shown");
+            tracing::info!(?kind, %summary, "performance advisor: alert shown");
         }
     }
 }
@@ -1143,7 +1030,7 @@ fn tick(now: Instant, fps: Option<f32>, step_alerts: bool) {
 fn gather(fps: Option<f32>) -> AdvisorSample {
     let groups = crate::host::host().and_then(|h| h.video_memory_groups());
     let usage = |group: usize| {
-        groups.map(|g| Usage { used: g[group][1], budget: g[group][0] }).filter(|u| u.budget > 0)
+        groups.and_then(|g| Usage::from_group([g[group][0], g[group][1]]))
     };
     let [_, _, _, waiting] = crate::pipeline::host_counts();
     AdvisorSample {
@@ -1156,13 +1043,10 @@ fn gather(fps: Option<f32>) -> AdvisorSample {
         compiling: waiting,
         startup: crate::pipeline::startup_active(),
         cap: Some(FRAME_CAP.load(Ordering::Relaxed)).filter(|&c| c > 0),
-        neural_rendering: crate::dlss::nr::epoch() != 0,
+        neural_rendering: crate::dlss::nr::asked(),
         ray_reconstruction: crate::rr::ready() && crate::rr::switching(false),
         frame_generation: crate::dlssfg::generated_each() > 0 || crate::xefg::status().is_some(),
-        frame_warp: crate::framewarp::overlay_stats().is_some_and(|fw| {
-            matches!(fw.state, crate::framewarp::WarpState::Ready | crate::framewarp::WarpState::Active)
-        }),
-        resolution: crate::dlss::output_size(),
+        upscaling: crate::dlss::on(),
     }
 }
 
@@ -1177,6 +1061,43 @@ mod tests {
         assert!(!ready_to_stamp(None));
         assert!(!ready_to_stamp(Some(Duration::from_millis(4999))));
         assert!(ready_to_stamp(Some(Duration::from_secs(5))));
+    }
+
+    #[test]
+    fn observed_fit_distinguishes_rx6600_pressure_from_the_estimate() {
+        let config = Config { console: Console::SeriesS, output: (1664, 936), ..Default::default() };
+        let entry = Usage { used: 6867 << 20, budget: 6983 << 20 };
+        assert_eq!(config.fit(entry.budget, "rdna2"), "fits");
+        assert_eq!(entry.observed_fit(), "tight");
+        assert_eq!(Usage { used: 8973 << 20, budget: 6981 << 20 }.observed_fit(), "over");
+        assert_eq!(Usage { used: entry.budget, ..entry }.observed_fit(), "over");
+        assert_eq!(Usage { used: 5 * GB, ..entry }.observed_fit(), "fits");
+    }
+
+    #[test]
+    fn observed_fit_uses_the_streaming_margin_and_skips_unknown_budgets() {
+        assert_eq!(Usage::from_group([0, GB]), None);
+        let budget = 8 * GB;
+        let margin = GB / 2;
+        let usage = Usage::from_group([budget, budget - margin]).unwrap();
+        assert_eq!(usage.observed_fit(), "tight");
+        assert_eq!(Usage { used: usage.used - 1, ..usage }.observed_fit(), "fits");
+    }
+
+    #[test]
+    fn fit_log_fields_use_one_sample_even_without_configuration() {
+        let config = Config { console: Console::SeriesS, output: (1664, 936), ..Default::default() };
+        let usage = Usage { used: 7 * GB, budget: 6 * GB };
+        assert_eq!(fit_fields(Some(&config), usage, "rdna2"), FitFields {
+            config_fit: config.fit(6 * GB, "rdna2"),
+            observed_fit: "over",
+            used_gb: 7.0,
+            budget_gb: 6.0,
+        });
+        let uncapped = fit_fields(None, Usage { budget: 8 * GB, ..usage }, "unknown");
+        assert_eq!(uncapped.config_fit, "unknown");
+        assert_eq!(uncapped.observed_fit, "fits");
+        assert_eq!(uncapped.budget_gb, 8.0);
     }
 
     #[test]
@@ -1265,14 +1186,51 @@ mod tests {
             neural_rendering: false,
             ray_reconstruction: false,
             frame_generation: true,
-            frame_warp: false,
-            resolution: Some((1920, 1080)),
+            upscaling: true,
         }
     }
 
     /// Steady at a 60 FPS cap, the GPU half busy.
     fn capped() -> AdvisorSample {
         AdvisorSample { cap: Some(60), fps: Some(60.0), gpu_busy: Some(50.0), ..healthy() }
+    }
+
+    #[test]
+    fn a_single_short_tick_at_the_real_frame_cap_does_not_flash_cpu_advice() {
+        for frame_generation in [false, true] {
+            let steady = AdvisorSample {
+                cap: Some(40), fps: Some(40.0), gpu_busy: Some(63.0), frame_generation, ..healthy()
+            };
+            let capped = Diagnosis::FrameCap { cap: 40 };
+            let mut previous = None;
+            for fps in [19.0 / 0.501, 37.0, 36.0] {
+                let dip = AdvisorSample { fps: Some(fps), ..steady };
+                assert_eq!(live_diagnosis(&steady, &mut previous), capped);
+                assert_eq!(live_diagnosis(&dip, &mut previous), capped);
+                assert_eq!(live_diagnosis(&steady, &mut previous), capped);
+                assert_eq!(live_diagnosis(&dip, &mut previous), capped);
+                assert!(matches!(live_diagnosis(&dip, &mut previous), Diagnosis::CpuBound { .. }));
+            }
+        }
+    }
+
+    #[test]
+    fn cap_grace_never_masks_a_large_drop_another_cap_or_higher_priority_advice() {
+        let dip = AdvisorSample { fps: Some(56.0), ..capped() };
+        for sample in [
+            AdvisorSample { fps: Some(45.0), ..dip },
+            AdvisorSample { fps: Some(53.9), gpu_busy: Some(96.0), ..dip },
+            AdvisorSample { cap: Some(40), fps: Some(37.0), ..dip },
+            AdvisorSample { cap: None, ..dip },
+            AdvisorSample { fps: None, ..dip },
+            AdvisorSample { pressure_level: 2, ..dip },
+            AdvisorSample { compiling: 10, ..dip },
+            AdvisorSample { commit_left: Some(GB), ..dip },
+        ] {
+            let mut previous = Some(60);
+            assert_eq!(live_diagnosis(&sample, &mut previous), diagnose(&sample), "{sample:?}");
+            assert_eq!(previous, None);
+        }
     }
 
     /// Which alerts' problems `s` has.
@@ -1282,29 +1240,31 @@ mod tests {
 
     /// Causes for the problems `on` names, as a sample would give.
     fn causes(on: [bool; KINDS.len()]) -> [Option<Cause>; KINDS.len()] {
-        let [vram, memory, shared, shaders, rebar] = on;
+        let [vram, memory, shared, shaders] = on;
         [
             vram.then_some(Cause::Vram { usage: usage(15 * GB, 15 * GB), fix: VramFix::TextureDetail }),
             memory.then_some(Cause::LowCommit { left: GB }),
             shared.then_some(Cause::SharedFull { usage: Usage { used: 15 * GB, budget: 16 * GB } }),
             shaders.then_some(Cause::Shaders { left: 50 }),
-            rebar.then_some(Cause::IntelRebar),
         ]
     }
 
     #[test]
     fn diagnose_names_every_limiter_in_priority_order() {
         let s = healthy();
-        assert_eq!(diagnose(&s), Diagnosis::GpuBound { busy: 97.0, fix: GpuFix::Resolution });
+        assert_eq!(diagnose(&s), Diagnosis::GpuBound { busy: 97.0, fix: GpuFix::UpscalingMode });
         let nr = AdvisorSample { neural_rendering: true, ..s };
         assert_eq!(diagnose(&nr), Diagnosis::GpuBound { busy: 97.0, fix: GpuFix::NeuralRendering });
         let no_fg = AdvisorSample { frame_generation: false, ..s };
         assert_eq!(diagnose(&no_fg), Diagnosis::GpuBound { busy: 97.0, fix: GpuFix::FrameGeneration });
         let cpu = AdvisorSample { gpu_busy: Some(54.0), frame_generation: false, ..s };
-        assert_eq!(diagnose(&cpu), Diagnosis::CpuBound { busy: 54.0, frame_generation: false });
-        assert!(diagnose(&cpu).summary().contains("enable Frame Gen"));
+        assert_eq!(
+            diagnose(&cpu),
+            Diagnosis::CpuBound { busy: 54.0, frame_generation: false, upscaling: true }
+        );
+        assert!(diagnose(&cpu).limiter().unwrap().tip.unwrap().contains("Turn on frame generation"));
         let cpu_fg = AdvisorSample { gpu_busy: Some(54.0), ..s };
-        assert!(diagnose(&cpu_fg).summary().contains("close background apps"));
+        assert!(diagnose(&cpu_fg).limiter().unwrap().tip.unwrap().contains("Close background apps"));
         let capped = AdvisorSample { cap: Some(60), fps: Some(59.4), gpu_busy: Some(40.0), ..s };
         assert_eq!(diagnose(&capped), Diagnosis::FrameCap { cap: 60 });
         let under_cap = AdvisorSample { cap: Some(60), fps: Some(50.0), ..s };
@@ -1359,9 +1319,9 @@ mod tests {
         assert!(shared_full(&AdvisorSample { shared: None, ..s }).is_none());
         // Heavy compilation: twenty pipelines, or ten while the frames
         // suffer, out of the startup hold.
-        assert_eq!(on(&AdvisorSample { compiling: 20, ..s }), [false, false, false, true, false]);
+        assert_eq!(on(&AdvisorSample { compiling: 20, ..s }), [false, false, false, true]);
         assert_eq!(on(&AdvisorSample { compiling: 19, ..s }), [false; KINDS.len()]);
-        assert_eq!(on(&AdvisorSample { compiling: 10, fps: Some(30.0), ..s }), [false, false, false, true, false]);
+        assert_eq!(on(&AdvisorSample { compiling: 10, fps: Some(30.0), ..s }), [false, false, false, true]);
         assert_eq!(on(&AdvisorSample { compiling: 9, fps: Some(30.0), ..s }), [false; KINDS.len()]);
         assert_eq!(on(&AdvisorSample { compiling: 500, startup: true, ..s }), [false; KINDS.len()]);
         // GPU-bound from 85% busy.
@@ -1436,7 +1396,7 @@ mod tests {
         // At 96%, a dip with streaming pressure is a problem.
         let dipping = AdvisorSample { vram: usage(144 * GB / 10, 15 * GB), pressure_level: 1, fps: Some(41.0), ..s };
         assert!(matches!(diagnose(&dipping), Diagnosis::VramFull { .. }));
-        assert_eq!(on(&dipping), [true, false, false, false, false]);
+        assert_eq!(on(&dipping), [true, false, false, false]);
     }
 
     /// Steps `alerts` every tick from `from` for `ticks`, `on` throughout.
@@ -1448,7 +1408,7 @@ mod tests {
     fn an_alert_shows_after_five_sustained_seconds_and_clears_after_three() {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
-        let vram = [true, false, false, false, false];
+        let vram = [true, false, false, false];
         let shown = run(&mut alerts, t0, 11, vram, Mode::Auto);
         // Ten ticks (4.5 s) shown nothing; the eleventh, at 5 s, the alert.
         assert!(shown[..10].iter().all(Option::is_none));
@@ -1483,7 +1443,7 @@ mod tests {
             assert!(matches!(diagnosis, Diagnosis::VramFull { .. }));
             if mode == Mode::Always {
                 let bar = alerts.banner(mode, &diagnosis).unwrap();
-                assert_eq!(bar.rows[0].spans[1].text, diagnosis.summary());
+                assert_eq!(bar, Notice::Limiter(diagnosis.limiter().unwrap()));
             } else {
                 assert_eq!(alerts.banner(mode, &diagnosis), None);
             }
@@ -1497,9 +1457,9 @@ mod tests {
     fn another_kind_can_alert_during_vram_cooldown() {
         let mut alerts = Alerts::default();
         let t0 = Instant::now();
-        run(&mut alerts, t0, 11, [true, false, false, false, false], Mode::Auto);
+        run(&mut alerts, t0, 11, [true, false, false, false], Mode::Auto);
         run(&mut alerts, t0 + TICK * 11, 7, [false; KINDS.len()], Mode::Auto);
-        let shown = run(&mut alerts, t0 + TICK * 18, 11, [true, true, false, false, false], Mode::Auto);
+        let shown = run(&mut alerts, t0 + TICK * 18, 11, [true, true, false, false], Mode::Auto);
         assert_eq!(shown[10], Some(AlertKind::Memory));
     }
 
@@ -1513,15 +1473,15 @@ mod tests {
             alerts.step(t0 + TICK * n, conditions(&low), Mode::Auto);
         }
         assert_eq!(alerts.shown, Some(AlertKind::Memory));
-        let said = alerts.banner(Mode::Auto, &diagnose(&low)).unwrap().rows[0].spans[0].text.clone();
-        assert!(said.starts_with("LOW MEMORY (1.4 GB RAM + pagefile left)"), "{said}");
+        let said = alerts.banner(Mode::Auto, &diagnose(&low)).unwrap();
+        assert!(matches!(&said, Notice::Warning { headline, .. } if headline.contains("1.4 GB left")));
         // Solved: while the alert clears it says the same, never something
         // made of the healthy sample's figures.
         let fine = healthy();
         for n in 11..17 {
             assert_eq!(alerts.step(t0 + TICK * n, conditions(&fine), Mode::Auto), Some(AlertKind::Memory));
             let banner = alerts.banner(Mode::Auto, &diagnose(&fine)).unwrap();
-            assert_eq!(banner.rows[0].spans[0].text, said);
+            assert_eq!(banner, said);
         }
         assert_eq!(alerts.step(t0 + TICK * 17, conditions(&fine), Mode::Auto), None);
         // A cause that holds again replaces the figures it says.
@@ -1532,7 +1492,7 @@ mod tests {
         }
         alerts.step(t0 + TICK * 11, conditions(&lower), Mode::Auto);
         let banner = alerts.banner(Mode::Auto, &diagnose(&lower)).unwrap();
-        assert!(banner.rows[0].spans[0].text.starts_with("LOW MEMORY (0.5 GB"));
+        assert!(matches!(banner, Notice::Warning { headline, .. } if headline.contains("0.5 GB left")));
     }
 
     #[test]
@@ -1583,16 +1543,15 @@ mod tests {
     fn figures_dxgi_did_not_give_are_not_made_up() {
         let s = AdvisorSample { vram: None, shared: None, pressure_level: 2, ..healthy() };
         assert_eq!(diagnose(&s), Diagnosis::VramFull { usage: None, fix: VramFix::TextureDetail });
-        let [vram, memory, shared, _, _] = conditions(&s);
+        let [vram, memory, shared, _] = conditions(&s);
         assert_eq!(vram, Some(Cause::Vram { usage: None, fix: VramFix::TextureDetail }));
         assert_eq!((memory, shared), (None, None));
         let d = diagnose(&s);
-        for text in alert_lines(vram.unwrap()).into_iter().chain([d.summary(), d.short()]) {
-            assert!(!text.contains("0.0"), "{text}");
-        }
-        assert_eq!(d.summary(), "VRAM FULL - lower Texture detail or DLSS");
-        assert_eq!(d.short(), "VRAM full");
-        assert!(alert_lines(vram.unwrap())[0].starts_with("VRAM NEARLY FULL - FPS drops"));
+        let limiter = d.limiter().unwrap();
+        assert_eq!(limiter.figure, None);
+        assert!(limiter.urgent);
+        let Notice::Warning { headline, .. } = vram.unwrap().warning() else { panic!("missing VRAM warning") };
+        assert_eq!(headline, "VRAM nearly full");
         // Without figures and without pressure nothing is full.
         let quiet = AdvisorSample { vram: None, shared: None, fps: Some(10.0), ..healthy() };
         assert_eq!(on(&quiet), [false; KINDS.len()]);
@@ -1602,7 +1561,7 @@ mod tests {
     fn heavy_shader_compilation_shows_after_three_seconds() {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
-        let shown = run(&mut alerts, t0, 7, [false, false, false, true, false], Mode::Auto);
+        let shown = run(&mut alerts, t0, 7, [false, false, false, true], Mode::Auto);
         assert!(shown[..6].iter().all(Option::is_none));
         assert_eq!(shown[6], Some(AlertKind::Shaders));
     }
@@ -1611,15 +1570,15 @@ mod tests {
     fn a_pause_in_presenting_never_counts_towards_an_alert() {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
-        run(&mut alerts, t0, 9, [true, false, false, false, false], Mode::Auto);
+        run(&mut alerts, t0, 9, [true, false, false, false], Mode::Auto);
         alerts.pause();
         // Seconds later the problem has to last its five seconds again.
-        let shown = run(&mut alerts, t0 + TICK * 30, 11, [true, false, false, false, false], Mode::Auto);
+        let shown = run(&mut alerts, t0 + TICK * 30, 11, [true, false, false, false], Mode::Auto);
         assert!(shown[..10].iter().all(Option::is_none), "{shown:?}");
         assert_eq!(shown[10], Some(AlertKind::Vram));
         // A shown alert stays through a pause.
         alerts.pause();
-        assert_eq!(alerts.step(t0 + TICK * 60, causes([true, false, false, false, false]), Mode::Auto), Some(AlertKind::Vram));
+        assert_eq!(alerts.step(t0 + TICK * 60, causes([true, false, false, false]), Mode::Auto), Some(AlertKind::Vram));
     }
 
     #[test]
@@ -1628,15 +1587,15 @@ mod tests {
         let mut alerts = Alerts::default();
         // A spike every other tick never lasts: nothing shows.
         for n in 0..100 {
-            let on = [n % 2 == 0, n % 3 == 0, false, n % 2 == 1, false];
+            let on = [n % 2 == 0, n % 3 == 0, false, n % 2 == 1];
             assert_eq!(alerts.step(t0 + TICK * n, causes(on), Mode::Auto), None, "tick {n}");
         }
         // Shown, a single calm sample in the problem does not clear it.
         let t1 = t0 + TICK * 100;
         let mut alerts = Alerts::default();
-        run(&mut alerts, t1, 11, [true, false, false, false, false], Mode::Auto);
+        run(&mut alerts, t1, 11, [true, false, false, false], Mode::Auto);
         for n in 11..60 {
-            let on = [n % 4 != 0, false, false, false, false];
+            let on = [n % 4 != 0, false, false, false];
             assert_eq!(alerts.step(t1 + TICK * n, causes(on), Mode::Auto), Some(AlertKind::Vram), "tick {n}");
         }
     }
@@ -1646,8 +1605,8 @@ mod tests {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
         // Shaders first, then the card's memory joins and outlasts it.
-        run(&mut alerts, t0, 7, [false, false, false, true, false], Mode::Auto);
-        let shown = run(&mut alerts, t0 + TICK * 7, 11, [true, false, false, true, false], Mode::Auto);
+        run(&mut alerts, t0, 7, [false, false, false, true], Mode::Auto);
+        let shown = run(&mut alerts, t0 + TICK * 7, 11, [true, false, false, true], Mode::Auto);
         assert_eq!(shown[0], Some(AlertKind::Shaders));
         assert_eq!(shown[10], Some(AlertKind::Vram));
     }
@@ -1658,12 +1617,12 @@ mod tests {
         let mut alerts = Alerts::default();
         // Nothing shown: the key is the title's.
         assert!(!alerts.hotkey(Mode::Auto));
-        run(&mut alerts, t0, 11, [true, false, false, false, false], Mode::Auto);
+        run(&mut alerts, t0, 11, [true, false, false, false], Mode::Auto);
         assert_eq!(alerts.shown, Some(AlertKind::Vram));
         assert!(alerts.hotkey(Mode::Auto));
         assert_eq!(alerts.shown, None);
         // Not again this session, whatever comes.
-        let shown = run(&mut alerts, t0 + TICK * 11, 40, [true, true, true, true, false], Mode::Auto);
+        let shown = run(&mut alerts, t0 + TICK * 11, 40, [true, true, true, true], Mode::Auto);
         assert!(shown.iter().all(Option::is_none));
         assert!(!alerts.hotkey(Mode::Auto));
         assert!(!alerts.hotkey(Mode::Off));
@@ -1677,9 +1636,8 @@ mod tests {
         let t0 = Instant::now();
         alerts.step(t0, conditions(&s), Mode::Always);
         let bar = alerts.banner(Mode::Always, &d).expect("the bar");
-        assert_eq!(bar.rows.len(), 1);
-        assert_eq!(bar.rows[0].spans[0].text, "Limiter:");
-        assert_eq!(bar.rows[0].spans[1].text, d.summary());
+        assert_eq!(bar, Notice::Limiter(d.limiter().unwrap()));
+        assert_eq!(alerts.banner(Mode::Always, &Diagnosis::Measuring), None);
         assert_eq!(alerts.banner(Mode::Auto, &d), None);
         assert_eq!(alerts.banner(Mode::Off, &d), None);
         assert!(alerts.hotkey(Mode::Always));
@@ -1692,20 +1650,28 @@ mod tests {
         // Shown again, the alert takes the bar's place.
         assert_eq!(alerts.step(t0 + TICK * 20, conditions(&full), Mode::Always), Some(AlertKind::Vram));
         let banner = alerts.banner(Mode::Always, &diagnose(&full)).unwrap();
-        assert_eq!(banner.rows.len(), 3);
-        assert!(banner.rows[0].spans[0].text.starts_with("VRAM NEARLY FULL (9.0 / 15.0 GB)"));
+        let Notice::Warning { headline, detail, keys } = banner else { panic!("expected a warning") };
+        assert_eq!(headline, "VRAM nearly full, 9.0 of 15.0 GB");
+        assert_eq!(
+            detail,
+            "FPS drops, stutters and blurry textures are likely. Lower the texture quality or upscaling mode."
+        );
+        assert_eq!(keys, [
+            KeyHint { keys: vec!["F10".into()], action: "Settings".into() },
+            KeyHint { keys: vec![DISMISS_KEY.into()], action: "Dismiss".into() },
+        ]);
     }
 
     #[test]
     fn off_never_shows_but_keeps_tracking() {
         let t0 = Instant::now();
         let mut alerts = Alerts::default();
-        let shown = run(&mut alerts, t0, 20, [true, true, true, true, false], Mode::Off);
+        let shown = run(&mut alerts, t0, 20, [true, true, true, true], Mode::Off);
         assert!(shown.iter().all(Option::is_none));
         let s = AdvisorSample { pressure_level: 4, ..healthy() };
         assert_eq!(alerts.banner(Mode::Off, &diagnose(&s)), None);
         // Switched to auto mid-problem, it shows at the next sample.
-        assert_eq!(alerts.step(t0 + TICK * 20, causes([true, false, false, false, false]), Mode::Auto), Some(AlertKind::Vram));
+        assert_eq!(alerts.step(t0 + TICK * 20, causes([true, false, false, false]), Mode::Auto), Some(AlertKind::Vram));
     }
 
     #[test]
@@ -1720,220 +1686,112 @@ mod tests {
     }
 
     #[test]
-    fn vram_advice_names_only_enabled_features_and_always_offers_texture_detail() {
-        let max = 99_999 * GB / 10;
-        for (neural_rendering, ray_reconstruction, fix) in [
-            (false, false, VramFix::TextureDetail),
-            (false, true, VramFix::RayReconstruction),
-            (true, false, VramFix::NeuralRendering),
-            (true, true, VramFix::NeuralRendering),
+    fn vram_advice_names_only_enabled_features_and_always_offers_texture_quality() {
+        for (neural_rendering, ray_reconstruction, feature) in [
+            (false, false, "upscaling mode"),
+            (false, true, "Ray Reconstruction"),
+            (true, false, "Neural Rendering"),
+            (true, true, "Neural Rendering"),
         ] {
-            for vram in [usage(max, max), None] {
-                let s = AdvisorSample { vram, pressure_level: 2, neural_rendering, ray_reconstruction, ..healthy() };
-                let d = diagnose(&s);
-                assert_eq!(d, Diagnosis::VramFull { usage: vram, fix });
-                let cause = conditions(&s)[AlertKind::Vram as usize].unwrap();
-                assert_eq!(cause, Cause::Vram { usage: vram, fix });
-                let lines = alert_lines(cause);
-                for line in &lines {
-                    assert!(line.is_ascii() && line.len() <= usize::from(ALERT_COLUMNS), "{line}");
-                }
-                let summary = d.summary();
-                let reduce = d.reduce(Some(&s)).join(" ");
-                assert!(summary.chars().count() <= SUMMARY_MOST, "{summary}");
-                for text in [lines[1].as_str(), &summary, reduce.as_str()] {
-                    assert!(text.contains("Texture detail"), "{text}");
-                    assert_eq!(text.contains("Neural Rendering") || text.contains("NR"), neural_rendering, "{text}");
-                    assert_eq!(
-                        text.contains("Ray Reconstruction") || text.contains("RR"),
-                        ray_reconstruction && !neural_rendering,
-                        "{text}"
-                    );
-                }
-            }
+            let s = AdvisorSample { pressure_level: 2, neural_rendering, ray_reconstruction, ..healthy() };
+            let tip = diagnose(&s).limiter().unwrap().tip.unwrap();
+            assert!(tip.contains("texture quality") && tip.contains(feature), "{tip}");
+            let cause = conditions(&s)[AlertKind::Vram as usize].unwrap();
+            let Notice::Warning { detail, .. } = cause.warning() else { panic!("missing warning") };
+            assert!(detail.contains(&tip), "{detail}");
         }
     }
 
     #[test]
-    fn alert_copy_matches_the_design_and_fits() {
-        let vram = Cause::Vram { usage: usage(146 * GB / 10, 148 * GB / 10), fix: VramFix::TextureDetail };
-        assert_eq!(
-            alert_lines(vram),
-            [
-                "VRAM NEARLY FULL (14.6 / 14.8 GB) - FPS drops, stutters & slow/blurry textures".to_owned(),
-                "Fix: Press F10 -> lower Texture detail, lower DLSS mode, or lower resolution".to_owned(),
-                format!("{DISMISS_KEY} to dismiss  |  F10 -> HDR & FX -> Perf Alerts to disable"),
-            ]
-        );
-        let low = Cause::LowCommit { left: (1.4 * GB as f64) as u64 };
-        assert_eq!(alert_lines(low)[0], "LOW MEMORY (1.4 GB RAM + pagefile left) - risk of heavy stutters or crash");
-        let shared = Cause::SharedFull { usage: Usage { used: 15 * GB, budget: 16 * GB } };
-        assert!(alert_lines(shared)[0].starts_with("GPU SHARED MEMORY NEARLY FULL (15.0 / 16.0 GB)"));
-        let shaders = Cause::Shaders { left: 42 };
-        assert_eq!(alert_lines(shaders)[0], "PREPARING PIPELINES (42 left) - brief stutters or pop-in possible");
-        // The largest figures still fit the banner.
-        let big = Usage { used: 99_999 * GB / 10, budget: 99_999 * GB / 10 };
-        for cause in [
-            vram,
-            low,
-            shared,
-            shaders,
-            Cause::SharedFull { usage: big },
-            Cause::LowCommit { left: GB },
-            Cause::Shaders { left: u64::MAX },
+    fn advice_offers_settings_the_player_can_change() {
+        let off = AdvisorSample { upscaling: false, ..healthy() };
+        for s in [
+            off,
+            AdvisorSample { frame_generation: false, ..off },
+            AdvisorSample { neural_rendering: true, ..off },
+            AdvisorSample { gpu_busy: Some(54.0), frame_generation: false, ..off },
+            AdvisorSample { pressure_level: 2, ..off },
         ] {
-            for line in alert_lines(cause) {
-                assert!(line.chars().count() <= usize::from(ALERT_COLUMNS), "{line}");
-                assert!(line.is_ascii(), "{line}");
-            }
+            let tip = diagnose(&s).limiter().unwrap().tip.unwrap();
+            assert!(tip.starts_with("Turn on upscaling") && !tip.contains("mode"), "{tip}");
         }
-    }
-
-    #[test]
-    fn limiter_texts_fit_the_f9_and_f10_rows() {
-        let s = healthy();
-        let fix = VramFix::TextureDetail;
-        let mut cases = vec![Diagnosis::Measuring, Diagnosis::VramFull { usage: None, fix }];
-        for busy in [0.0, 9.0, 54.0, 84.9, 85.0, 99.9, 100.0] {
-            for fix in [GpuFix::NeuralRendering, GpuFix::FrameGeneration, GpuFix::Resolution] {
-                cases.push(Diagnosis::GpuBound { busy, fix });
-            }
-            cases.push(Diagnosis::CpuBound { busy, frame_generation: false });
-            cases.push(Diagnosis::CpuBound { busy, frame_generation: true });
-        }
-        // Figures up to four digits of GB.
-        for bytes in [0, GB / 3, 15 * GB, 99 * GB + GB * 9 / 10, 128 * GB, 99_999 * GB / 10] {
-            cases.push(Diagnosis::VramFull { usage: usage(bytes, bytes), fix });
-            cases.push(Diagnosis::LowMemory { left: bytes, shared: false });
-            cases.push(Diagnosis::LowMemory { left: bytes, shared: true });
-        }
-        cases.extend([1, 42, 99_999, 999_999, u64::MAX].map(|left| Diagnosis::CompilingShaders { left }));
-        cases.extend([20, 30, 40, 60, 240].map(|cap| Diagnosis::FrameCap { cap }));
-        cases.push(diagnose(&s));
-        for d in cases {
-            let summary = d.summary();
-            // F10 and the bar: "Limiter:" then the summary.
-            assert!(summary.chars().count() <= SUMMARY_MOST, "{summary}");
-            // F9: "limiter" and the figure in 30 columns, the why and fix lines.
-            assert!(d.short().chars().count() <= 21, "{}", d.short());
-            for text in [summary, d.short()] {
-                assert!(text.is_ascii(), "{text}");
-            }
-            for sample in [Some(&s), None] {
-                for text in d.why(sample).into_iter().chain(d.reduce(sample)) {
-                    assert!(text.chars().count() <= LIMITER_DETAIL_MOST, "{d:?}: {text}");
-                    assert!(text.is_ascii(), "{text}");
-                }
-            }
-        }
-        // A 128 GB card fits with room to spare.
-        let big = Diagnosis::VramFull { usage: usage(1279 * GB / 10, 128 * GB), fix }.summary();
-        assert_eq!(big, "VRAM FULL (127.9/128.0 GB) - lower Texture detail or DLSS");
-        assert!(big.chars().count() + 4 <= SUMMARY_MOST);
-        assert_eq!(
-            Diagnosis::VramFull { usage: usage(146 * GB / 10, 148 * GB / 10), fix }.summary(),
-            "VRAM FULL (14.6/14.8 GB) - lower Texture detail or DLSS"
-        );
-        assert_eq!(Diagnosis::CompilingShaders { left: 42 }.summary(), "Preparing pipelines (42 left)");
-        assert_eq!(Diagnosis::CompilingShaders { left: 42 }.short(), "42 pipelines left");
-        // Under the highest cap F10 offers, raising it helps; at it, not.
-        assert_eq!(Diagnosis::FrameCap { cap: 30 }.summary(), "FPS cap (30 FPS) - raise cap in F10");
-        assert_eq!(Diagnosis::FrameCap { cap: 30 }.reduce(None), ["raise the cap in F10"]);
+        let cap_tip = |cap| Diagnosis::FrameCap { cap }.limiter().unwrap().tip.unwrap();
+        assert_eq!(cap_tip(45), "Raise the frame rate limit in F10");
         for cap in [HIGHEST_CAP, 240] {
-            let d = Diagnosis::FrameCap { cap };
-            assert!(
-                !d.summary().contains("raise") && !d.reduce(None).iter().any(|t| t.contains("raise")),
-                "{}",
-                d.summary()
-            );
+            assert!(!cap_tip(cap).starts_with("Raise"));
         }
-        assert_eq!(Diagnosis::FrameCap { cap: 60 }.summary(), "Capped at 60 FPS (F10 -> Frame-rate cap)");
-        assert_eq!(
-            Diagnosis::CpuBound { busy: 54.0, frame_generation: false }.summary(),
-            "CPU (GPU 54% busy) - enable Frame Gen (lower graphics won't help)"
-        );
-        assert!(Diagnosis::VramFull { usage: None, fix }.is_memory());
-        assert!(!Diagnosis::FrameCap { cap: 60 }.is_memory());
     }
 
     #[test]
-    fn f9_limiter_explains_gpu_load_and_how_to_reduce_it() {
-        let gpu = AdvisorSample { gpu_busy: Some(99.0), fps: Some(48.0), ..healthy() };
-        let nr = AdvisorSample {
-            neural_rendering: true,
-            ray_reconstruction: true,
-            frame_warp: true,
-            resolution: Some((3840, 2160)),
-            ..gpu
-        };
-        let d = diagnose(&nr);
-        assert_eq!(d, Diagnosis::GpuBound { busy: 99.0, fix: GpuFix::NeuralRendering });
-        assert_eq!(d.why(Some(&nr)), ["Neural Rendering is on", "Ray Reconstruction is on"]);
-        assert_eq!(d.reduce(Some(&nr)), ["off Neural Rendering", "or lower DLSS mode"]);
+    fn every_diagnosis_and_warning_uses_plain_words() {
+        fn plain(text: &str) {
+            assert!(text.chars().any(|ch| ch.is_ascii_lowercase()), "{text:?}");
+            for word in text.split(|c: char| !c.is_ascii_alphabetic()).filter(|word| word.len() > 1) {
+                assert!(
+                    matches!(word, "CPU" | "GPU" | "VRAM" | "FPS" | "GB") || word != word.to_ascii_uppercase(),
+                    "{text}"
+                );
+            }
+            let lower = text.to_ascii_lowercase();
+            for old in ["resolution", "pipeline", "dlss", "texture detail", "pagefile"] {
+                assert!(!lower.contains(old), "{text}");
+            }
+        }
 
-        let no_nr = AdvisorSample { neural_rendering: false, ray_reconstruction: false, ..nr };
-        let d = diagnose(&no_nr);
-        assert_eq!(d, Diagnosis::GpuBound { busy: 99.0, fix: GpuFix::Resolution });
-        assert_eq!(d.why(Some(&no_nr)), ["Frame Gen adds GPU work", "4K output is heavy"]);
-        assert_eq!(d.reduce(Some(&no_nr)), ["lower DLSS or resolution", "or turn off Frame Warp"]);
-
-        let off_fg = AdvisorSample { frame_generation: false, frame_warp: false, resolution: None, ..no_nr };
-        let d = diagnose(&off_fg);
-        assert_eq!(d, Diagnosis::GpuBound { busy: 99.0, fix: GpuFix::FrameGeneration });
-        assert_eq!(d.why(Some(&off_fg)), ["Frame Gen is off"]);
-        assert_eq!(d.reduce(Some(&off_fg)), ["enable Frame Gen", "if offered, or lower DLSS"]);
-
-        let cpu = AdvisorSample { gpu_busy: Some(54.0), frame_generation: false, ..healthy() };
-        let d = diagnose(&cpu);
-        assert_eq!(d, Diagnosis::CpuBound { busy: 54.0, frame_generation: false });
-        assert_eq!(d.why(Some(&cpu)), ["CPU is the limit, not GPU"]);
-        assert_eq!(d.reduce(Some(&cpu)), ["enable Frame Gen", "if offered; or close apps"]);
-
-        let capped = AdvisorSample { cap: Some(60), fps: Some(60.0), ..healthy() };
-        let d = diagnose(&capped);
-        assert_eq!(d.why(Some(&capped)), ["FPS cap is active"]);
-        assert_eq!(d.reduce(Some(&capped)), ["no higher cap in F10"]);
+        assert_eq!(Diagnosis::Measuring.limiter(), None);
+        let s = healthy();
+        for sample in [
+            s,
+            AdvisorSample { neural_rendering: true, ..s },
+            AdvisorSample { frame_generation: false, ..s },
+            AdvisorSample { upscaling: false, ..s },
+            AdvisorSample { gpu_busy: Some(54.0), ..s },
+            AdvisorSample { gpu_busy: Some(54.0), frame_generation: false, ..s },
+            capped(),
+            AdvisorSample { compiling: 42, ..s },
+            AdvisorSample { pressure_level: 2, ..s },
+            AdvisorSample { commit_left: Some(GB), ..s },
+            AdvisorSample { shared: usage(15 * GB, 16 * GB), ..s },
+        ] {
+            let limiter = diagnose(&sample).limiter().unwrap();
+            plain(&limiter.headline);
+            plain(limiter.tip.as_deref().unwrap());
+            if let Some(figure) = limiter.figure {
+                plain(&figure);
+            }
+        }
+        for cause in causes([true; KINDS.len()]).into_iter().flatten() {
+            let Notice::Warning { headline, detail, keys } = cause.warning() else { panic!("missing warning") };
+            plain(&headline);
+            plain(&detail);
+            for key in keys {
+                plain(&key.action);
+            }
+        }
     }
 
     /// Held by the tests that change the advisor's globals.
     static GLOBALS: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn the_published_summary_moves_the_generation_only_when_it_changes() {
+    fn generation_tracks_visible_figures_and_advice_only() {
         let _globals = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
-        let d = Diagnosis::GpuBound { busy: 97.0, fix: GpuFix::Resolution };
-        publish(Some((d, healthy())));
+        let gpu = |busy, fix| Some(Diagnosis::GpuBound { busy, fix });
+        publish(gpu(97.0, GpuFix::UpscalingMode));
         let g = generation();
-        publish(Some((d, healthy())));
+        publish(gpu(97.2, GpuFix::UpscalingMode));
         assert_eq!(generation(), g);
-        publish(Some((Diagnosis::GpuBound { busy: 96.0, fix: GpuFix::Resolution }, healthy())));
+        publish(gpu(96.0, GpuFix::UpscalingMode));
         assert_ne!(generation(), g);
-        assert_eq!(limiter().0, "GPU (96% busy) - lower DLSS mode or resolution");
-        assert_eq!(latest_with_sample(), Some((Diagnosis::GpuBound { busy: 96.0, fix: GpuFix::Resolution }, healthy())));
+        let g = generation();
+        publish(gpu(96.0, GpuFix::FrameGeneration));
+        assert_ne!(generation(), g);
+        let g = generation();
+        publish(Some(Diagnosis::Measuring));
+        assert_ne!(generation(), g);
+        let g = generation();
         publish(None);
-        assert_eq!(limiter(), ("measuring...".to_owned(), Tone::Dim));
-        assert_eq!(latest_with_sample(), None);
-    }
-
-    #[test]
-    fn live_tick_publishes_a_fresh_limiter_without_stepping_alerts() {
-        let _globals = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
-        reset();
-        set_mode(Mode::Auto);
-        let t0 = Instant::now();
-        let full = AdvisorSample { pressure_level: 2, ..healthy() };
-        {
-            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            state.alerts.step(t0, conditions(&full), Mode::Auto);
-        }
-        let stale = Diagnosis::GpuBound { busy: 97.0, fix: GpuFix::Resolution };
-        publish(Some((stale, healthy())));
-        tick(t0 + SUSTAIN + TICK, Some(60.0), false);
-        assert_ne!(latest(), Some(stale), "the live tick replaced the stale limiter");
-        let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(state.alerts.shown, None, "alerts step only at their own cadence");
-        drop(state);
-        reset();
+        assert_eq!(generation(), g);
     }
 
     #[test]
@@ -1942,9 +1800,11 @@ mod tests {
         set_mode(Mode::Auto);
         {
             let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            run(&mut state.alerts, Instant::now(), 11, [true, false, false, false, false], Mode::Auto);
-            assert!(state.alerts.hotkey(Mode::Auto));
+            run(&mut state.alerts, Instant::now(), 11, [true, false, false, false], Mode::Auto);
         }
+        let g = generation();
+        assert!(hotkey());
+        assert_ne!(generation(), g);
         assert!(status().contains("dismissed"));
         reset();
         assert_eq!(status(), "");

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.0 - Stable compatibility layer release
+
+### Stability and prewarm
+- **Stage 1 shader prewarm:** Console shader containers are unwrapped and translated through the same native RDNA2-to-DXIL path as Play before magic validation. Wrapped stripped console shaders translate cleanly, auxiliary containers are skipped, and valid runs finish with failed=0.
+- **Stage 2 pipeline cache:** NVAPI direct queue and padded transfer setup keeps on-disk cached pipeline blobs active, so prewarmed pipelines load on startup. NvAPI_DRS_SetSetting status -160 falls back to the standard shader cache DRS setting IDs.
+- **Pipeline blob queue:** The writer queue scales with physical RAM (512 MiB on 8 GB, 768 MiB on 12 GB, 1024 MiB on 16 GB, 2048 MiB on 32 GB+) and tightens with commit headroom. Writers wait up to 100 ms under backpressure so compiled pipelines are not dropped.
+- **Stage 3 detailed texture manifest:** Virtual Xbox archive paths (drive-letter and verbatim forms) map under the configured game roots, path escapes are rejected, and detailed-textures-manifest.bin records non-zero entries and core_entries with valid offsets, CRCs, hashes and archive references across roads, vehicles, NPCs, interiors and water.
+- **Texture counter:** The launcher Play page reads processed detailed texture entries from the manifest instead of showing zero complete textures.
+
+### Performance and features
+- **VRAM-tiered texture loading:** 8 GB tier (up to 9 GB DXGI budget) uses a 38% cap, 64 KiB tile-rounded mip-tail estimates and Mip 0/1 priority for roads, signs, vehicles and NPCs. 12 GB tier (9.1 to 13 GB) raises the pool to 52% and stages up to 3.5 GiB in pinned System RAM when free RAM is at least 6 GiB. 12 GB+ tier (above 13 GB) unlocks 62% residency, locks Mip 0 for districts, interiors, water and NPCs, and pauses LRU eviction until 90% VRAM use.
+- **DirectStorage and uploads:** Queue capacity rises to 2048 requests, multi-subresource uploads coalesce into one copy batch, copy fences are double-buffered, and forward motion promotes mip requests sooner with straight-to-Mip-0 promotion at high speed.
+- **Tri-vendor optimizations:** NVIDIA RTX, AMD Radeon and Intel Arc features load through dynamic LoadLibrary and GetProcAddress bindings. Each vendor tab has a One-Click Master Optimization Switch that skips missing optional runtimes, links to System -> Runtimes and supports atomic Undo. Intel Arc includes XeSS 3, XeSS Multi-Frame Generation, XeLL, IGCL ReBAR guard, Xe-Core wave and SIMD scheduling, VRS Tier 2 with ExecuteIndirect, DirectStorage Xe decompression and hardware DRED diagnostics.
+- **CPU scheduling:** AMD Ryzen X3D CCD0 core pinning, Zen 4/5 AVX-512 fast paths, Intel Hybrid P-Core render pinning with E-Core shader and streaming isolation, and the CPU boost and low-latency timer lock are exposed as live toggles and set from detected CPUID topology by the Auto-Optimizer.
+- **Auto-Optimizer:** Hardware-accurate Low-End, Mid-End, High-End, Auto and Custom plans use DXGI VRAM, DedicatedVideoMemory, physical cores, system RAM, storage type, Resizable BAR or SAM state, handheld detection and vendor-specific guards. Each plan chooses matching upscaling, frame generation and vendor features, leaves texture prewarm cap and RAM staging on Auto, shows a VRAM safety meter and supports one-step Undo.
+- **Library and multi-title support:** The green translucent Xbox Series disc case shelf reads manifest box art with a translucent disc-hub fallback. Unlimited game folders and library roots are supported without a fixed executable name. Titles are isolated by TitleId for overrides, virtual filesystem, DLC, mods and saves, with PS5 Pro and Handheld Optimization Mode presets.
+- **Unified data root:** KOELSCH_HOME is the single data root, with koelsch-portable.txt support and automatic migration from legacy VODKA and app.skuza.vodka folders.
+- **Built-in benchmark:** The runtime frame-time log works with LARP_LOG_FILE and scripts/benchmark_report.py for repeatable frame-time percentile, CPU, GPU, copy and VRAM reports.
+- **Overlay and menu display controls:** F10 adds **Performance overlay position** (top-left, top-right, bottom-left or bottom-right), **Settings menu size** (75% to 115%) and **Overlay opacity** (40% to 100%). Values save to `settings.ini` and apply live; `LARP_PANEL_POSITION`, `LARP_MENU_SCALE` and `LARP_OVERLAY_OPACITY` override them for direct runs.
+- **Updater release feed fallback:** When the GitHub release API returns 403, 429 or a server error, the launcher reads the public Atom feed and release page for update checks, the previous-versions list and a selected rollback tag. Downloads still verify the release SHA-256 sums.
+
+### Release and clean-room
+- **Version 0.1.0:** All manifests, CLI version strings, overlay badges and workflow examples report 0.1.0 without a beta suffix. LICENSE is GNU GPL v3.0.
+- **Clean-room wording:** Public documentation, changelog and UI strings use generic compatibility-layer terminology with no commercial title names, retail build numbers or personal paths.
+- **Font license:** Release packages include `licenses/Archivo-OFL.txt` for the Archivo typeface used by the launcher and overlay.
+- **Installers:** KOELSCH-Setup.exe is a small bootstrapper that extracts the embedded WiX MSI and runs msiexec. KOELSCH-Setup.msi remains the per-user Windows installer. SHA256SUMS.txt lists both installers plus the portable ZIP and koelsch.exe.
+- **Release compiler settings:** Release builds keep opt-level 3, fat LTO, one codegen unit, x86-64-v3 with AVX2/FMA/BMI2, mimalloc and external PDB symbols.
+
 ## 0.0.8-beta - VRAM-tiered texture prewarm, one-click vendor tuning and MSI installer
 
 ### Installer
@@ -198,8 +226,8 @@ Thanks to VGLALALA (@ddxsuperman) for maintaining [vodka-rdna](https://github.co
 
 ### RTX 3070 8 GB verification (Windows, driver 621.47, 6C/12T CPU)
 - **VIrage `vodka-gate` (`1080q-60`, Series S, indoor shadows + downtown + 180 km/h `fast-drive`, clean mod-free PGO binaries, `shader_misses=0`):**
-  - `jason-house`: **41.04 FPS** vs 38.58 FPS (**+6.4%**), 0 hitches >= 50 ms.
-  - `vice-city-downtown-1`: **40.34 FPS** vs 37.88 FPS (**+6.5%**), p99 **35.74 ms** vs 36.87 ms, 0 hitches >= 50 ms.
+  - `house-interior`: **41.04 FPS** vs 38.58 FPS (**+6.4%**), 0 hitches >= 50 ms.
+  - `downtown-route-1`: **40.34 FPS** vs 37.88 FPS (**+6.5%**), p99 **35.74 ms** vs 36.87 ms, 0 hitches >= 50 ms.
   - `fast-drive` (180 km/h): **36.78 FPS** vs 32.55 FPS (**+13.0%**), p99 **42.88 ms** vs 59.20 ms (**-27.6%**), hitches >= 50 ms **10** vs 135 (**-92.6%**), hitches >= 100 ms **0** vs 6, worst frame **74.2 ms** vs 3,410.7 ms.
   - VRAM: `card_mb` median **5,655 MB** vs 6,572 MB (**-917 MB**), `Copies` peak **746 MB** vs 1,194 MB (**-448 MB**), `RayTracing` peak **391 MB** vs 729 MB (**-338 MB**), `Bind` peak **136 MB** vs 232 MB (**-96 MB**), **0 VRAM pressure events** (`+438 MB` min headroom vs 11 pressure events / `-56 MB` in v0.7.6).
 - **Separate visual + MP4 video gate (`vodka-gate` + `vodka-rain-gate`, `shader_misses=0`):** Confirmed lit bathroom mirror reflections, clean open-water transmission (`#2585`), sharp highway signs (`#1099`), clean overcast rain reflections, and zero VRAM-full banner during downtown and fast-drive runs.
@@ -465,7 +493,7 @@ Peak VRAM stayed close to v0.7.1. The second run used 6,880 MiB overall and 144 
 - Keep the scene color used by water separate from other render targets when the GPU memory budget allows. This targets colored dots near waterlines. Thanks to [Clancy](https://github.com/ka1qux/clancy-larp/commit/adae0edb2aa023db6ed8b7077fefecb594787cb6).
 - Prepare the game's reactive mask for DLSS and restore its original state after upscaling or Ray Reconstruction. Adapted from [ZerefDragnee1l's work](https://github.com/larpcity/larp/pull/1558). Shimmer in bright nighttime reflections remains under investigation.
 - Check the game's invalid-ray flag before using fallback colors and prevent overlapping writes in the full-resolution water pass. This targets bright fringes near water at night. Thanks to TibixDev ([larp-amd #720](https://github.com/iceboerg00/larp-amd/pull/720)).
-- Correct the full-resolution water dispatch and tile coordinates at Ultra global illumination, and restore finite reflection ranges for the supported 1.0.2.1 build. Thanks to aqu1nex (#533), Nerr and sov87.
+- Correct the full-resolution water dispatch and tile coordinates at Ultra global illumination, and restore finite reflection ranges for the supported build. Thanks to aqu1nex (#533), Nerr and sov87.
 - Keep your shader cache. Shader translations rebuild once after this update. Compatible driver pipeline blobs can still be reused.
 
 ### Linux
@@ -478,13 +506,13 @@ Peak VRAM stayed close to v0.7.1. The second run used 6,880 MiB overall and 144 
 ### Camera and launcher
 - Resize the F9 performance overlay from Graphics or F10 → Picture to keep more of the HUD visible. Thanks to Christopher-Sundeby (#936).
 - Accept both `vodka nv-profile` and `vodka nvprofile` so third-party launchers can use either spelling. Thanks to rinsrevenge (#906).
-- Suggest verifying game files when repeated `packs.rpf` read failures immediately precede the matching crash (#927).
+- Suggest verifying game files when repeated compressed game archive read failures immediately precede the matching crash (#927).
 - Include the interface and tile padding when expanding Series X ultrawide back buffers. At 5440×1440 the output alone exceeded the old budget by 512 KiB (#940).
 - Choose 3440×1440 directly in Resolution. VODKA applies the ultrawide fixes automatically. Thanks to pskocir (#933).
 - F10 saves Reflection Quality changes for the next launch to avoid a live renderer reset reported before a crash (#931). Ultra remains available.
 - Roll back to a previous stable VODKA release from Game & Paths. Verify the download and matching launcher and runtime before replacing files. If file replacement fails or Windows cannot start the new launcher process, the updater tries to restore the previous files.
 - Choose Full, Balanced or Fast shader preparation. Show progress during discovery, explain incompatible processors, and offer optional GPU crash details.
-- Adjust first-person FOV in Graphics or the F10 menu on the supported 1.0.2.1 game executable. Use Default for the original view. The slider uses horizontal degrees at 16:9.
+- Adjust first-person FOV in Graphics or the F10 menu on the supported game executable. Use Default for the original view. The slider uses horizontal degrees at 16:9.
 - Manage native mods and detected VISE plugins and scripts from **Mods**. Check folder conflicts and disable native mods separately.
 - Added shortcuts to repair Direct3D 12 or choose a supported game folder when startup fails. Opening the shader cache now waits for folder changes to save. Thanks to Altroo (#602, #634).
 - Start on Play, review PC recommendations in the background, and find save imports and shader files directly from Game & Paths. Check required paths before preparing shaders.
@@ -541,7 +569,7 @@ Peak VRAM stayed close to v0.7.1. The second run used 6,880 MiB overall and 144 
 - Corrected ray start distances, shader rounding and texture detail queries for array textures. Thanks to Jaerin (#893).
 - Extended the indirect lighting dispatch limit to cover native 4K. Thanks to jokinclown1 (#502), KleynArt (#601) and upstream LarpCity. Diagnostic builds flag oversized lighting requests when command lists are reused. Thanks to rinsrevenge (#904).
 - Reduced memory use during pipeline preparation, removed redundant work, and fixed stale descriptor handling. Rewrote the tiled shadow shader to address runaway driver memory use on Blackwell. Older and unrecognized packs retain the workaround on Windows drivers 616.00 through 620.99. Thanks to ly05010419 (#939), jstBRA (larpcity/larp#5603) and KleynArt (#585).
-- Improved save recovery, storage checks, audio fallback, Windows startup errors and ultrawide output handling. On the supported Series X 1.0.2.1 executable, enable the optional parachute recovery guard with `LARP_PARACHUTE_GUARD=1`.
+- Improved save recovery, storage checks, audio fallback, Windows startup errors and ultrawide output handling. On the supported Series X executable, enable the optional parachute recovery guard with `LARP_PARACHUTE_GUARD=1`.
 - Improved driving input, short clicks, trigger minigames, and the accuracy of frame-time and frame-generation readouts.
 
 ### Contributors
@@ -888,7 +916,7 @@ Drop-in stability & audio hotfix over `v0.4.6` built with **Fat LTO (`x86-64-v3`
   - **Async Opus & DSP Convolution (`apu.rs`, `dsp.rs`, `LARP_AUDIO_ASYNC`, default on):** Moves Opus packet decoding (`1..=4` `THREAD_PRIORITY_HIGHEST` workers) and 1024-frame FFT convolution reverb (`1..=2` `THREAD_PRIORITY_HIGHEST` workers) off the title's real-time audio mixing thread, preventing audio crackles during frame pacing or streaming spikes.
   - **O(1) Sequential XMA Frame Cursor (`xma.rs`, `audio.rs`):** Adds `PacketCursor` to carry the within-packet frame index across sequential XMA reads instead of rescanning from `first_frame_bit` on every frame (`O(N^2)` → `O(1)`).
 - **Fixed Launcher Crash Log Lookup (`launcher/src-tauri/src/process.rs`, Issue #9):**
-  - Fixed `read_recent_crash_tail` resolving `data\data\7952987A\crashes.log` instead of `data\7952987A\crashes.log`, so exact `0x80000003` offsets (like `+0x2237178` missing/corrupt `appdata0.rpf`) and faulting DLLs are now diagnosed reliably.
+  - Fixed `read_recent_crash_tail` resolving a duplicated `data\data\` crash log path instead of the real crash log path, so exact `0x80000003` offsets (like `+0x2237178` missing or corrupt game archive) and faulting DLLs are now diagnosed reliably.
 
 ## 0.4.6 — Live Mid-Game KBM/PS5/Xbox Button Prompts, Native PS5/DS4 Controller Support (No SDL3 Needed), Crash Diagnostics & LarpCity Stability/Streaming PRs (0% Shader & PSO Cache Impact)
 
@@ -940,7 +968,7 @@ Drop-in update over `v0.4.2` with **0% DXIL shader-cache and 0% PSO-cache invali
   - Default upscaler sharpening is now subtle **`0.2` HDR-safe RCAS** (`Auto (0.2)`), easily adjustable (`0.1`–`1.0`) or disabled (`Off`) live.
 - **Native Hybrid Rockstar PC Keyboard & Mouse Support (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later):**
   - **Surgical Native RAGE Action Bridge (`larp-hle/native_actions.rs`):** Scroll-wheel weapon switching (`WheelUp`/`WheelDown` on foot and in Weapon Wheel, leaving Map zoom & Menus untouched), `H` headlights without ducking, `G` quick-throw / detonate explosives, `X` swap camera shoulder while aiming (suppresses jump), `Ctrl` underwater dive, `RMB` car/boat drive-by aim without braking or opening Weapon Wheel, and **0 ms** instant minigame right-stick detection (lockpicking, hotwiring, fishing).
-  - **Per-Seat Driving, Boats, Aircraft & Smart Camera Auto-Center (`larp-hle/vehicle.rs`, `mouselook.rs`):** Land vehicles (`W`/`S` gas/brake, `Shift`/`Ctrl` lean, `Space` handbrake, `LMB` fire, `RMB` aim), boats (`Space` stays boat-to-boat jump), Cinematic Camera (`Space` Auto Drive, `LMB`/`RMB` speed), aircraft (`Q`/`E` rudder yaw, `Space` fire), wheelchair detection, and `VehicleAutoCenter = auto` (1.5 s GTA V PC free-look hold, `F8` cycles live).
+  - **Per-Seat Driving, Boats, Aircraft & Smart Camera Auto-Center (`larp-hle/vehicle.rs`, `mouselook.rs`):** Land vehicles (`W`/`S` gas/brake, `Shift`/`Ctrl` lean, `Space` handbrake, `LMB` fire, `RMB` aim), boats (`Space` stays boat-to-boat jump), Cinematic Camera (`Space` Auto Drive, `LMB`/`RMB` speed), aircraft (`Q`/`E` rudder yaw, `Space` fire), wheelchair detection, and `VehicleAutoCenter = auto` (1.5 s PC free-look hold, `F8` cycles live).
   - **PC Keyboard Key-Cap & PlayStation Button Prompts (`larp-game/prompts.rs`, `Prompts = auto`):** Replaces on-screen Xbox icons with crisp vector PC key caps dynamically matching `bindings.ini` (switchable to `auto`, `keys`, `xbox`, or `playstation`).
   - **Live `F10 → Controls` Editor & Upgraded Launcher Keybinds Tab (`menu.rs`, `bindings.rs`, `launcher`):** Live in-game rebinding (including `Mouse1`–`Mouse5` and `CapsLock`) with atomic saves, `0xE000` extended scan codes, Settings header/separator hover skip & scroll-edge clipping, controller coexistence without stationary mouse stealing focus, automatic default `bindings.ini` creation, and `Classic` in-game controller scheme reminders.
 
@@ -1121,7 +1149,7 @@ First standalone Windows x64 release of **VODKA**. It includes an x86-64-v3 core
 | Release Polish | Fixed `DepthFunc = EQUAL` Z-fighting black spots on character skin/clothing below the neck by keeping RDNA2 unfused `v_mad_*` / `v_mac_*` as separate `fmul + fadd` (disabling `FMad` contraction and LLVM `fast` `UnsafeAlgebra` flags in `larp-shader`, and using exact `precise` unfused `SV_Position` math in `ped_mesh_common.hlsli`). Restored `precise` qualifiers on the 83 stock RT/compute replacement shaders. Added `larp prepare-shaders` for offline disk cache prewarming with live progress output. Built the player-first minimal monochrome Tauri v2 launcher with instant auto-save, clean underline settings tabs, contextual option dimming, quick graphics controls on Play, built-in **Universal MFG-Unlocker v1.7.3** (`dashdogy/MFG-Unlocker`) for native RTX 20/30/40 Streamline DLSS Frame Generation + Reflex, live palette studio, and verified runtime manager. Fixed `LARP_CAPTURE` (`note_gpu_work`) so full-res 1080p PNG captures work reliably. |
 | Community Fixes | Ported 16 verified stability, accuracy, VRAM, and performance fixes from [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp): save-slot recovery & identity checks (`d522834`, `4a13f4b`), unfilled indirect draw/mesh record guards (`037e2b7`), rebound descriptor stride-table lifetime retention (`a3eef66`), GPU-owned buffer copy synchronization (`c2821e4`), disjoint GPU write-range readback preservation (`eb7ea1f`), byte-exact BC7 dictionary index decoding (`7aecddd`), `Wait32BitValueX` guest mask enforcement (`7f6b7a3`), Chapter 1 boat/binoculars view-finish hang fix (`cf2ef8f`), per-submission buffer upload deduplication (`a7b8618`), auto-lowered stream budget on `<10 GiB` GPUs (`a086408`), earlier unused mip & idle upload arena reclamation (`e159429`), 64 MiB shadow snapshot pool cap with lock-free drops (`ed3d31d`), `RwLock` on RT structure map + cached `empty_gpu`/`counts_gpu` addresses (`da4376e`), hoisted 3×4 transform loads in the RT `TRIANGLES` compute shader (`8a84753`), and idle `query::drawn` fast-path + diagnostics-gated `halves` atomics (`de3ab30`). |
 
-| Post-Processing | Ported experimental post-processing screen-effect toggles from Darner `v2026.12.04.01` / VIda / ZiZc3 VI-Patch & `gamingwithhomie/larp` PR #591: **Depth of Field** (`depth_of_field`), **Vignette** (`vignette`), **Aim & Speed Vignette** (`aim_vignette`, build 1.0.2.1), and **Dark Screen Edges** (`dark_edges`), with per-program shader cache keying (so only the ~10–13 modified shaders re-translate when toggled off), composite shader-replacement bypass when stripped, in-game `F10` menu entries, and dedicated **Post-Processing & Screen Effects** toggles in **VODKA → Settings → Graphics**. |
+| Post-Processing | Ported experimental post-processing screen-effect toggles from Darner `v2026.12.04.01` / VIda / ZiZc3 VI-Patch & `gamingwithhomie/larp` PR #591: **Depth of Field** (`depth_of_field`), **Vignette** (`vignette`), **Aim & Speed Vignette** (`aim_vignette`, supported builds), and **Dark Screen Edges** (`dark_edges`), with per-program shader cache keying (so only the ~10–13 modified shaders re-translate when toggled off), composite shader-replacement bypass when stripped, in-game `F10` menu entries, and dedicated **Post-Processing & Screen Effects** toggles in **VODKA → Settings → Graphics**. |
 
 D3D12 submissions fell from **152.5 to 78 command lists per frame**. Level 1–5 DXIL compiler optimizations removed **more than 28,000 static DXIL instructions** from the benchmark shader corpus.
 

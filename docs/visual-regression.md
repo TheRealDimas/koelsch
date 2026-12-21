@@ -2,7 +2,7 @@
 
 Every performance comparison needs a separate rendering check. Faster frames can result from lost draws, missing textures or disabled effects. Keep the timing run free of capture, replay recording, debug layers and shader diagnostics. The timing and visual runs answer different questions.
 
-## VIrage v1 gate
+## Benchmark evidence gate
 
 Python 3.11+ runs the contract and scoring with the standard library. Visual
 collection and validation need Pillow, NumPy, FFmpeg with libx264 and ffprobe.

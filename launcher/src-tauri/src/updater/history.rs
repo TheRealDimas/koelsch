@@ -1,6 +1,9 @@
 //! Release selection is repeated at install time. The UI supplies a tag, never URLs.
 use super::*;
+use quick_xml::{Reader, events::Event};
+use regex::Regex;
 use serde::de::DeserializeOwned;
+use std::sync::OnceLock;
 
 // The public KOELSCH line starts at v0.0.1-beta, the first release with the shared launcher/core build stamp.
 const FIRST_PAIRED_BUILD: &str = "0.0.1-beta";
@@ -96,6 +99,35 @@ fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
         .with_context(|| format!("Parsing {name} release metadata"))
 }
 
+fn assemble_info(
+    source: Source,
+    tag: &str,
+    release_name: String,
+    notes: String,
+    asset_url: String,
+    asset_size: Option<u64>,
+    checksums_url: String,
+) -> UpdateInfo {
+    let page = source.page();
+    let latest_version = tag[1..].to_owned();
+    UpdateInfo {
+        current_version: CURRENT_VERSION.to_owned(),
+        update_available: is_newer(CURRENT_VERSION, &latest_version),
+        latest_version,
+        release_name: if release_name.trim().is_empty() {
+            tag.to_owned()
+        } else {
+            release_name
+        },
+        release_url: format!("{page}/tag/{tag}"),
+        notes,
+        asset_url: Some(asset_url),
+        asset_size,
+        checksums_url: Some(checksums_url),
+        source: source.name().to_owned(),
+    }
+}
+
 fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Result<UpdateInfo> {
     let tag = release.tag_name.as_str();
     published_version(tag, release.draft, release.prerelease)
@@ -134,22 +166,15 @@ fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Resu
         (1..=MAX_RELEASE_ZIP).contains(&zip.size) && (1..=65536).contains(&sums.size),
         "Invalid release asset size"
     );
-    let latest_version = tag[1..].to_owned();
-    Ok(UpdateInfo {
-        current_version: CURRENT_VERSION.to_owned(),
-        update_available: is_newer(CURRENT_VERSION, &latest_version),
-        latest_version,
-        release_name: release
-            .name
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| tag.to_owned()),
-        release_url,
-        notes: release.body.unwrap_or_default(),
-        asset_url: Some(zip.browser_download_url.clone()),
-        asset_size: Some(zip.size),
-        checksums_url: Some(sums.browser_download_url.clone()),
-        source: source.name().to_owned(),
-    })
+    Ok(assemble_info(
+        source,
+        tag,
+        release.name.unwrap_or_default(),
+        release.body.unwrap_or_default(),
+        zip.browser_download_url.clone(),
+        Some(zip.size),
+        sums.browser_download_url.clone(),
+    ))
 }
 
 fn latest_release(releases: Vec<GitHubRelease>) -> Option<GitHubRelease> {
@@ -163,16 +188,373 @@ fn latest_release(releases: Vec<GitHubRelease>) -> Option<GitHubRelease> {
         .map(|(_, release)| release)
 }
 
-pub(super) fn latest(source: Source) -> Result<UpdateInfo> {
+// The unauthenticated GitHub API allows only 60 requests per hour per public
+// IP address. When it returns 403 or 429, read the public release feed instead.
+// Asset URLs are deterministic for this repository and the checksum still
+// authenticates every download.
+#[derive(Clone, Debug)]
+struct WebRelease {
+    tag: String,
+    title: Option<String>,
+    notes: String,
+}
+
+fn decode_numeric_entities(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("&#") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find(';') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let code = &after[..end];
+        let parsed = if let Some(hex) = code.strip_prefix('x').or_else(|| code.strip_prefix('X')) {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            code.parse::<u32>().ok()
+        };
+        match parsed.and_then(char::from_u32) {
+            Some(ch) => {
+                out.push(ch);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str("&#");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_entities(value: &str) -> String {
+    let decoded = value
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&mdash;", "\u{2014}")
+        .replace("&ndash;", "\u{2013}")
+        .replace("&hellip;", "\u{2026}")
+        .replace("&lsquo;", "\u{2018}")
+        .replace("&rsquo;", "\u{2019}")
+        .replace("&ldquo;", "\u{201c}")
+        .replace("&rdquo;", "\u{201d}")
+        .replace("&copy;", "\u{00a9}")
+        .replace("&reg;", "\u{00ae}")
+        .replace("&trade;", "\u{2122}")
+        .replace("&amp;", "&");
+    decode_numeric_entities(&decoded)
+}
+
+fn html_to_text(html: &str) -> String {
+    static BREAKS: OnceLock<Regex> = OnceLock::new();
+    static ITEMS: OnceLock<Regex> = OnceLock::new();
+    static TAGS: OnceLock<Regex> = OnceLock::new();
+    let breaks = BREAKS.get_or_init(|| {
+        Regex::new(r"(?i)<\s*(?:br\s*/?|/p|/div|/h[1-6]|/li|/tr|/pre|/blockquote)[^>]*>")
+            .expect("valid HTML block pattern")
+    });
+    let items = ITEMS.get_or_init(|| {
+        Regex::new(r"(?i)<\s*li(?:\s[^>]*)?>").expect("valid HTML list pattern")
+    });
+    let tags = TAGS.get_or_init(|| Regex::new(r"(?s)<[^>]*>").expect("valid HTML tag pattern"));
+    let with_breaks = breaks.replace_all(html, "\n");
+    let with_items = items.replace_all(&with_breaks, "- ");
+    let plain = decode_entities(&tags.replace_all(&with_items, ""));
+    let mut lines = Vec::new();
+    for line in plain.lines() {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+fn atom_tag(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix("tag:github.com,2008:Repository/")?;
+    let (_, tag) = rest.split_once('/')?;
+    release_tag(tag).map(|_| tag)
+}
+
+fn parse_atom_releases(xml: &str) -> Result<Vec<WebRelease>> {
+    let mut reader = Reader::from_reader(xml.as_bytes());
+    let mut buffer = Vec::new();
+    let mut releases = Vec::new();
+    let mut in_entry = false;
+    let mut field: Option<&'static str> = None;
+    let mut id = String::new();
+    let mut title = String::new();
+    let mut content = String::new();
+    let mut text = String::new();
+    loop {
+        match reader.read_event_into(&mut buffer)? {
+            Event::Start(tag) => {
+                let name = tag.name().as_ref().to_ascii_lowercase();
+                if !in_entry && name == "entry" {
+                    in_entry = true;
+                    id.clear();
+                    title.clear();
+                    content.clear();
+                    field = None;
+                } else if in_entry && matches!(name.as_str(), "id" | "title" | "content") {
+                    field = Some(match name.as_str() {
+                        "id" => "id",
+                        "title" => "title",
+                        _ => "content",
+                    });
+                    text.clear();
+                }
+            }
+            Event::Text(event) if field.is_some() => {
+                text.push_str(event.as_ref());
+            }
+            Event::GeneralRef(event) if field.is_some() => {
+                match event.resolve_char_ref() {
+                    Ok(Some(ch)) => text.push(ch),
+                    Ok(None) => text.push_str(match event.as_ref() {
+                        "lt" => "<",
+                        "gt" => ">",
+                        "amp" => "&",
+                        "quot" => "\"",
+                        "apos" => "'",
+                        _ => "",
+                    }),
+                    Err(_) => {}
+                }
+            }
+            Event::CData(event) if field.is_some() => {
+                text.push_str(event.as_ref());
+            }
+            Event::End(tag) => {
+                let name = tag.name().as_ref().to_ascii_lowercase();
+                if name == "entry" && in_entry {
+                    if let Some(tag) = atom_tag(id.trim()) {
+                        releases.push(WebRelease {
+                            tag: tag.to_owned(),
+                            title: (!title.trim().is_empty()).then(|| title.trim().to_owned()),
+                            notes: html_to_text(&content),
+                        });
+                    }
+                    in_entry = false;
+                    field = None;
+                } else if field == Some(name.as_str()) {
+                    let target = match name.as_str() {
+                        "id" => &mut id,
+                        "title" => &mut title,
+                        _ => &mut content,
+                    };
+                    target.push_str(&text);
+                    field = None;
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    Ok(releases)
+}
+
+fn web_get_text(
+    source: Source,
+    url: &str,
+    accept: &str,
+    limit: u64,
+    suffix: &str,
+) -> Result<String> {
+    let client = http_client(Duration::from_secs(20))?;
+    let response = client
+        .get(url)
+        .header("Accept", accept)
+        .send()
+        .with_context(|| format!("Checking {} for releases", source.name()))?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("{}", status_message(source.name(), status, suffix));
+    }
+    response_text(response, limit)
+}
+
+fn web_feed(source: Source) -> Result<Vec<WebRelease>> {
+    let url = format!("{}.atom", source.page());
+    let xml = web_get_text(
+        source,
+        &url,
+        "application/atom+xml",
+        8 * 1024 * 1024,
+        "?per_page=100",
+    )?;
+    parse_atom_releases(&xml).context("Parsing GitHub release feed")
+}
+
+fn html_release_tags(html: &str) -> Vec<String> {
+    static LINK: OnceLock<Regex> = OnceLock::new();
+    let link = LINK.get_or_init(|| {
+        Regex::new(r#"/releases/tag/(v[0-9][^\"'<>\s?#/]*)"#).expect("valid release link pattern")
+    });
+    let mut seen = std::collections::HashSet::new();
+    link.captures_iter(html)
+        .filter_map(|capture| capture.get(1))
+        .map(|matched| matched.as_str().to_owned())
+        .filter(|tag| release_tag(tag).is_some() && seen.insert(tag.clone()))
+        .collect()
+}
+
+const WEB_HISTORY_LIMIT: usize = 100;
+
+fn web_history(source: Source) -> Result<Vec<WebRelease>> {
+    let mut releases = web_feed(source)?;
+    // The Atom feed stops at ten entries. Only then read the older public
+    // release pages; every tag is validated again when a version is selected.
+    if releases.len() >= 10 {
+        let mut seen: std::collections::HashSet<String> =
+            releases.iter().map(|release| release.tag.clone()).collect();
+        for page in 2..=10 {
+            if releases.len() >= WEB_HISTORY_LIMIT {
+                break;
+            }
+            let url = format!("{}?page={page}", source.page());
+            let Ok(html) =
+                web_get_text(source, &url, "text/html", 8 * 1024 * 1024, "?per_page=100")
+            else {
+                break;
+            };
+            let mut added = 0;
+            for tag in html_release_tags(&html) {
+                if releases.len() >= WEB_HISTORY_LIMIT {
+                    break;
+                }
+                if seen.insert(tag.clone()) {
+                    releases.push(WebRelease {
+                        tag,
+                        title: None,
+                        notes: String::new(),
+                    });
+                    added += 1;
+                }
+            }
+            if added == 0 {
+                break;
+            }
+        }
+    }
+    Ok(releases)
+}
+
+fn web_info(
+    source: Source,
+    tag: &str,
+    title: Option<String>,
+    notes: String,
+) -> Result<UpdateInfo> {
+    published_version(tag, false, false).context("Expected a published release")?;
+    let page = source.page();
+    Ok(assemble_info(
+        source,
+        tag,
+        title.unwrap_or_default(),
+        notes,
+        format!("{page}/download/{tag}/{ASSET_NAME}"),
+        None,
+        format!("{page}/download/{tag}/{CHECKSUMS_NAME}"),
+    ))
+}
+
+fn web_latest(source: Source) -> Result<UpdateInfo> {
+    let release = web_feed(source)?
+        .into_iter()
+        .filter_map(|release| {
+            let version = release_tag(&release.tag)?;
+            Some((version, release))
+        })
+        .max_by(|left, right| left.0.cmp(&right.0))
+        .map(|(_, release)| release)
+        .context("No KOELSCH release has been published on GitHub yet.")?;
+    web_info(source, &release.tag, release.title, release.notes)
+}
+
+fn web_release(source: Source, tag: &str) -> Result<UpdateInfo> {
+    if let Some(release) = web_feed(source)?.into_iter().find(|release| release.tag == tag) {
+        return web_info(source, tag, release.title, release.notes);
+    }
+    // The Atom feed lists only the most recent ten releases. Verify older tags
+    // on their public release page before returning deterministic asset URLs.
+    let page = format!("{}/tag/{tag}", source.page());
+    web_get_text(
+        source,
+        &page,
+        "text/html",
+        8 * 1024 * 1024,
+        &format!("/tags/{tag}"),
+    )?;
+    web_info(source, tag, None, String::new())
+}
+
+fn eligible_web(source: Source, releases: Vec<WebRelease>, current: &str) -> Vec<UpdateInfo> {
+    let mut versions = std::collections::BTreeMap::new();
+    for release in releases {
+        if let Ok(version) = rollback_before(&release.tag, current)
+            && let Ok(info) = web_info(source, &release.tag, release.title, release.notes)
+        {
+            versions.entry(version).or_insert(info);
+        }
+    }
+    versions.into_values().rev().collect()
+}
+
+fn web_list(source: Source) -> Result<Vec<UpdateInfo>> {
+    Ok(eligible_web(source, web_history(source)?, CURRENT_VERSION))
+}
+
+fn api_unavailable(error: &anyhow::Error) -> bool {
+    if error
+        .chain()
+        .any(|cause| cause.is::<reqwest::Error>() || cause.is::<std::io::Error>())
+    {
+        return true;
+    }
+    let text = format!("{error:#}");
+    ["HTTP 403", "HTTP 429", "HTTP 5", "Parsing GitHub release metadata"]
+        .iter()
+        .any(|marker| text.contains(marker))
+}
+
+fn with_web_fallback<T>(
+    source: Source,
+    api: Result<T>,
+    web: impl FnOnce(Source) -> Result<T>,
+) -> Result<T> {
+    match api {
+        Ok(value) => Ok(value),
+        Err(error) if api_unavailable(&error) => web(source)
+            .map_err(|fallback| anyhow!("{error:#}. Web fallback failed: {fallback:#}")),
+        Err(error) => Err(error),
+    }
+}
+
+fn api_latest(source: Source) -> Result<UpdateInfo> {
     let releases: Vec<GitHubRelease> = fetch(source, "?per_page=100")?;
     let release =
         latest_release(releases).context("No KOELSCH release has been published on GitHub yet.")?;
     info(source, release, None)
 }
 
+pub(super) fn latest(source: Source) -> Result<UpdateInfo> {
+    with_web_fallback(source, api_latest(source), web_latest)
+}
+
 pub(super) fn release(source: Source, tag: &str) -> Result<UpdateInfo> {
     ensure!(release_tag(tag).is_some(), "Invalid release tag");
-    info(source, fetch(source, &format!("/tags/{tag}"))?, Some(tag))
+    let api = fetch(source, &format!("/tags/{tag}"))
+        .and_then(|release| info(source, release, Some(tag)));
+    with_web_fallback(source, api, |source| web_release(source, tag))
 }
 
 pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
@@ -196,12 +578,17 @@ fn eligible(source: Source, releases: Vec<GitHubRelease>) -> Vec<UpdateInfo> {
     eligible_before(source, releases, CURRENT_VERSION)
 }
 
-fn list(source: Source) -> Result<Vec<UpdateInfo>> {
+fn api_list(source: Source) -> Result<Vec<UpdateInfo>> {
     Ok(eligible(source, fetch(source, "?per_page=100")?))
 }
 
+#[cfg(test)]
+fn list(source: Source) -> Result<Vec<UpdateInfo>> {
+    with_web_fallback(source, api_list(source), web_list)
+}
+
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
-    list(Source::GitHub)
+    with_web_fallback(Source::GitHub, api_list(Source::GitHub), web_list)
 }
 
 // The checksum authenticates the ZIP against the release metadata. Check the
@@ -438,6 +825,184 @@ mod tests {
             assert_eq!(result.release_name, "v0.5.0");
             assert_eq!(result.notes, "");
         }
+    }
+
+    #[test]
+    fn atom_feed_parses_releases_and_readable_notes() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1502426875/v0.0.8-beta</id>
+    <title>v0.0.8-beta</title>
+    <content type="html">&lt;h2&gt;Changes&lt;/h2&gt;&lt;p&gt;Fix &lt;code&gt;update&lt;/code&gt; and &amp;amp; rollback.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;One&lt;/li&gt;&lt;li&gt;Two&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1502426875/not-a-tag</id>
+    <title>Ignored</title>
+    <content type="html">ignored</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1502426875/v0.0.7-beta</id>
+    <title>KOELSCH v0.0.7-beta</title>
+    <content type="html"></content>
+  </entry>
+</feed>"#;
+        let releases = parse_atom_releases(xml).unwrap();
+        assert_eq!(releases.len(), 2);
+        assert_eq!(releases[0].tag, "v0.0.8-beta");
+        assert_eq!(releases[0].title.as_deref(), Some("v0.0.8-beta"));
+        assert_eq!(releases[0].notes, "Changes\nFix update and & rollback.\n- One\n- Two");
+        assert_eq!(releases[1].tag, "v0.0.7-beta");
+        assert_eq!(releases[1].notes, "");
+    }
+
+    #[test]
+    fn web_fallback_builds_deterministic_asset_urls() {
+        let info = web_info(
+            Source::GitHub,
+            "v0.0.7-beta",
+            Some("KOELSCH v0.0.7-beta".into()),
+            "Notes".into(),
+        )
+        .unwrap();
+        assert_eq!(info.current_version, CURRENT_VERSION);
+        assert_eq!(info.latest_version, "0.0.7-beta");
+        assert_eq!(info.release_name, "KOELSCH v0.0.7-beta");
+        assert_eq!(info.release_url, "https://github.com/TheRealDimas/koelsch/releases/tag/v0.0.7-beta");
+        assert_eq!(
+            info.asset_url.as_deref(),
+            Some("https://github.com/TheRealDimas/koelsch/releases/download/v0.0.7-beta/koelsch-win64.zip")
+        );
+        assert_eq!(
+            info.checksums_url.as_deref(),
+            Some("https://github.com/TheRealDimas/koelsch/releases/download/v0.0.7-beta/SHA256SUMS.txt")
+        );
+        assert_eq!(info.asset_size, None);
+        assert_eq!(info.source, "GitHub");
+        let empty_title = web_info(Source::GitHub, "v0.0.7-beta", None, String::new()).unwrap();
+        assert_eq!(empty_title.release_name, "v0.0.7-beta");
+    }
+
+    #[test]
+    fn web_history_filters_and_sorts_like_the_api_history() {
+        let release = |tag: &str| WebRelease {
+            tag: tag.into(),
+            title: None,
+            notes: String::new(),
+        };
+        let input = vec![
+            release("v0.0.10-beta"),
+            release("v0.0.2-beta"),
+            release("v0.0.10-beta"),
+            release("v0.0.0"),
+            release("not-a-tag"),
+            release("v0.0.11-beta"),
+        ];
+        let versions: Vec<_> = eligible_web(Source::GitHub, input, "0.0.11-beta")
+            .into_iter()
+            .map(|info| info.latest_version)
+            .collect();
+        assert_eq!(versions, ["0.0.10-beta", "0.0.2-beta"]);
+    }
+
+    #[test]
+    fn html_text_decodes_common_and_numeric_entities() {
+        assert_eq!(
+            html_to_text("<p>A&nbsp;&mdash; B &#8211; C &#x2014; D &amp; E</p>"),
+            "A \u{2014} B \u{2013} C \u{2014} D & E"
+        );
+        assert_eq!(html_to_text("<p>broken &#x110000; entity</p>"), "broken &#x110000; entity");
+    }
+
+    #[test]
+    fn html_release_pages_yield_only_canonical_older_tags() {
+        let html = r#"
+<a href="/TheRealDimas/koelsch/releases/tag/v0.0.1-beta">old</a>
+<a href="/TheRealDimas/koelsch/releases/tag/v0.0.7-beta">new</a>
+<a href="/TheRealDimas/koelsch/releases/tag/v0.0.7-beta">duplicate</a>
+<a href="/TheRealDimas/koelsch/releases/tag/not-a-tag">invalid</a>
+<a href="/TheRealDimas/koelsch/releases/download/v0.0.8-beta/koelsch-win64.zip">asset</a>"#;
+        assert_eq!(
+            html_release_tags(html),
+            ["v0.0.1-beta", "v0.0.7-beta"]
+        );
+    }
+
+    #[test]
+    fn web_fallback_handles_rate_limit_transport_and_server_errors() {
+        assert!(api_unavailable(&anyhow!(
+            "GitHub refused the release check (HTTP 403). Try again later."
+        )));
+        assert!(api_unavailable(&anyhow!(
+            "GitHub refused the release check (HTTP 429). Try again later."
+        )));
+        assert!(api_unavailable(&anyhow!(
+            "GitHub returned HTTP 500 Internal Server Error"
+        )));
+        assert!(api_unavailable(&anyhow!(
+            "GitHub returned HTTP 503 Service Unavailable"
+        )));
+        let transport = anyhow!(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset"
+        ))
+        .context("Checking GitHub for releases");
+        assert!(api_unavailable(&transport));
+        assert!(api_unavailable(&anyhow!(
+            "Parsing GitHub release metadata: expected value"
+        )));
+        assert!(!api_unavailable(&anyhow!(
+            "Release v0.0.9 is not available on GitHub."
+        )));
+        let mut fallback_calls = 0;
+        let ok: Result<()> = with_web_fallback(
+            Source::GitHub,
+            Err(anyhow!("GitHub refused the release check (HTTP 403). Try again later.")),
+            |_| {
+                fallback_calls += 1;
+                Ok(())
+            },
+        );
+        assert!(ok.is_ok());
+        assert_eq!(fallback_calls, 1);
+        let not_found: Result<()> = with_web_fallback(
+            Source::GitHub,
+            Err(anyhow!("Release v0.0.9 is not available on GitHub.")),
+            |_| {
+                fallback_calls += 1;
+                Ok(())
+            },
+        );
+        assert!(not_found.is_err());
+        assert_eq!(fallback_calls, 1);
+        let combined: Result<()> = with_web_fallback(
+            Source::GitHub,
+            Err(anyhow!("GitHub refused the release check (HTTP 403). Try again later.")),
+            |_| Err(anyhow!("GitHub returned HTTP 503 Service Unavailable")),
+        );
+        let message = combined.unwrap_err().to_string();
+        assert!(message.contains("HTTP 403") && message.contains("Web fallback failed"));
+    }
+
+    #[test]
+    #[ignore = "Live read-only request to the release host"]
+    fn official_web_fallback_is_usable() {
+        let source = Source::GitHub;
+        let latest = web_latest(source).unwrap();
+        assert!(release_tag(&format!("v{}", latest.latest_version)).is_some());
+        assert!(latest.asset_url.is_some());
+        assert!(latest.checksums_url.is_some());
+        let history = web_list(source).unwrap();
+        assert!(!history.is_empty());
+        let first = history.first().unwrap();
+        let tag = format!("v{}", first.latest_version);
+        let exact = web_release(source, &tag).unwrap();
+        assert_eq!(first.asset_url, exact.asset_url);
+        assert_eq!(first.checksums_url, exact.checksums_url);
+        let oldest = history.last().unwrap();
+        let oldest_tag = format!("v{}", oldest.latest_version);
+        assert!(web_release(source, &oldest_tag).is_ok());
+        println!("web fallback: latest v{}, {} versions through {}", latest.latest_version, history.len(), oldest_tag);
     }
 
     #[test]

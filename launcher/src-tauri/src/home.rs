@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::config::Config;
@@ -1044,14 +1044,6 @@ pub(crate) fn legacy_config_dirs(fallback: Option<&Path>) -> Vec<PathBuf> {
         dirs.push(fallback.to_owned());
     }
     dirs
-}
-
-/// Create all directories of the active home layout when needed.
-pub(crate) fn ensure_dirs(root: &Path) -> Result<()> {
-    for name in ["cache", "cache/shaders", "cache/dstorage", "cache/pipelines", "cache/textures", "data", "runtimes", "shader-replace", "mods", "crashes", "benchmarks"] {
-        fs::create_dir_all(root.join(name)).with_context(|| format!("Creating {}", root.join(name).display()))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -240,7 +240,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'rainFix',
     label: 'Rain Fix (Experimental)',
-    description: 'Restores missing rain in free roam on build 1.0.2.1. Missions and cutscenes keep their own weather.',
+    description: 'Restores missing rain in free roam. Missions and cutscenes keep their own weather.',
     control: 'toggle',
   },
   {
@@ -354,7 +354,7 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'viceCityPack',
-    label: 'Vice City Pack',
+    label: 'Expansion Pack',
     description: 'Enable if you own this pack.',
     control: 'toggle',
   },

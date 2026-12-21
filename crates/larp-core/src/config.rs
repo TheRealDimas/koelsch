@@ -93,6 +93,7 @@ fn default_dir_from(name: &str, var: impl Fn(&str) -> Option<OsString>) -> Resul
 
 /// `<dir>/<name>` when it is an existing folder outside the source tree.
 /// A build run from the repository never picks up a folder inside it.
+#[cfg(test)]
 fn portable_dir(dir: &Path, name: &str) -> Option<PathBuf> {
     let candidate = dir.join(name);
     (candidate.is_dir() && ensure_outside_repo(&candidate).is_ok()).then_some(candidate)

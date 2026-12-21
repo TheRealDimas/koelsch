@@ -436,6 +436,12 @@ pub fn stand_in_for(profile: TranslationProfile) -> Result<(), &'static str> {
 }
 
 /// Whether the selected host policy is an NVIDIA adapter (native or Wine).
+/// Whether the host GPU is an NVIDIA Blackwell card (RTX 50), which can
+/// run native multi-frame generation.
+pub(crate) fn blackwell_gpu() -> bool {
+    policy().family == GpuFamily::NvidiaBlackwell
+}
+
 pub(crate) fn on_nvidia() -> bool {
     policy().vendor == Vendor::Nvidia
 }

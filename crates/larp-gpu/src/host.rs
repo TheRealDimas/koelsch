@@ -18698,14 +18698,13 @@ impl Host {
             let scene_capture = (diagnostic_capture && !diagnostic_composed)
                 .then(|| crate::capture::read_back(&self.device, list, texture))
                 .flatten();
-            // The layer's panel over the frame, if one shows (expects and leaves `back` in COPY_DEST).
-            // When the overlay is hidden, skip the redundant `state -> COPY_DEST` barrier and
-            // transition directly `state -> PRESENT` below.
+            // This presenter always submits the list below before another
+            // present can use the panel. Frame generation can still cancel.
             let overlay = if crate::overlay::shown() {
-                if state != D3D12_RESOURCE_STATE_COPY_DEST {
-                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 }
-                crate::overlay::record(self, list, &back, format, width, height)
+                crate::overlay::record(self, list, &back, format, width, height).map(|batch| batch.submitted())
             } else {
                 None
             };
@@ -19096,46 +19095,6 @@ fn window_gone(hwnd: HWND) {
             // SAFETY: ends our own process, with no DLL teardown.
             let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
         }
-    }
-}
-
-/// The DPI of the monitor the picture's window is on, and the height of the
-/// window's client area in that monitor's pixels: for the size of what the
-/// layer draws over the picture (`crate::overlay`). Asked as a thread that
-/// knows each monitor's DPI, whatever the process declared of itself (one
-/// that declared nothing is told 96 and a client area scaled to match).
-pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
-    }
-    #[link(name = "shcore")]
-    unsafe extern "system" {
-        fn GetDpiForMonitor(monitor: *mut std::ffi::c_void, kind: u32, x: *mut u32, y: *mut u32) -> i32;
-    }
-    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
-    const PER_MONITOR: isize = -4;
-    /// `MDT_EFFECTIVE_DPI`.
-    const EFFECTIVE: u32 = 0;
-    let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);
-    if hwnd.0.is_null() {
-        return None;
-    }
-    // SAFETY: plain queries of a window of this process; the thread's
-    // context is put back as it was.
-    unsafe {
-        let was = SetThreadDpiAwarenessContext(PER_MONITOR);
-        let (mut x, mut y) = (0u32, 0u32);
-        let asked = GetDpiForMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0, EFFECTIVE, &mut x, &mut y);
-        let mut client = RECT::default();
-        let sized = GetClientRect(hwnd, &mut client);
-        if was != 0 {
-            SetThreadDpiAwarenessContext(was);
-        }
-        (asked >= 0 && y > 0 && sized.is_ok() && client.bottom > client.top).then(|| (y, (client.bottom - client.top) as u32))
     }
 }
 

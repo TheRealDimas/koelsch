@@ -312,7 +312,7 @@ pub(super) fn diagnose_run(
             if game_offset == Some(0x3e42541) {
                 "Game Assertion (0x80000003): Missing data\\ttdb\\graphics\\ttdb_graphics.ttpf in your game folder. Re-verify your game dump.".into()
             } else if matches!(game_offset, Some(0x2237178 | 0x2237320)) {
-                "Game Assertion (0x80000003): Missing or corrupted appdata0.rpf. Ensure game_scarlett_master.exe is in the same folder as your .rpf files.".into()
+                "Game Assertion (0x80000003): Missing or corrupted game archive. Ensure the game executable is in the same folder as your .rpf files.".into()
             } else if game_offset == Some(0x2219650) {
                 "Game assertion at +0x2219650 (0x80000003). If you use Native/DLAA on Series S, try Quality or Performance. Otherwise check crashes.log for details.".into()
             } else if matches!(game_offset, Some(0x1ce6e13 | 0x29defb1)) {

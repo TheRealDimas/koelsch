@@ -406,7 +406,7 @@ struct Interface {
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let key = (ReplacementHash::parse(hash)?, stage);
-    files().active(key, crate::host::shadow_od())
+    FOLDER.get()?.as_ref().ok()?.active(key, crate::host::shadow_od())
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and
@@ -428,11 +428,6 @@ fn bundled_dir(dir: &Path) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let Ok(default) = exe.with_file_name("shader-replace").canonicalize() else { return false };
     dir.canonicalize().is_ok_and(|path| path == default)
-}
-
-/// The usable files, read by [`open`] at the start.
-fn files() -> &'static Replacements {
-    FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
 /// A deterministic digest of every active shader replacement (bytes, `.views`,

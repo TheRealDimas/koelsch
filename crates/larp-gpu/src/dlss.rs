@@ -161,7 +161,7 @@ fn choose_upscaler(
         _ => false,
     };
     if asked == DEFAULT {
-        default_upscaler(amd_fsr, dlss_ready, fsr_ready, intel_xess && xess_ready)
+        default_upscaler_for(amd_fsr, dlss_ready, fsr_ready, intel_xess && xess_ready)
     } else if ready(asked) {
         asked
     } else if !amd_fsr && intel_xess && xess_ready {
@@ -171,11 +171,22 @@ fn choose_upscaler(
     }
 }
 
+/// The upscaler Auto would use with the runtimes available right now, shared
+/// with the F10 value label.
+pub fn default_upscaler() -> u32 {
+    default_upscaler_for(
+        crate::amd::fsr_frame_generation_enabled(),
+        ready(DLSS),
+        ready(FSR),
+        crate::intel::xess_upscaling_requested() && ready(XESS),
+    )
+}
+
 /// The default upscaler: Intel Arc's XeSS switch prefers XeSS when its
 /// runtime is ready, else AMD's launcher switch prefers FSR when ready, else
 /// the existing DLSS-then-FSR order. An explicit setting still wins in
 /// [`asked_upscaler`].
-fn default_upscaler(amd_fsr: bool, dlss_ready: bool, fsr_ready: bool, intel_xess: bool) -> u32 {
+fn default_upscaler_for(amd_fsr: bool, dlss_ready: bool, fsr_ready: bool, intel_xess: bool) -> u32 {
     if intel_xess {
         XESS
     } else if amd_fsr && fsr_ready {
@@ -2784,14 +2795,14 @@ mod tests {
 
     #[test]
     fn amd_fsr_and_intel_xess_switches_prefer_their_ready_runtime() {
-        use super::{DLSS, FSR, OWN, XESS, default_upscaler};
-        assert_eq!(default_upscaler(false, true, true, true), XESS);
-        assert_eq!(default_upscaler(true, true, true, false), FSR);
-        assert_eq!(default_upscaler(true, true, false, false), DLSS);
-        assert_eq!(default_upscaler(true, false, false, false), OWN);
-        assert_eq!(default_upscaler(false, true, true, false), DLSS);
-        assert_eq!(default_upscaler(false, false, true, false), FSR);
-        assert_eq!(default_upscaler(false, false, false, false), OWN);
+        use super::{DLSS, FSR, OWN, XESS, default_upscaler_for};
+        assert_eq!(default_upscaler_for(false, true, true, true), XESS);
+        assert_eq!(default_upscaler_for(true, true, true, false), FSR);
+        assert_eq!(default_upscaler_for(true, true, false, false), DLSS);
+        assert_eq!(default_upscaler_for(true, false, false, false), OWN);
+        assert_eq!(default_upscaler_for(false, true, true, false), DLSS);
+        assert_eq!(default_upscaler_for(false, false, true, false), FSR);
+        assert_eq!(default_upscaler_for(false, false, false, false), OWN);
     }
 
     #[test]

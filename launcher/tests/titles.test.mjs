@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readdirSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
@@ -9,6 +10,25 @@ assert.ok(file, 'pages/titles.ts exists')
 const titleFieldSelector = "const TITLE_FIELD_SELECTOR = 'input[id], select[id], textarea[id]'"
 const addTitleFieldIds = ['title-add-id', 'title-add-name', 'title-add-exe', 'title-add-dir']
 const dlcFieldIds = titleId => [`title-dlc-id-${titleId}`, `title-dlc-name-${titleId}`, `title-dlc-dir-${titleId}`]
+const titleFixture = {
+  id: '7952987A', name: 'Xbox Series Title', primary: true, executable: 'game.exe', gameDir: 'E:/Games', gameExists: true,
+  saveDir: 'C:/saves', saveSlots: 2, modsDir: 'C:/mods', modsCount: 0,
+  overridesDir: 'C:/overrides', overrides: [], enabledOverrides: 0,
+  dlcDir: 'C:/dlc', dlc: [], enabledDlc: 0,
+  viseDir: 'C:/vise', shadersDir: 'C:/shaders', directOverrideDir: 'C:/direct',
+}
+
+function renderTitleCard(context = {}) {
+  const source = [declaration('dlcFieldIds'), declaration('titleCard'), 'titleCard(title)'].join('\n')
+  return runInNewContext(launcherScript(source), {
+    title: titleFixture,
+    icons: { folder: '<svg></svg>' },
+    t: value => value,
+    tx: (source, ...args) => String(source).replace('{0}', String(args[0] ?? '')),
+    esc: value => String(value),
+    ...context,
+  })
+}
 
 function declaration(name, fileName = 'pages/titles.ts') {
   const source = fileName === 'pages/titles.ts' ? file : modules.find(node => node.fileName === fileName)
@@ -201,6 +221,52 @@ test('saving a DLC clears its fields only after success', async () => {
       assert.equal(fields['title-dlc-id-7952987A'].value, '9PN4LLBR8RCH')
       assert.equal(state.error, 'Error: save failed')
     }
+  }
+})
+
+test('title folder buttons name each folder and keep their open kind', () => {
+  const html = renderTitleCard()
+  const buttons = [...html.matchAll(/<button\b[^>]*\bdata-action="title-open"[^>]*>([\s\S]*?)<\/button>/g)]
+  const expected = [
+    ['saves', 'Saves'], ['mods', 'Mods'], ['overrides', 'Overrides'],
+    ['direct-overrides', 'Direct overrides'], ['dlc', 'DLC'], ['vise', 'VISE'], ['shaders', 'Shaders'],
+  ]
+  assert.equal(buttons.length, expected.length)
+  for (const [index, [kind, label]] of expected.entries()) {
+    const [button, body] = buttons[index]
+    assert.match(button, new RegExp(`data-kind="${kind}"`))
+    assert.match(button, new RegExp(`aria-label="Open ${label}"`))
+    assert.match(body, new RegExp(`<span>${label}</span>`))
+  }
+})
+
+test('title folder labels use translated catalog text and exist in all 13 locales', async () => {
+  const localeDir = new URL('../src/locales/', import.meta.url)
+  const files = readdirSync(localeDir).filter(file => file.endsWith('.ts'))
+  assert.equal(files.length, 13)
+  for (const file of files) {
+    const { default: catalog } = await import(new URL(file, localeDir))
+    for (const key of ['Folders', 'Saves', 'Mods', 'Overrides', 'Direct overrides', 'Shaders', 'Open {0}']) {
+      assert.ok(catalog[key]?.trim(), `${file} missing ${key}`)
+    }
+  }
+  const catalog = (await import(new URL('de.ts', localeDir))).default
+  const translate = (source, ...args) => {
+    const text = catalog[source] ?? source
+    return args.length ? text.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)] ?? `{${index}}`)) : text
+  }
+  const html = renderTitleCard({ t: translate, tx: translate, esc: value => String(value) })
+  const buttons = [...html.matchAll(/<button\b[^>]*\bdata-action="title-open"[^>]*>([\s\S]*?)<\/button>/g)]
+  const expected = [
+    ['saves', 'Spielstände'], ['mods', 'Mods'], ['overrides', 'Overrides'],
+    ['direct-overrides', 'Direkte Overrides'], ['dlc', 'DLC'], ['vise', 'VISE'], ['shaders', 'Shader'],
+  ]
+  assert.equal(buttons.length, expected.length)
+  for (const [index, [kind, label]] of expected.entries()) {
+    const [button, body] = buttons[index]
+    assert.match(button, new RegExp(`data-kind="${kind}"`))
+    assert.match(button, new RegExp(`aria-label="${label} öffnen"`))
+    assert.match(body, new RegExp(`<span>${label}</span>`))
   }
 })
 

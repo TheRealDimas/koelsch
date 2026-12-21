@@ -166,14 +166,17 @@ def msi_tables(path):
                 [row[:5] for row in rows("SELECT * FROM RemoveFile")],
                 [row[:5] for row in rows("SELECT * FROM RemoveRegistry")],
                 [row[:6] for row in rows("SELECT * FROM Registry")],
-                [row[0] for row in rows("SELECT * FROM Upgrade")])
+                [row[0] for row in rows("SELECT * FROM Upgrade")],
+                [row[:2] for row in rows("SELECT * FROM Wix4CloseApplication")],
+                {row[0]: int(row[2] or 0) for row in rows("SELECT * FROM InstallExecuteSequence")})
     finally:
         dll.MsiCloseHandle(database)
 
 def installer(dist, pkg):
     # Inspect the MSI tables and payload without executing the package.
     setup = dist / SETUP
-    props, files, components, directories, shortcuts, remove_files, remove_registry, registry, upgrade = msi_tables(setup)
+    (props, files, components, directories, shortcuts, remove_files, remove_registry,
+     registry, upgrade, close_apps, sequence) = msi_tables(setup)
     expected = {f["path"]: f for f in pkg["files"]}
     require(props.get("ProductName") == "KOELSCH" and props.get("Manufacturer") == "TheRealDimas"
             and props.get("ProductVersion") == pkg["version"].split("-", 1)[0]
@@ -182,6 +185,20 @@ def installer(dist, pkg):
             and props.get("ALLUSERS") != "1" and props.get("ARPPRODUCTICON") == "koelschIcon"
             and props.get("ARPNOMODIFY") == "1" and props.get("ARPNOREPAIR") == "1"
             and props.get("ARPCOMMENTS") == "KOELSCH " + pkg["version"], "installer metadata")
+    # Unversioned payload files must replace existing files even when their
+    # timestamps look modified (such as files left by an older NSIS install).
+    require(props.get("REINSTALLMODE") == "amus", "installer file replacement")
+    # A running launcher keeps the single-instance lock and forwards new starts
+    # to the old process. Close it before InstallFiles replaces the binaries.
+    close_targets = {row[0]: row[1] for row in close_apps}
+    require(close_targets.get("CloseLauncher") == "koelsch-launcher.exe" and
+            close_targets.get("CloseLegacyLauncher") == "vodka-launcher.exe",
+            "installer closes the running launcher")
+    close_action = next((name for name in sequence
+                         if "CloseApplications" in name and "Deferred" not in name), None)
+    require(close_action is not None and "InstallFiles" in sequence
+            and sequence[close_action] < sequence["InstallFiles"],
+            "installer closes the running launcher before files")
     require(directories.get("INSTALLFOLDER") == ("LocalAppDataFolder", "KOELSCH"),
             "installer location")
     require({row[0] for row in shortcuts} == {"DesktopFolder", "ProgramMenuDir"} and

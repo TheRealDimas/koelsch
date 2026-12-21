@@ -659,7 +659,7 @@ test('startup recovery renders localized notices and opens only the relevant des
     assert.match(host.innerHTML, /0x887E0003/)
     assert.notEqual(t('Open Runtimes'), 'Open Runtimes')
     assert.equal(show('gameBuild'), 'notice-pick-game')
-    assert.match(host.innerHTML, /game_scarlett_master\.exe/)
+    assert.ok(host.innerHTML.includes(esc(t('Unsupported game build. Choose a folder with an unmodified game executable from a supported build.'))))
     const incomplete = { kind: 'shaders', message: 'Shader preparation incomplete', startupError: null }
     const empty = state.refineFailureNotice({ ...incomplete, total: 0 })
     state.setNotice(empty.text, true, empty.actions)
@@ -973,7 +973,7 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
     assert.ok(backendText('Custom, up to 42 GB.').includes('42'))
     assert.notEqual(backendText('Custom, up to 42 GB.'), 'Custom, up to 42 GB.')
     assert.notEqual(backendText('The cache folder does not exist yet. Prepare shaders first.'), 'The cache folder does not exist yet. Prepare shaders first.')
-    assert.notEqual(backendText('The game could not read packs.rpf. Verify your game files and try again.'), 'The game could not read packs.rpf. Verify your game files and try again.')
+    assert.notEqual(backendText('The game could not read its data archive. Verify your game files and try again.'), 'The game could not read its data archive. Verify your game files and try again.')
     assert.equal(backendText('untouched diagnostic 0x1234'), 'untouched diagnostic 0x1234')
     const trap = 'KOELSCH could not resolve the import libHttpClient.GDK.dll!HCInitialize (0xC0000409). See launcher.log for details.'
     const translated = backendText(trap)
@@ -990,7 +990,7 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
 
 test('Play: repeated zero reads have a distinct localized archive hint', async () => {
   const hint = 'The game read only zeros from a compressed archive entry twice. Verify your game files and check the storage drive.'
-  const packs = 'The game could not read packs.rpf. Verify your game files and try again.'
+  const packs = 'The game could not read its data archive. Verify your game files and try again.'
   assert.ok(read('../src-tauri/src/process/evidence.rs').includes(JSON.stringify(hint)), 'Native archive hint changed')
   await setLanguage('en', null)
   assert.equal(backendText(hint), hint)

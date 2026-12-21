@@ -22,7 +22,8 @@ SHADERS = (
 FILES = (
     "LICENSE", "CHANGELOG.md", "README.md", "koelsch.exe",
     "licenses/D3D12MA-LICENSE.txt", "licenses/D3D12MA-NOTICES.txt",
-    "licenses/VI-Ultrawide-CREDITS.txt", "licenses/unifrakturcook-OFL.txt", "linux/README.md",
+    "licenses/VI-Ultrawide-CREDITS.txt", "licenses/unifrakturcook-OFL.txt",
+    "licenses/Archivo-OFL.txt", "linux/README.md",
     "linux/common.sh", "linux/run.sh", "linux/setup.sh", *SHADERS,
 )
 

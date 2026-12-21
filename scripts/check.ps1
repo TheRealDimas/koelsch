@@ -45,9 +45,11 @@ try {
             'test', '--locked', '--lib',
             '-p', 'larp-core', '-p', 'larp-loader', '-p', 'larp-pipeline', '-p', 'larp-formats',
             '-p', 'larp-deflate', '-p', 'larp-opus',
-            '-p', 'larp-gpu', '-p', 'larp-shader', '-p', 'larp-hle', '-p', 'larp-game', '-p', 'larp-ultrawide'
+            '-p', 'larp-gpu', '-p', 'larp-shader', '-p', 'larp-hle', '-p', 'larp-game', '-p', 'larp-ultrawide',
+            '-p', 'larp-overlay'
         )
         Invoke-Check $cargo @('test', '--locked', '-p', 'larp')
+        Invoke-Check $cargo @('test', '--locked', '-p', 'larp-gpu', '--test', 'shader_warm_container')
 
         # The CLI build normally populates target/shader-replace. Skip only
         # absent outputs, never a partial tree or an explicit package path.

@@ -19,6 +19,7 @@ REQUIRED = (
     "koelsch.exe", "LICENSE", "README.md", "CHANGELOG.md",
     "licenses/D3D12MA-LICENSE.txt", "licenses/D3D12MA-NOTICES.txt",
     "licenses/VI-Ultrawide-CREDITS.txt", "licenses/unifrakturcook-OFL.txt",
+    "licenses/Archivo-OFL.txt",
     "linux/common.sh", "linux/run.sh", "linux/setup.sh",
     "linux/README.md",
 )

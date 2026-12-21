@@ -156,7 +156,7 @@ impl Diagnostics {
                     } else if a.file == "packs.rpf" && b.file == "packs.rpf" {
                         Some((
                             Instant::now(),
-                            "The game could not read packs.rpf. Verify your game files and try again.",
+                            "The game could not read its data archive. Verify your game files and try again.",
                         ))
                     } else {
                         None

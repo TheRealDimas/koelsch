@@ -770,6 +770,7 @@ mod fallback_tests {
     #[derive(Default)]
     struct Fake {
         primary: bool,
+        reject_primary_set: bool,
         supported: HashSet<u32>,
         values: HashMap<u32, u32>,
         saved: bool,
@@ -834,7 +835,7 @@ mod fallback_tests {
         let Some(fake) = guard.as_mut() else { return SETTING_NOT_FOUND };
         fake.sets.push((id, value));
         if id == SETTING {
-            return if fake.primary { 0 } else { SETTING_NOT_FOUND };
+            return if fake.primary && !fake.reject_primary_set { 0 } else { SETTING_NOT_FOUND };
         }
         if fake.supported.contains(&id) { 0 } else { SETTING_NOT_FOUND }
     }
@@ -891,6 +892,31 @@ mod fallback_tests {
         assert!(fake.saved);
         assert!(fake.sets.contains(&(SETTING, NEEDED)), "the heap setting is tried first");
         assert!(fake.sets.contains(&(PS_SHADERDISKCACHE_MAX_SIZE, UNLIMITED)));
+    }
+
+    #[test]
+    fn set_setting_not_found_after_a_visible_primary_falls_back() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset(Fake {
+            primary: true,
+            reject_primary_set: true,
+            supported: HashSet::from([CACHE_SIZE]),
+            values: HashMap::from([(SETTING, 0), (CACHE_SIZE, 0)]),
+            ..Fake::default()
+        });
+        let done = write_with(&api(), false, None).unwrap();
+        assert_eq!(
+            done.fallback,
+            Some(Fallback::ShaderCacheSize {
+                id: CACHE_SIZE,
+                before: Some(0),
+                now: UNLIMITED,
+            })
+        );
+        let fake = take();
+        assert!(fake.saved);
+        assert!(fake.sets.contains(&(SETTING, NEEDED)), "the primary write was attempted first");
+        assert!(fake.sets.contains(&(CACHE_SIZE, UNLIMITED)));
     }
 
     #[test]

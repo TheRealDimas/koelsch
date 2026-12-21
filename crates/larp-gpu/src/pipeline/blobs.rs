@@ -24,7 +24,7 @@
 //!   creation are the map of blobs still queued, held for a lookup, an
 //!   insert or a removal and never over a disk call, and the count of
 //!   bytes queued ([`ByteGate`]), which a pipeline worker waits on, before
-//!   it takes the map, while the queue is full (at most 256 MiB and no more
+//!   it takes the map, while the queue is full (RAM-scaled, see [`queue_cap`])
 //!   than an eighth of the commit headroom, down to 16 MiB); a thread whose
 //!   blob finds no room in its patience is then not kept. Pipeline workers
 //!   and offline preparation workers wait up to 100 ms for room.
@@ -954,12 +954,28 @@ impl ByteGate {
 /// The blobs' bytes queued for the writers ([`ByteGate`]).
 static QUEUED_BYTES: ByteGate = ByteGate::new();
 
-/// The writers' queue cap. [`queue_cap`] keeps the queue at most [`QUEUE_CAP`]
-/// (256 MiB), tightened to an eighth of the commit headroom down to
-/// [`QUEUE_FLOOR`] (16 MiB). The larger limits caused prewarm rebuilds to
-/// exhaust memory.
-const QUEUE_CAP: u64 = 256 << 20;
+/// The writers' queue cap. [`ram_queue_cap`] scales it with physical RAM so
+/// prewarmed pipelines are not dropped: 1024 MiB on 16 GB systems and 2048 MiB
+/// on 32 GB or more. [`queue_cap`] then tightens it to an eighth of the commit
+/// headroom down to [`QUEUE_FLOOR`] (16 MiB).
+const QUEUE_CAP_MIN: u64 = 256 << 20;
+const QUEUE_CAP_8GB: u64 = 512 << 20;
+const QUEUE_CAP_12GB: u64 = 768 << 20;
+const QUEUE_CAP_16GB: u64 = 1024 << 20;
+const QUEUE_CAP_32GB: u64 = 2048 << 20;
 const QUEUE_FLOOR: u64 = 16 << 20;
+
+fn ram_queue_cap(total_ram: Option<u64>) -> u64 {
+    const GIB: u64 = 1 << 30;
+    match total_ram {
+        Some(ram) if ram >= 32 * GIB => QUEUE_CAP_32GB,
+        Some(ram) if ram >= 16 * GIB => QUEUE_CAP_16GB,
+        Some(ram) if ram >= 12 * GIB => QUEUE_CAP_12GB,
+        Some(ram) if ram >= 8 * GIB => QUEUE_CAP_8GB,
+        Some(_) => QUEUE_CAP_MIN,
+        None => QUEUE_CAP_16GB,
+    }
+}
 
 /// How long a live pipeline worker (`super::make`) waits for room before
 /// its blob is not kept. Bounds the wait where a writer has stopped or the
@@ -1000,15 +1016,16 @@ fn room_patience() -> Duration {
     ROOM_WAIT.get()
 }
 
-/// What the writers' queue may hold: at most [`QUEUE_CAP`] (256 MiB), and
-/// no more than an eighth of the commit headroom
+/// What the writers' queue may hold: at most [`ram_queue_cap`] for the host's
+/// physical RAM, and no more than an eighth of the commit headroom
 /// (`crate::host::available_commit_headroom`), tightened down to
 /// [`QUEUE_FLOOR`] (16 MiB). The cap stays bounded so a prewarm rebuild
 /// cannot exhaust commit.
-fn queue_cap(headroom: Option<u64>) -> u64 {
+fn queue_cap(headroom: Option<u64>, total_ram: Option<u64>) -> u64 {
+    let ram_cap = ram_queue_cap(total_ram);
     match headroom {
-        Some(headroom) => (headroom / 8).clamp(QUEUE_FLOOR, QUEUE_CAP),
-        None => QUEUE_CAP,
+        Some(headroom) => (headroom / 8).clamp(QUEUE_FLOOR, ram_cap),
+        None => ram_cap,
     }
 }
 
@@ -1081,7 +1098,10 @@ fn ensure_parent_dir(parent: &Path) -> std::io::Result<()> {
 /// [`OFFLINE_ROOM_PATIENCE`], none for a title thread) is not kept.
 fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
     let len = blob.len() as u64;
-    let cap = queue_cap(crate::host::available_commit_headroom());
+    let cap = queue_cap(
+        crate::host::available_commit_headroom(),
+        crate::host::total_physical_ram(),
+    );
     let patience = room_patience();
     let began = Instant::now();
     let room = QUEUED_BYTES.acquire(len, cap, patience);
@@ -1370,7 +1390,7 @@ const END_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How long an offline prepare-shaders / Prewarm flush waits at the end:
 /// [`END_PATIENCE`] plus a second per 64 MiB still queued, capped at 60 s,
-/// so a full 256 MiB queue can flush before the process exits.
+/// so a full RAM-scaled queue can flush before the process exits.
 fn offline_flush_patience(queued: u64) -> Duration {
     let extra = Duration::from_secs(queued / (64 << 20));
     END_PATIENCE.saturating_add(extra).min(Duration::from_secs(60))
@@ -1788,19 +1808,30 @@ mod tests {
     }
 
     #[test]
-    fn queue_cap_stays_bounded_and_tightens_as_commit_headroom_drops() {
-        assert_eq!(queue_cap(None), QUEUE_CAP);
-        assert_eq!(queue_cap(Some(64 * GIB)), QUEUE_CAP);
-        assert_eq!(queue_cap(Some(8 * GIB)), QUEUE_CAP);
-        assert_eq!(queue_cap(Some(2 * GIB)), QUEUE_CAP);
-        assert_eq!(queue_cap(Some(GIB)), 128 * MIB);
-        assert_eq!(queue_cap(Some(0)), QUEUE_FLOOR);
-        assert_eq!(QUEUE_CAP, 256 * MIB);
+    fn queue_cap_scales_with_ram_and_tightens_with_commit_headroom() {
+        assert_eq!(ram_queue_cap(Some(4 * GIB)), QUEUE_CAP_MIN);
+        assert_eq!(ram_queue_cap(Some(8 * GIB)), QUEUE_CAP_8GB);
+        assert_eq!(ram_queue_cap(Some(12 * GIB)), QUEUE_CAP_12GB);
+        assert_eq!(ram_queue_cap(Some(16 * GIB)), QUEUE_CAP_16GB);
+        assert_eq!(ram_queue_cap(Some(31 * GIB)), QUEUE_CAP_16GB);
+        assert_eq!(ram_queue_cap(Some(32 * GIB)), QUEUE_CAP_32GB);
+        assert_eq!(ram_queue_cap(Some(64 * GIB)), QUEUE_CAP_32GB);
+        assert_eq!(ram_queue_cap(None), QUEUE_CAP_16GB);
+        assert_eq!(QUEUE_CAP_16GB, 1024 * MIB);
+        assert_eq!(QUEUE_CAP_32GB, 2048 * MIB);
         assert_eq!(QUEUE_FLOOR, 16 * MIB);
+
+        assert_eq!(queue_cap(None, Some(16 * GIB)), QUEUE_CAP_16GB);
+        assert_eq!(queue_cap(Some(16 * GIB), Some(32 * GIB)), QUEUE_CAP_32GB);
+        assert_eq!(queue_cap(Some(64 * GIB), Some(32 * GIB)), QUEUE_CAP_32GB);
+        assert_eq!(queue_cap(Some(8 * GIB), Some(16 * GIB)), QUEUE_CAP_16GB);
+        assert_eq!(queue_cap(Some(2 * GIB), Some(16 * GIB)), 256 * MIB);
+        assert_eq!(queue_cap(Some(GIB), Some(16 * GIB)), 128 * MIB);
+        assert_eq!(queue_cap(Some(0), Some(16 * GIB)), QUEUE_FLOOR);
         let mut last = 0;
         for headroom in (0..=16 * GIB).step_by(64 * MIB as usize) {
-            let cap = queue_cap(Some(headroom));
-            assert!(cap >= last && (QUEUE_FLOOR..=QUEUE_CAP).contains(&cap));
+            let cap = queue_cap(Some(headroom), Some(32 * GIB));
+            assert!(cap >= last && (QUEUE_FLOOR..=QUEUE_CAP_32GB).contains(&cap));
             last = cap;
         }
     }
@@ -1809,7 +1840,9 @@ mod tests {
     fn offline_flush_waits_longer_for_a_full_queue() {
         assert_eq!(offline_flush_patience(0), END_PATIENCE);
         assert_eq!(offline_flush_patience(64 * MIB), Duration::from_secs(3));
-        assert_eq!(offline_flush_patience(QUEUE_CAP), Duration::from_secs(6));
+        assert_eq!(offline_flush_patience(QUEUE_CAP_MIN), Duration::from_secs(6));
+        assert_eq!(offline_flush_patience(QUEUE_CAP_16GB), Duration::from_secs(18));
+        assert_eq!(offline_flush_patience(QUEUE_CAP_32GB), Duration::from_secs(34));
         assert_eq!(offline_flush_patience(64 * GIB), Duration::from_secs(60));
     }
 

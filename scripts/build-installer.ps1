@@ -7,7 +7,7 @@ Generates one MSI component per payload file with an HKCU registry keypath and
 a stable component GUID. Both the release script and the installer tests call
 this script so the MSI layout has one authoring path.
 .EXAMPLE
-.\scripts\build-installer.ps1 -Wix wix.exe -Version 0.0.8-beta -PayloadDir dist\koelsch-win64 -IconPath launcher\src-tauri\icons\icon.ico -OutFile dist\KOELSCH-Setup.msi
+.\scripts\build-installer.ps1 -Wix wix.exe -Version 0.1.0 -PayloadDir dist\koelsch-win64 -IconPath launcher\src-tauri\icons\icon.ico -OutFile dist\KOELSCH-Setup.msi
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Wix,
@@ -155,7 +155,25 @@ try {
     if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output -Force }
     $wxs = Join-Path $PSScriptRoot 'koelsch-setup.wxs'
     $msiVersion = ($Version -split '-', 2)[0]
-    & $Wix build $wxs $payloadWxs -o $output -arch x64 -d 'ExplicitPayload=1' -d "Version=$msiVersion" -d "FullVersion=$Version" -d "PayloadDir=$payload" -d "IconPath=$icon" -pdbtype none
+    # CloseApplication is in the WiX util extension. Restore the pinned version
+    # if this machine does not have it cached, so clean checkouts can build.
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $extensions = @(& $Wix extension list -g 2>$null | ForEach-Object { $_.Trim() })
+        if ($LASTEXITCODE -eq 0 -and $extensions -contains 'WixToolset.Util.wixext 5.0.2') {
+            $extensionExit = 0
+        } else {
+            & $Wix extension add -g 'WixToolset.Util.wixext/5.0.2'
+            $extensionExit = $LASTEXITCODE
+        }
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($extensionExit -ne 0) {
+        throw "WiX util extension 5.0.2 could not be installed. Run: '$Wix' extension add -g WixToolset.Util.wixext/5.0.2"
+    }
+    & $Wix build $wxs $payloadWxs -o $output -arch x64 -ext 'WixToolset.Util.wixext/5.0.2' -d 'ExplicitPayload=1' -d "Version=$msiVersion" -d "FullVersion=$Version" -d "PayloadDir=$payload" -d "IconPath=$icon" -pdbtype none
     if ($LASTEXITCODE -ne 0) { throw "WiX build failed with exit code $LASTEXITCODE." }
     if (-not (Test-Path -LiteralPath $output -PathType Leaf) -or (Get-Item -LiteralPath $output).Length -eq 0) {
         throw "Installer '$output' was not created."

@@ -62,7 +62,7 @@ fn image_version(path: &Path) -> Option<String> {
     let timestamp = u32::from_le_bytes(pe[8..12].try_into().ok()?);
     let size = u32::from_le_bytes(pe[0x50..].try_into().ok()?);
     (pe.starts_with(b"PE\0\0") && (timestamp, size) == (0x6AF783D4, 0xB06D000))
-        .then(|| "1.0.2.1".to_owned())
+        .then(|| "Supported build".to_owned())
 }
 
 fn manifest_version(path: &Path) -> Option<String> {
@@ -164,7 +164,7 @@ mod tests {
         image[0x88..0x8c].copy_from_slice(&0x6AF783D4u32.to_le_bytes());
         image[0xd0..0xd4].copy_from_slice(&0xB06D000u32.to_le_bytes());
         fs::write(&exe, image).unwrap();
-        assert_eq!(inspect(dir).unwrap().as_deref(), Some("1.0.2.1"));
+        assert_eq!(inspect(dir).unwrap().as_deref(), Some("Supported build"));
         image[0x88] = 0;
         fs::write(&exe, image).unwrap();
         assert_eq!(inspect(dir).unwrap().as_deref(), Some("2.3.4.5"));

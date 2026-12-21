@@ -106,7 +106,7 @@ fn packs_hint_requires_terminal_file_failures_before_the_game_breakpoint() {
     let d = diagnostics(&lines);
     assert_eq!(
         d.archive_hint(Kind::Play, BREAK_EXIT),
-        Some("The game could not read packs.rpf. Verify your game files and try again.")
+        Some("The game could not read its data archive. Verify your game files and try again.")
     );
     assert_eq!(d.archive_hint(Kind::Shaders, BREAK_EXIT), None);
     assert_eq!(d.archive_hint(Kind::Profile, BREAK_EXIT), None);

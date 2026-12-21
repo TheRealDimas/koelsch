@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (for example v0.0.8-beta)'
+        description: 'Release tag (for example v0.1.0)'
         required: true
         type: string
 
@@ -69,6 +69,8 @@ jobs:
           }
           & $wix --version
           if ($LASTEXITCODE -ne 0) { throw 'WiX 5 could not run.' }
+          & $wix extension add -g WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'WiX util extension could not be installed.' }
           "WIX=$wix" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build release files
@@ -85,6 +87,7 @@ jobs:
           generate_release_notes: true
           files: |
             dist/koelsch-win64.zip
+            dist/KOELSCH-Setup.exe
             dist/KOELSCH-Setup.msi
             dist/SHA256SUMS.txt
             dist/koelsch.exe

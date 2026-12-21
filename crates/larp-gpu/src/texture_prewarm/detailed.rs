@@ -941,21 +941,62 @@ fn decode_source_block(entry: &DetailedSourceEntry, source: &[u8]) -> Result<(Ve
     Ok((decoded, codec))
 }
 
+/// Relative archive path after stripping a verbatim prefix, a virtual drive
+/// letter (`g:\.\data\...`), and `.` components. Parent components that would
+/// escape the game root are rejected.
+fn virtual_archive_tail(archive: &str) -> Option<PathBuf> {
+    let text = archive.trim().trim_matches('"').replace('\\', "/");
+    if text.is_empty() {
+        return None;
+    }
+    let text = text.strip_prefix("//?/").unwrap_or(&text);
+    let bytes = text.as_bytes();
+    let tail = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        &text[2..]
+    } else {
+        text
+    };
+    let mut parts = Vec::new();
+    for part in tail.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part if part.contains([':', '\0']) => return None,
+            part => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let mut path = PathBuf::new();
+    for part in parts {
+        path.push(part);
+    }
+    Some(path)
+}
+
 fn resolve_archive(archive: &str, game_paths: &[PathBuf]) -> Option<PathBuf> {
     let raw = PathBuf::from(archive);
     if raw.is_file() {
         return Some(raw);
     }
+    let tail = virtual_archive_tail(archive);
     for root in game_paths {
-        if root.is_file() {
-            if let Some(parent) = root.parent() {
-                let candidate = parent.join(&raw);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+        let base = if root.is_file() {
+            match root.parent() {
+                Some(parent) => parent,
+                None => continue,
             }
         } else {
-            let candidate = root.join(&raw);
+            root.as_path()
+        };
+        if base.join(&raw).is_file() {
+            return Some(base.join(&raw));
+        }
+        if let Some(tail) = &tail {
+            let candidate = base.join(tail);
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -1648,5 +1689,104 @@ mod tests {
         assert_eq!(entry.destination_size, 16384);
         assert_eq!(entry.bc(), 1);
         assert!(!entry.zlib());
+    }
+
+    #[test]
+    fn virtual_archive_tails_strip_drives_and_reject_escapes() {
+        assert_eq!(
+            virtual_archive_tail(r"g:\.\data\roads\pack.rpf"),
+            Some(PathBuf::from("data/roads/pack.rpf"))
+        );
+        assert_eq!(
+            virtual_archive_tail(r"\\?\G:\data\vehicles\pack.rpf"),
+            Some(PathBuf::from("data/vehicles/pack.rpf"))
+        );
+        assert_eq!(
+            virtual_archive_tail(r"g:\data\roads\..\shared\pack.rpf"),
+            Some(PathBuf::from("data/shared/pack.rpf"))
+        );
+        assert_eq!(virtual_archive_tail(r"g:\..\outside\pack.rpf"), None);
+        assert_eq!(virtual_archive_tail(r"g:\data\..\..\outside.rpf"), None);
+        assert_eq!(virtual_archive_tail("G:/data/stream/bad:name.rpf"), None);
+    }
+
+    #[test]
+    fn virtual_catalog_archives_build_complete_detailed_and_core_manifests() -> Result<()> {
+        let dir = temp_dir("virtual-catalog");
+        let game = dir.join("game");
+        let inflated: [u8; 19] = [
+            0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x27, 0x01, 0x68,
+            0x03, 0x08, 0xb1, 0x00, 0x00, 0x00,
+        ];
+        let payload = b"hello hello hello hello";
+        let cases = [
+            ("data/roads/roads-world.rpf", r"g:\.\data\roads\roads-world.rpf", "road_asphalt"),
+            ("data/vehicles/vehicles.rpf", r"\\?\G:\data\vehicles\vehicles.rpf", "vehicle_car_body"),
+            ("data/npcs/characters.rpf", r"g:\.\data\npcs\characters.rpf", "npc_face_normal"),
+            (
+                "data/interiors/buildings.rpf",
+                r"g:\.\data\interiors\buildings.rpf",
+                "building_trim_detail",
+            ),
+            ("data/water/fx.rpf", r"g:\.\data\water\fx.rpf", "water_ocean_caustic"),
+        ];
+        let mut catalog = String::from("# larp dstorage request catalog v1\n");
+        for (relative, virtual_path, name) in cases {
+            let archive = game.join(relative);
+            if let Some(parent) = archive.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut bytes = vec![0xa5u8; 64];
+            bytes.extend_from_slice(&inflated);
+            std::fs::write(&archive, bytes)?;
+            catalog.push_str(&format!(
+                "{virtual_path}\t{name}\t1000\t7\t64\t{}\t0\t{}\t1\n",
+                inflated.len(),
+                payload.len()
+            ));
+        }
+        let dstorage = dir.join("dstorage");
+        std::fs::create_dir_all(&dstorage)?;
+        std::fs::write(dstorage.join(REQUEST_CATALOG_FILE), catalog)?;
+
+        let summary = prewarm_detailed(&dir, &[game], |_| {})?;
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.processed, 5);
+        assert_eq!(summary.manifest.entries.len(), 5);
+        assert_eq!(summary.manifest.source_archives, 5);
+        assert_eq!(summary.categories, [1u32; 5]);
+        assert_eq!(summary.category_bytes, [payload.len() as u64; 5]);
+        let expected_crc = zlib_rs::crc32::crc32(0, payload);
+        let mut hashes = HashSet::new();
+        for (index, entry) in summary.manifest.entries.iter().enumerate() {
+            assert_eq!(entry.cache_offset, index as u64 * payload.len() as u64);
+            assert_eq!(entry.cache_len, payload.len() as u32);
+            assert_eq!(entry.source_offset, 64);
+            assert_eq!(entry.source_size, inflated.len() as u32);
+            assert_eq!(entry.crc32, expected_crc);
+            assert_eq!(entry.codec, CacheCodec::Native);
+            assert_eq!(entry.bc, 0);
+            assert!(hashes.insert(entry.source_hash), "each source has its own archive hash");
+        }
+        let loaded = load_manifest(&dir)?.expect("detailed manifest");
+        assert_eq!(loaded.entries, summary.manifest.entries);
+        let mut cache = File::open(DetailedManifest::cache_path(&dir))?;
+        for entry in &loaded.entries {
+            assert_eq!(read_cache_block_from(&mut cache, entry)?.as_slice(), payload.as_slice());
+        }
+        drop(cache);
+
+        let sample = super::super::MemorySample {
+            vram_budget: 8 << 30,
+            vram_used: 0,
+            dedicated_vram: 0,
+            free_ram: 16 << 30,
+        };
+        let core = super::super::write_manifest(&dir, sample)?;
+        assert_eq!(core.entries.len(), 5, "core entries derive from all detailed rows");
+        let core_loaded = super::super::load_manifest(&dir)?.expect("core manifest");
+        assert_eq!(core_loaded.entries.len(), 5);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 }

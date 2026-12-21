@@ -1,24 +1,23 @@
 # KOELSCH
 
-KOELSCH is a standalone Windows x64 fork of [VODKA](https://github.com/skuza-oss/vodka) by **skuza**, built on `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply. On top of the VODKA runtime, KOELSCH adds console and handheld profiles, graphics presets, upscaling and frame generation controls, NVIDIA RTX and AMD Radeon tuning, native PC keyboard/mouse and controller support, HDR and camera controls, a game-copy library, photo-mode export, mods, save management and a handcrafted Kölsch-themed launcher.
+**KOELSCH is a general-purpose Xbox Series S / X compatibility layer for Windows x64, not a single-game port.** It is engineered to support as many user-supplied Xbox Series titles as possible. It runs each title from a copy you supply and is independent of any game developer, publisher or platform holder.
 
-**General Xbox compatibility layer support for as many games as possible.** KOELSCH currently targets the supported Xbox Series title described below; the `larp` layer is being widened for more titles.
+KOELSCH is a standalone Windows x64 fork of [VODKA](https://github.com/skuza-oss/vodka) by **skuza**, built on `larp`, an Xbox Series compatibility layer. On top of the VODKA runtime, KOELSCH adds console and handheld profiles, graphics presets, upscaling and frame generation controls, NVIDIA RTX, AMD Radeon and Intel Arc tuning, AMD Ryzen and Intel Core CPU scheduling, a hardware-accurate Auto-Optimizer, a built-in frame-time benchmark, native PC keyboard/mouse and controller support, HDR and camera controls, a multi-title library with green Xbox Series disc cases, photo-mode export, mods, save management and a handcrafted dark-slate and warm-gold Kölsch-themed launcher.
 
-Project Scope: General-Purpose Xbox Series Compatibility Layer
-
-KOELSCH is not designed, restricted, or intended for a single video game. It is an independent, open-source general-purpose Xbox Series S / X compatibility layer for Windows x64 (with experimental Linux support via Proton/Wine) built on the larp runtime architecture and licensed under the GNU General Public License v3.0 (GPL-3.0).
+KOELSCH is an independent, open-source project licensed under the GNU General Public License v3.0 (GPL-3.0). It is not designed, restricted or intended for a single video game. The `larp` runtime continues to widen system-call, audio, storage and shader translation so more Xbox Series titles can run from user-supplied files.
 
 ## How KOELSCH Works
 
-Rather than modifying or redistributing game code, KOELSCH operates as a clean-room translation and runtime environment—comparable in concept to Wine or Proton—that translates Xbox Series system calls and graphics workloads onto standard PC hardware in real time:
+Rather than modifying or redistributing game code, KOELSCH operates as a clean-room translation and runtime environment, comparable in concept to Wine or Proton. It translates Xbox Series system calls and graphics workloads onto standard PC hardware in real time:
 • Graphics & Shader Translation (D3D12X → PC D3D12): Translates Xbox Series Direct3D 12 extensions, RDNA2 shader bytecode, enhanced barriers, and unified-memory allocations into standard Windows D3D12 and DXIL pipelines.
 • Multi-Vendor Hardware Acceleration: Provides unified runtime hooks and driver-level tuning across NVIDIA RTX, AMD Radeon, and Intel Arc GPUs, alongside AMD Ryzen and Intel Core hybrid CPU scheduling and Handheld Optimization Mode.
 • General-Purpose Prewarming & Diagnostics: Includes a dynamic shader, 100,000+ pipeline state object (PSO), and core/detailed texture prewarm engine, a hardware-accurate auto-optimizer, and built-in frame-time benchmarking designed to scale across different engines and titles.
 
 ## Current Status & Multi-Title Roadmap
 
-• Current Focus: Early beta releases (v0.0.1-beta – v0.0.2-beta etc.) validate core D3D12X translation stability, shader prewarming, and vendor runtime pipelines using an initial reference Xbox Series title.
-• Expanding Library Support: Active engineering is focused on generalizing larp's system-call stubs, audio/storage handlers, and shader translation passes so KOELSCH can boot and run as many user-supplied Xbox Series titles as possible out of the box.
+• Stable release: v0.1.0 validates core D3D12X translation stability, shader and pipeline prewarming, detailed texture loading and tri-vendor runtime pipelines while preserving title-specific fixes.
+• Expanding Library Support: Engineering continues to generalize larp system-call stubs, audio and storage handlers, and shader translation passes so KOELSCH can boot and run as many user-supplied Xbox Series titles as possible out of the box.
+• Multi-title isolation: Library roots and game folders are unlimited, and every title keeps its own TitleId-scoped saves, mods, DLC, overrides and virtual filesystem.
 
 ## Legal & Clean-Room Notice
 
@@ -48,7 +47,7 @@ KOELSCH covers the full path from setup to play: system checks, runtime download
 
 ### NVIDIA RTX
 
-The **NVIDIA RTX** settings tab exposes independent switches for supported RTX cards:
+The **NVIDIA RTX** settings tab exposes independent switches for supported RTX cards and a **One-Click Master Optimization Switch** that enables every supported RTX feature with a verified runtime, skips missing optional DLLs with a link to **System → Runtimes**, and supports atomic **Undo**:
 
 - **RTX Neural Texture Compression (NTC)** - AI texture compression to cut VRAM use and reduce pop-in (optional runtime).
 - **NVIDIA RTX IO** - GPU asset decompression through DirectStorage/GDeflate to reduce traversal stutters (optional runtime).
@@ -70,7 +69,7 @@ Optional NVIDIA runtimes install from **System → Runtimes**: NTC, RTX IO, Nsig
 
 ### AMD Radeon
 
-The **AMD Radeon** settings tab exposes these switches for RDNA 2+ cards (AMD support is experimental; start with FSR and frame generation off):
+The **AMD Radeon** settings tab exposes these switches for RDNA 2+ cards (AMD support is experimental; start with FSR and frame generation off) and a **One-Click Master Optimization Switch** that enables verified FidelityFX, Anti-Lag 2 and RDNA features, skips missing optional DLLs with a link to **System → Runtimes**, and supports atomic **Undo**:
 
 - **AMD FSR Upscaling & Frame Generation** - FidelityFX temporal/ML upscaling and generated frames.
 - **AMD Anti-Lag 2** - synchronizes CPU simulation with GPU frame pacing to reduce mouse and controller latency, especially with frame generation.
@@ -79,20 +78,62 @@ The **AMD Radeon** settings tab exposes these switches for RDNA 2+ cards (AMD su
 - **AGS Depth Bounds & Smart Access Memory (SAM)** - skips out-of-bounds light pixels and maps unified memory directly into Radeon VRAM.
 - **Radeon GPU Detective (RGD) Crash Diagnostics** - captures RDNA execution markers and hardware DRED details on GPU hangs to locate faulty shaders.
 
+Optional AMD runtimes are the FidelityFX 2.4.0 package, FidelityFX SDK runtime (FSR 3.1/4, frame generation, denoiser and Brixelizer), Anti-Lag 2 SDK, and AGS with RGD.
+
+### Intel Arc
+
+The **Intel Arc** settings tab exposes dynamic XeSS, XeLL, IGCL and Xe-Core switches plus a **One-Click Master Optimization Switch** that enables every supported Arc feature with a verified runtime, skips missing optional DLLs with a clear link to **System → Runtimes**, and supports atomic **Undo**:
+
+- **Intel XeSS AI Upscaling (XMX)** - uses Arc XMX matrix cores to reconstruct sharp high-resolution frames from a lower internal resolution.
+- **Intel XeSS Multi-Frame Generation (2×–4×)** - generates up to three extra frames per rendered frame on Arc GPUs through `libxess_fg.dll`.
+- **Intel Xe Low Latency (XeLL)** - synchronizes CPU input polling with GPU rendering through `libxell.dll` to cut mouse and controller lag.
+- **IGCL Driver & ReBAR Heap Optimization** - maps unified console memory into Arc VRAM through Resizable BAR, checks `ControlLib.dll` through IGCL and warns when ReBAR is off.
+- **Xe-Core Wave & SIMD Shader Scheduling** - tunes translated Xbox shaders for Intel Xe SIMD lanes to prevent register spills and stutters.
+- **Arc Hardware VRS Tier 2 & ExecuteIndirect** - uses hardware variable-rate shading and GPU indirect draw dispatch to raise FPS in dense scenes.
+- **DirectStorage GPU Decompression (Xe Compute)** - decompresses game assets on Arc compute units to reduce fast-driving texture pop-in.
+- **Hardware DRED diagnostics** - GPU crash details capture hardware breadcrumbs on supported Arc devices alongside the shared Direct3D 12 DRED path.
+
 Optional Intel Arc runtimes install from **System → Runtimes**: Intel XeSS 3 SDK (AI Upscaling, Multi-Frame Gen & XeLL with `libxess.dll`, `libxess_fg.dll` and `libxell.dll`), and Intel Graphics Control Library (IGCL) & D3D12 Extensions, which verifies the Intel driver's `ControlLib.dll` in `System32` and installs Agility `D3D12/D3D12Core.dll`. Each download is SHA-256 verified and does not redistribute Intel driver files.
 
-Optional AMD runtimes are the FidelityFX 2.4.0 package, FidelityFX SDK runtime (FSR 3.1/4, frame generation, denoiser and Brixelizer), Anti-Lag 2 SDK, and AGS with RGD.
+### Auto-Optimizer
+
+The **Auto-Optimizer** on the Play page scores the detected hardware and offers **Low-End**, **Mid-End**, **High-End**, **Custom** and automatic plans:
+
+- Hardware scoring reads DXGI VRAM budget, exact DedicatedVideoMemory, physical CPU cores, system RAM, game-drive type, Resizable BAR or Smart Access Memory state, handheld detection, Intel Arc model class and the Arc ReBAR guard. It applies a safe VRAM cap on 8 GB and entry-level cards and uses a lower tier when the CPU, RAM or storage cannot feed the GPU.
+- Each tier sets vendor-matched upscaling and frame generation (DLSS on RTX, FSR on Radeon, XeSS on Arc, 2× frame generation), console look, world detail, streaming speed, latency features and vendor toggles. Low-End targets Series S detail with Balanced streaming, Mid-End targets Series X detail with stronger vendor features, and High-End targets PS5 Pro detail with Ultra streaming when an NVMe drive and ReBAR or SAM are present.
+- Texture prewarm VRAM cap and RAM staging stay on Auto so the runtime selects the 38%, 52% or 62% tier from the live DXGI budget and free RAM. The safety meter shows the estimated VRAM use against the safe budget and exact DedicatedVideoMemory.
+- Editing any managed setting switches the badge to **Custom**, records the base tier, keeps all edits and never overwrites them on restart. A tier can be saved as a named profile. **Undo** restores the previous settings and vendor toggles in one step.
+
+### CPU tuning (AMD Ryzen and Intel Core)
+
+The **Advanced** tab exposes CPU topology and SIMD controls that the Auto-Optimizer also sets from CPUID:
+
+- **AMD Ryzen X3D / CCD Core Pinning** (`LARP_AMD_X3D_PINNING`) - keeps render and game threads on the 3D V-Cache CCD (CCD0) and isolates background workers on Ryzen X3D processors.
+- **AMD Zen 4/5 AVX-512 Acceleration** (`LARP_AMD_AVX512`) - enables 512-bit vector fast paths on Zen 4 and Zen 5 CPUs when the operating system reports AVX-512 state support.
+- **Intel Hybrid P-Core / E-Core Isolation** (`LARP_INTEL_HYBRID_ISOLATION`) - pins rendering and input to P-cores and moves shader compilation and streaming to E-cores on hybrid Intel Core processors, using Thread Director and Hardware Feedback Interface facts when present.
+- **CPU Boost & Low-Latency Timer Lock** (`LARP_CPU_BOOST_TIMER_LOCK`) - prevents Windows core parking and enforces a 1 ms system timer while the game runs.
+
+### Built-in benchmark
+
+The runtime includes repeatable frame-time logging for every run. Set `LARP_LOG_FILE` to an absolute path outside the repository to write the full log, including frame interval windows (`times between presents over ...`), periodic frame lines with CPU preparing, GPU, copy-back and draw counts, the card memory summary and world-entry capture lines. `scripts/benchmark_report.py` turns one or more logs into a report:
+
+```powershell
+python -B scripts/benchmark_report.py "$env:USERPROFILE\Desktop\run.log"
+python -B scripts/benchmark_report.py "$env:USERPROFILE\Desktop\run.log" --json --output "$env:TEMP\report.json"
+```
+
+The report totals frame intervals and reports median, 95th and 99th percentile and longest intervals, CPU and GPU frame costs, draw counts, world-entry time (explicit capture or the 500-draw frame proxy) and VRAM peak, low, last, median, budget, headroom and pressure totals. Use capture off for scored runs and follow the matched A/B method in [docs/development/performance.md](docs/development/performance.md).
 
 ### Display, HDR, world and camera
 
 - **Display** - resolution presets (16:9, 16:10 and 3440×1440), Borderless or Windowed mode with `Alt+Enter` toggle, VSync, Allow Tearing, frame-rate cap (Auto, 20, 30, 40, 45 or 60 FPS), gamma, HDR10, performance overlay options and shader-progress visibility.
 - **HDR10** - peak brightness, black level, overall brightness and HUD/menu/overlay brightness sliders, editable live in **F10 → HDR & FX**; see [HDR](#hdr).
-- **Performance overlay, advisor and alerts** - `F9` shows FPS, frame time, video memory use, actual render and output sizes, and a live `Limiter:` readout (FPS cap, GPU, CPU, video/system/shared memory pressure or shader compilation wait). The panel scales from 75% to 200%. Perf Alerts can be Auto, Always or Off; alerts warn about full video memory, low RAM/pagefile or shared GPU memory, and a large pipeline backlog. `F11` dismisses alerts or hides the Always bar.
+- **Performance overlay, advisor and alerts** - `F9` shows FPS, frame time, video memory use, actual render and output sizes, and a live `Limiter:` readout (FPS cap, GPU, CPU, video/system/shared memory pressure or shader compilation wait). The panel scales from 75% to 200%. Perf Alerts can be Auto, Always or Off; alerts warn about full video memory, low RAM/pagefile or shared GPU memory, and a large pipeline backlog. `F11` dismisses alerts or hides the Always bar. Set the F9 panel position, F10 menu size (75% to 115%) and overlay opacity (40% to 100%) in **F10**, or with `LARP_PANEL_POSITION`, `LARP_MENU_SCALE` and `LARP_OVERLAY_OPACITY`.
 - **Quality & World** - texture detail (Full, −1 Level or −2 Levels), draw distance scale, and crowd and traffic density from 0% to 150%.
 - **Effects & Camera** - motion blur, depth of field, vignette, aim/speed vignette, dark screen edges, heat haze, first-person view (`F7`) and first-person FOV from 70° to 120°; see [Post-Processing & Screen Effects](#post-processing--screen-effects) and [First-person camera](#first-person-camera). Motion blur limit and scale are under Advanced tuning.
 - **Ultrawide and any resolution** - built-in VI-Ultrawide layouts for 21:9, 32:9 and other aspect ratios, with HUD, menus and loading art fitted; see [Ultrawide](#ultrawide-built-in-vi-ultrawide).
 - **Photo mode export** - saves full-size PNG captures (HDR10 converted to SDR) to the `screenshots` folder in the active data directory.
-- **Weather and rain fixes** - experimental Dynamic Weather Fix and Rain Fix for missing free-roam rain on build 1.0.2.1; missions and cutscenes keep their own weather.
+- **Weather and rain fixes** - experimental Dynamic Weather Fix and Rain Fix for missing free-roam rain on supported builds; missions and cutscenes keep their own weather.
 
 ### Controls and controllers
 
@@ -105,17 +146,18 @@ Optional AMD runtimes are the FidelityFX 2.4.0 package, FidelityFX SDK runtime (
 
 ### Launcher, library, mods and saves
 
-- **Launcher pages** - **Play**, **Settings**, **Saves**, **Mods**, **System** and **Logs**. Settings has 12 tabs: Display, Upscaling & Frame Gen, NVIDIA RTX, AMD Radeon, Quality & World, Effects & Camera, Mouse & Keyboard, Controller, Game & Launcher, Folders, Advanced and Experimental. Search and changed-only filters help find settings; any section can be reset to defaults.
+- **Launcher pages** - **Play**, **Settings**, **Saves**, **Mods**, **System** and **Logs**. Settings has 13 tabs: Display, Upscaling & Frame Gen, NVIDIA RTX, AMD Radeon, Intel Arc, Quality & World, Effects & Camera, Mouse & Keyboard, Controller, Game & Launcher, Folders, Advanced and Experimental. Search and changed-only filters help find settings; any section can be reset to defaults.
 - **First-run setup** - a guided checklist on Play walks through the game folder (or executable on Linux), which it can auto-detect, the KOELSCH core, optional save import from detected installs, optional shader preparation, Linux runner setup and optional PC recommendations. Optional steps can be skipped or reviewed later, and Play unlocks as soon as the required paths are valid.
-- **Game copies library** - add, select, sort (Recent or Name), rename and remove multiple game folders; each copy remembers its folder, library console profile (Series S or Series X) and last-played time. Cards use artwork from `MicrosoftGame.Config` with fallbacks, and removing a copy only forgets it.
+- **Game copies library** - add, select, sort (Recent or Name), rename and remove unlimited game folders and library roots; each copy remembers its folder, library console profile (Series S or Series X) and last-played time. The green translucent Xbox Series disc case shelf reads box art from `MicrosoftGame.Config` with molded header, spine and hinge details and a translucent disc-hub fallback. There is no fixed executable-name lock, and removing a copy only forgets it.
+- **Multi-title isolation** - saves, mods, DLC, override packs and the virtual filesystem are scoped by TitleId, so extra titles and DLC stay separate from each other and from the active title.
 - **Named profiles** - switch profiles on the Play page or manage them in **Settings**: create, rename, delete, import and export shareable JSON profiles; `Default` is always available. Profiles keep local paths and DLC choices, while exported JSON leaves out machine-specific paths.
 - **Saves page** - shows current saves and newest save time, lets you open the folder, make a manual backup, browse backups with slot counts and restore one, detect saves from other installs (or pick any folder), and preview/import saves. KOELSCH automatically backs up saves before a restore, import or KOELSCH update, keeps the ten newest managed backups plus every backup less than 24 hours old, and rolls back a failed restore. Importing merges story slots and keeps other story slots already present.
 - **Mods and VISE** - enable or disable native `.dll`/`.asi` mods, search an optional extra folder, skip duplicate names, and see load errors in Logs. VISE has its own loader, plugins and scripts section; Luau scripts need `vise-luau.asi`.
 - **PC Setup** - checks pagefile, NVIDIA shader cache profile, GPU selection on dual-GPU systems, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM, disk space and VRAM-based settings. **Apply all recommended** fixes them together where possible (some need administrator approval and a restart), and the same page can import LarpCity saves after backing up KOELSCH's saves.
 - **Runtimes** - recommended and optional packages with **Verified**, **Not installed** or **Needs repair** status, missing-DLL notes, **Install**, **Repair**, **Import file…** for offline installs, **Open folder**, **Verify all runtimes** and runtime-folder path copy. Downloads use pinned SHA-256 hashes and save licenses.
 - **Logs and crash help** - live process output, line filter, copy, clear, jump to latest, copy diagnostics and open logs folder. The launcher also diagnoses common failures (out of VRAM, pagefile exhaustion, GPU crashes/resets, missing runtime files) and offers targeted fixes or settings tips.
-- **Previous versions and updates** - roll back the launcher and runtime together to eligible stable releases from v0.0.1 onward; game files and caches stay in place. **Check updates** returns to the latest release, and installing an update backs up saves first.
-- **Portable mode and offline use** - create `koelsch-portable.txt` beside `koelsch-launcher.exe` to keep launcher settings there; runtime files can be imported from local files without downloading.
+- **Previous versions and updates** - roll back the launcher and runtime together to eligible stable releases from v0.0.1 onward; game files and caches stay in place. **Check updates** returns to the latest release, and installing an update backs up saves first. If the release API is unavailable or rate-limited, the launcher reads the public release feed instead.
+- **Data root, portable mode and offline use** - `KOELSCH_HOME` is the single unified data root. Create `koelsch-portable.txt` beside `koelsch-launcher.exe` to keep settings there, and old VODKA and `app.skuza.vodka` folders migrate automatically on first start. Runtime files can be imported from local files without downloading.
 - **Quick-play shortcut** - **Create shortcut** adds a desktop shortcut that starts the game directly with your saved settings through `--play`, without opening the launcher (Windows `KOELSCH.lnk` or Linux `KOELSCH.desktop`). It uses the same preflight and runner as Play, and handles startup failures with the same recovery actions.
 - **Shared installations** - persistent lock files protect an installation while Play, shader preparation, runtime install or update operations use its files, so a second launcher or user waits instead of modifying the same folder.
 - **Game and launcher options** - game language, skip intro movies, minimize launcher while playing, dynamic weather and rain fixes, launcher language, theme and palette, UI scale, and remembering window size and maximized state.
@@ -132,7 +174,7 @@ Optional AMD runtimes are the FidelityFX 2.4.0 package, FidelityFX SDK runtime (
 - **Runtime stability and fixes** - bundled hand-written shader replacements, shader-cache fallback and write checks, audio crackle fixes, memory/VRAM leak and streaming hitch fixes, upload deduplication, indirect-record validation, save recovery and Direct3D 12 enhanced-barrier/Agility support.
 - **Command line** - `koelsch.exe run`, `koelsch.exe config`, `koelsch.exe prepare-shaders` and `scripts/get-runtimes.ps1` for scripted setups, runtime downloads and launches.
 
-**This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
+**This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copies of your Xbox Series titles. The project is independent of any game developer, publisher or platform holder. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
 
 ## Community & support
 
@@ -151,7 +193,7 @@ Optional AMD runtimes are the FidelityFX 2.4.0 package, FidelityFX SDK runtime (
 
 ## Quick start
 
-For a per-user Windows installation, download `KOELSCH-Setup.msi` and `SHA256SUMS.txt` from the same release. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\KOELSCH-Setup.msi` before running it. The installer uses `%LOCALAPPDATA%\KOELSCH` and needs no administrator rights.
+For a per-user Windows installation, download `KOELSCH-Setup.exe` and `SHA256SUMS.txt` from the same release. `KOELSCH-Setup.exe` is a small bootstrapper that extracts its embedded WiX MSI to a temporary folder, runs `msiexec`, and removes the temporary file. You can also download `KOELSCH-Setup.msi` and run it directly. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\KOELSCH-Setup.exe` or `.\KOELSCH-Setup.msi` before running it. Both install per user into `%LOCALAPPDATA%\KOELSCH` and need no administrator rights.
 
 For a portable installation, download `koelsch-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\koelsch-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
 
@@ -182,7 +224,7 @@ To watch the opening videos, turn off **Settings → Game & Launcher → Skip In
 
 ### Game copies library
 
-The **Play** page shows a **Game copies** shelf when KOELSCH knows at least one game folder. Select **Add copy** to add another folder that contains a copy of the title. Each entry remembers its own folder, console profile (Series S or Series X) and last-played time.
+The **Play** page shows a **Game copies** shelf when KOELSCH knows at least one game folder. Select **Add copy** to add another folder that contains a title copy. Each entry remembers its own folder, console profile (Series S or Series X) and last-played time.
 
 Select a card to make it the active copy. The active card has a gold spine and an **Active** badge; **Play** and shader preparation use that copy from then on. Sort the shelf by **Recent** or **Name**, rename a copy with the pencil button, or remove it with the trash button. Removing a copy only forgets it in the launcher: game files, saves, shaders and caches stay on disk. If you remove the active copy, KOELSCH selects the most recently played remaining copy whose folder is still available, or asks for a game folder again when no usable copy remains.
 
@@ -190,7 +232,7 @@ KOELSCH reads the game title from `MicrosoftGame.Config` when it can and falls b
 
 ### First-person camera
 
-First-person FOV requires the supported 1.0.2.1 game executable. Open **Settings → Effects & Camera → First-person FOV** or use **F10 → HDR & FX** in the game. Select **Default** to keep the original camera, or choose 70° to 120°. The number is the base horizontal angle on a 16:9 screen. Zoom and camera effects can change the visible angle. **F7** switches camera mode on supported builds.
+First-person FOV requires a supported game executable. Open **Settings → Effects & Camera → First-person FOV** or use **F10 → HDR & FX** in the game. Select **Default** to keep the original camera, or choose 70° to 120°. The number is the base horizontal angle on a 16:9 screen. Zoom and camera effects can change the visible angle. **F7** switches camera mode on supported builds.
 
 ### HDR
 
@@ -224,7 +266,7 @@ $env:LARP_FRAME_RATE = '60'
 
 Replace `game.exe` in the example with the executable in your game folder.
 
-Run `.\koelsch.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. If a `data` or `cache` folder already exists beside `koelsch.exe`, as in a portable installation, that folder is used instead, and the launcher picks it up on first run too. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
+Run `.\koelsch.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\KOELSCH\data` and `%LOCALAPPDATA%\KOELSCH\cache` under the single `KOELSCH_HOME` root. If a `data` or `cache` folder already exists beside `koelsch.exe`, as in a portable installation, that folder is used instead, and the launcher picks it up on first run too. Set `KOELSCH_HOME` to choose another root, or `LARP_DATA_DIR` and `LARP_CACHE_DIR` to override individual folders.
 
 ### DLSS 5 Neural Rendering
 
@@ -308,7 +350,7 @@ In **Settings → Effects & Camera** (also in `settings.ini` and the in-game `F1
 - **Motion Blur** (`motion_blur`) - camera and object motion blur.
 - **Depth of Field** (`depth_of_field` / `LARP_DEPTH_OF_FIELD=0`) - *experimental*; disables depth-of-field blur so everything stays in focus.
 - **Vignette** (`vignette` / `LARP_VIGNETTE=0`) - *experimental*; disables final-pass corner darkening (re-translates only the ~13 composite shaders on next launch).
-- **Aim & Speed Vignette** (`aim_vignette` / `LARP_AIM_VIGNETTE=0`) - *experimental, build 1.0.2.1*; disables the extra dark vignette and exposure shift while aiming or driving fast.
+- **Aim & Speed Vignette** (`aim_vignette` / `LARP_AIM_VIGNETTE=0`) - *experimental*; disables the extra dark vignette and exposure shift while aiming or driving fast.
 - **Dark Screen Edges** (`dark_edges` / `LARP_DARK_EDGES=0`) - *experimental, partial*; disables the dark top/bottom/side screen gradients in both the composite and local-exposure grid.
 - **Heat Haze** (`heat_haze` / `LARP_HEAT_HAZE=0`) - *experimental*; takes the built-in zero-heat-haze skip path in `PS_EarlyComposite_HeatHaze_*` and `CS_*ApplyDiffusionInScattering_HeatHaze`, removing heat shimmer distortion while keeping sky and atmospheric scattering intact.
 
@@ -390,7 +432,7 @@ To package a clean checkout, run the release script. For a local test build with
 .\scripts\build-release.ps1
 ```
 
-The script builds `koelsch.exe` with `-C target-cpu=x86-64-v3` and bundles it with `koelsch-launcher.exe` and the replacement shaders. It writes the portable folder, ZIP, MSI installer and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
+The script builds `koelsch.exe` with opt-level 3, fat LTO, one codegen unit and `-C target-cpu=x86-64-v3`, uses the mimalloc global allocator and writes external `.pdb` symbols to `dist\symbols`. It bundles `koelsch.exe` with `koelsch-launcher.exe` and the replacement shaders, and writes the portable folder, ZIP, `KOELSCH-Setup.exe`, `KOELSCH-Setup.msi` and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer and bootstrapper from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
 
 ## License and credits
 
@@ -399,6 +441,7 @@ KOELSCH is licensed under the **GNU General Public License v3.0 (GPL-3.0)**, mat
 - **VODKA**, by **skuza** and contributors (GPL-3.0-or-later), is the upstream project KOELSCH is forked from. Its runtime, launcher design and documentation were the base for this build. [VODKA](https://github.com/skuza-oss/vodka).
 - **NVIDIA RTXNTC SDK**, **NVIDIA Nsight Aftermath SDK**, **NVIDIA NVAPI** and **Microsoft DirectStorage / Direct3D 12 Agility SDK** provide the optional runtime files. KOELSCH downloads them on demand with pinned SHA-256 checks and ships no NVIDIA binaries. Their upstream licenses are saved beside the installed files.
 - **UnifrakturCook**, by j. 'mach' wust and Peter Wiegel, provides the gothic wordmark font under the SIL Open Font License 1.1; the license ships as `licenses/unifrakturcook-OFL.txt` in release packages.
+- **Archivo**, by the Archivo Project Authors (Omnibus-Type), provides the launcher and overlay typeface under the SIL Open Font License 1.1; the license ships as `licenses/Archivo-OFL.txt` in release packages.
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
 - **[@frizzynero](https://github.com/nerofrizzy)** (GitHub nerofrizzy) contributed the ideas and implementation behind the shader cache write fallback and opt-in sun-shadow tile packing adapted from [Whiskey v0.1.1](https://github.com/nerofrizzy/Whiskey/releases/tag/v0.1.1).

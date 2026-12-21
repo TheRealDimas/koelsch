@@ -5,6 +5,7 @@ import {
 } from '../api/titles'
 import { icons } from '../controls'
 import { setNotice } from '../feedback'
+import { t } from '../i18n'
 import { tx } from '../render'
 import { state } from '../state'
 import { esc } from '../ui'
@@ -212,8 +213,11 @@ function inputValue(id: string): string {
 
 function titleCard(title: TitleInfo): string {
   const tid = esc(title.id)
-  const open = (kind: string) =>
-    `<button type="button" class="btn sm" data-action="title-open" data-title-id="${tid}" data-kind="${kind}">${icons.folder}<span>${esc(tx('Open folder'))}</span></button>`
+  const open = (kind: string, source: string) => {
+    const label = t(source)
+    const action = tx('Open {0}', label)
+    return `<button type="button" class="btn sm" data-action="title-open" data-title-id="${tid}" data-kind="${kind}" title="${action}" aria-label="${action}">${icons.folder}<span>${esc(label)}</span></button>`
+  }
   const dlcRows = title.dlc.map(dlc => `<article class="title-row">
       <div class="title-row-info">
         <strong>${esc(dlc.name)}${dlc.detected ? ' <span class="runtime-tag">Detected</span>' : ''}</strong>
@@ -275,10 +279,11 @@ function titleCard(title: TitleInfo): string {
       </div>
     </div>
     <p class="runtime-detail">Saves: <bdi dir="ltr">${esc(title.saveDir || 'Choose the data folder in Settings → Folders')}</bdi> · ${title.saveSlots} story slot(s)${title.primary ? ' · existing save folder and slots unchanged' : ' · isolated from the primary title'}</p>
-    <div class="title-actions">
-      ${open('saves')}${open('mods')}${open('overrides')}${open('direct-overrides')}${open('dlc')}${open('vise')}${open('shaders')}
-      <span class="runtime-detail">${title.modsCount} per-title mod file(s)${title.primary ? ' · existing native mods, extra folder, global VISE and shader folders stay unchanged above' : ' · isolated: only this title folder, its VISE folder, and its own shader folder load'}</span>
+    <div class="title-folder-row" role="group" aria-label="${tx('Folders')}">
+      <span class="runtime-detail">${tx('Folders')}:</span>
+      ${open('saves', 'Saves')}${open('mods', 'Mods')}${open('overrides', 'Overrides')}${open('direct-overrides', 'Direct overrides')}${open('dlc', 'DLC')}${open('vise', 'VISE')}${open('shaders', 'Shaders')}
     </div>
+    <p class="runtime-detail">${title.modsCount} per-title mod file(s)${title.primary ? ' · existing native mods, extra folder, global VISE and shader folders stay unchanged above' : ' · isolated: only this title folder, its VISE folder, and its own shader folder load'}</p>
     <div class="title-subsection">
       <h4>Per-title mods, VISE &amp; shaders</h4>
       <p class="setting-desc">${title.primary ? 'Optional native .dll / .asi files here load after the existing extra and default mod folders, so current primary mods load from their exact paths first. Existing mod files are kept in place.' : 'Native .dll / .asi files, VISE plugins / Luau scripts and shader replacements here are isolated to this TitleId and never load into another game.'}</p>

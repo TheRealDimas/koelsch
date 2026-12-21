@@ -32,7 +32,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\build-release.ps1') -Destination $packager
     foreach ($file in @('LICENSE', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
         'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt',
-        'launcher/src/fonts/unifrakturcook-OFL.txt')) {
+        'crates/larp-overlay/assets/OFL.txt', 'launcher/src/fonts/unifrakturcook-OFL.txt')) {
         Set-FixtureFile $file 'fixture'
     }
     $package = 'name = "larp-launcher"' + "`n" + 'version = "1.2.3"'
