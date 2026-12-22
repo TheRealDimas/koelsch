@@ -10,7 +10,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.1.1";
 const TABS: [&str; 6] = ["Graphics", "Display", "Controls", "Key bindings", "Advanced", "NVIDIA RTX"];
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     save("progress-warning", compiling.draw(&theme, scale, 1280.0))?;
 
     let mut perf = PerfView {
-        version: "0.1.0".into(),
+        version: "0.1.1".into(),
         fps: Some(62.0),
         frames_ms: frames(480, &[
             (68, &[41.7]), (222, &[32.4, 35.1, 38.5, 39.2, 38.0, 35.2, 32.0]), (368, &[36.6]),

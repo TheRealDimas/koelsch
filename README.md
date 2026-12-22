@@ -15,7 +15,7 @@ Rather than modifying or redistributing game code, KOELSCH operates as a clean-r
 
 ## Current Status & Multi-Title Roadmap
 
-• Stable release: v0.1.0 validates core D3D12X translation stability, shader and pipeline prewarming, detailed texture loading and tri-vendor runtime pipelines while preserving title-specific fixes.
+• Stable release: v0.1.1 fixes shader preparation and prewarm completion, treats item-level failures as warnings when usable cache output exists, and keeps the v0.1.0 feature set and caches compatible.
 • Expanding Library Support: Engineering continues to generalize larp system-call stubs, audio and storage handlers, and shader translation passes so KOELSCH can boot and run as many user-supplied Xbox Series titles as possible out of the box.
 • Multi-title isolation: Library roots and game folders are unlimited, and every title keeps its own TitleId-scoped saves, mods, DLC, overrides and virtual filesystem.
 

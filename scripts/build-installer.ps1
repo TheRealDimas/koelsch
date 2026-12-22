@@ -7,7 +7,7 @@ Generates one MSI component per payload file with an HKCU registry keypath and
 a stable component GUID. Both the release script and the installer tests call
 this script so the MSI layout has one authoring path.
 .EXAMPLE
-.\scripts\build-installer.ps1 -Wix wix.exe -Version 0.1.0 -PayloadDir dist\koelsch-win64 -IconPath launcher\src-tauri\icons\icon.ico -OutFile dist\KOELSCH-Setup.msi
+.\scripts\build-installer.ps1 -Wix wix.exe -Version 0.1.1 -PayloadDir dist\koelsch-win64 -IconPath launcher\src-tauri\icons\icon.ico -OutFile dist\KOELSCH-Setup.msi
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Wix,

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.1 - Shader preparation and prewarm fixes
+
+### Launcher
+- **Preparation completion:** Item-level failures no longer leave shader preparation at **Shader preparation incomplete** when usable cached output exists. Malformed shaders, failed pipeline checks and failed detailed texture blocks show as warnings and failed counts in the summary, Play preparation and Logs.
+- **Missing summary fallback:** When the final summary line is missing from a completed prewarm run, the launcher and native backend rebuild the summary from completed stage lines. Complete modes take validated pipeline counts from the warm pipeline summary; Essential takes its validated pipeline count from Stage 2. Failed or skipped pipelines are never counted as validated.
+- **Readiness safeguards:** Preparation stays incomplete when no shaders are usable, when most shaders failed, when no pipelines validate, when Complete + Core texture prewarm has no usable textures, when the summary is invalid or when preparation is cancelled. Essential, Complete and Complete + Core modes require at least one validated pipeline.
+- **Stage protocol parsing:** The launcher and native process monitor parse `PREWARM_MODE`, `PREWARM_STAGE_DONE` and `PREWARM_STATE` lines. Stage 1 shader failures, Essential-mode pipeline failures and unsupported skips stay separate, so failed pipeline checks do not make usable shaders look failed.
+- **Scan and Logs counters:** Scan progress shows `{0} / {1} files scanned` and the unique shader count. Logs and the summary show the total failed count across stages.
+
+### Runtime
+- **Unsupported shader skips:** Unsupported shader refusals from the translator are reported as skipped instead of failed. Stage 1 summaries and `PREWARM_STAGE_DONE` include the separate unsupported count, and only malformed shaders, failed checks and cache errors count as failures.
+- **Large archive scanning:** Shader discovery scans large container files in blocks without the 2 GiB per-file scan limit. One-shot tools that load a whole file keep their own size limit.
+- **Cache impact:** No cache format or translator key changes. Existing shader, pipeline, texture and DirectStorage caches stay compatible.
+
 ## 0.1.0 - Stable compatibility layer release
 
 ### Stability and prewarm
