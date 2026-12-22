@@ -1,0 +1,1 @@
+KOELSCH is an independent project licensed under GPL-3.0. It contains no game files. Users supply their own copies of Xbox Series titles. KOELSCH is not affiliated with Microsoft or any game developer or publisher.

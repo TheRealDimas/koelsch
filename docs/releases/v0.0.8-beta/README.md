@@ -1,6 +1,8 @@
 # KOELSCH v0.0.8-beta
 
-KOELSCH v0.0.8-beta adds a per-user Windows MSI installer, VRAM-tiered texture prewarm, one-click vendor optimization switches, NVIDIA DeepDVC, shader scan progress and support for console shader containers with stripped bitcode.
+KOELSCH v0.0.8-beta is a beta release of KOELSCH, an independent general-purpose Xbox Series S / X compatibility layer for Windows x64. KOELSCH is a standalone fork of [VODKA](https://github.com/skuza-oss/vodka) built on the `larp` runtime. It runs a title from a copy you supply and is not a port of any single title.
+
+This release adds a per-user Windows MSI installer, VRAM-tiered texture prewarm, one-click vendor optimization switches, NVIDIA DeepDVC, shader scan progress and support for console shader containers with stripped bitcode. It also includes launcher, runtime and cache fixes.
 
 ## Highlights
 
@@ -11,6 +13,32 @@ KOELSCH v0.0.8-beta adds a per-user Windows MSI installer, VRAM-tiered texture p
 - **Shader scan progress:** File scanning now shows counts and a progress stage before shader translation.
 - **Stripped console shaders:** The runtime and `shader-info` command now handle containers whose LLVM bitcode is stripped or absent, including wrapped console shaders with native XDAT programs.
 - **Cache refresh:** The translator source changed, so the CPU shader cache refreshes once. Existing texture, DirectStorage and pipeline cache formats stay compatible.
+
+## Install and verify
+
+Download these files from the v0.0.8-beta release:
+
+- `KOELSCH-Setup.msi` - per-user Windows installer (recommended).
+- `koelsch-win64.zip` - portable Windows package.
+- `koelsch.exe` - standalone KOELSCH core runtime.
+- `SHA256SUMS.txt` - SHA-256 hashes for the installer, portable package and core runtime.
+
+Compare each file with `SHA256SUMS.txt` before use, for example:
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\KOELSCH-Setup.msi
+```
+
+Extract the portable ZIP to a writable folder outside your game folder. `KOELSCH-Setup.exe` is not built or published for this release.
+
+## First start
+
+1. Keep `koelsch-launcher.exe` beside `koelsch.exe`.
+2. Start the launcher on **Play**, choose your game folder, and install the recommended files under **System -> Runtimes**. Use **Repair** for files that fail verification.
+3. Use the **Play** page for quick graphics settings and profiles. Remap keys in **Settings -> Mouse & Keyboard**. Changes save automatically.
+4. If the launcher reports a missing Microsoft Edge WebView2 Runtime, install or repair the Evergreen Runtime and reopen the launcher. The `koelsch.exe` command line works without WebView2.
+
+To keep launcher settings beside the executable, create an empty file named `koelsch-portable.txt` next to `koelsch-launcher.exe` before first launch. An old `vodka-portable.txt` marker also works. Existing saves and settings stay where they are.
 
 ## Upgrade from v0.0.7-beta
 
@@ -58,7 +86,7 @@ Each vendor tab now starts with a master card.
 - **AMD Radeon:** enables supported FidelityFX, Anti-Lag 2 and RDNA hardware toggles.
 - **Intel Arc:** enables supported XeSS, Xe Low Latency and Xe-Core toggles.
 
-The switch turns on only features that match your GPU and have a verified optional runtime. The card shows how many features are enabled, lists missing runtime categories, and links to **System -> Runtimes**. On another vendor's GPU, the card shows a hint and the switch stays disabled. Turning the switch off clears every vendor toggle for that tab. **Undo** restores all vendor toggles in one step, and the setting cards have translations in all 13 launcher languages.
+The switch turns on only features that match your GPU and have a verified optional runtime. The card shows how many features are enabled, lists missing runtime categories, and links to **System -> Runtimes**. On another vendor's GPU, the card shows a hint and the switch stays disabled. Turning the switch off clears every vendor toggle for that tab. **Undo** restores all vendor toggles in one step, and the setting cards have translations in all supported launcher languages.
 
 ### NVIDIA DeepDVC
 
@@ -67,7 +95,7 @@ The NVIDIA RTX tab has two new controls:
 - **NVIDIA DeepDVC Clarity & Vibrance:** enables Streamline DeepDVC on the final composed back buffer.
 - **DeepDVC Intensity:** a slider from 0 to 100% with a default of 50%.
 
-The launcher sends the setting to the runtime as `LARP_DEEPDVC=1` and `LARP_DEEPDVC_INTENSITY`. DeepDVC stays off when the optional Streamline DeepDVC plugin is not installed or the GPU does not support it. HDR10 output is not changed because DeepDVC works on SDR pictures. Both controls and their descriptions are translated in all 13 launcher languages.
+The launcher sends the setting to the runtime as `LARP_DEEPDVC=1` and `LARP_DEEPDVC_INTENSITY`. DeepDVC stays off when the optional Streamline DeepDVC plugin is not installed or the GPU does not support it. HDR10 output is not changed because DeepDVC works on SDR pictures. Both controls and their descriptions are translated in all supported launcher languages.
 
 ### Shader scan progress
 
@@ -112,26 +140,39 @@ Queued pipeline blobs are capped at 256 MiB and at one eighth of available commi
 - **Work Graphs logs:** Batched acceleration-structure build and ExecuteIndirect hook activity is counted while the Work Graphs and NVAPI Multi-Draw switch is on. Public NVAPI multi-draw is D3D11 only, so D3D12 ExecuteIndirect stays on the standard call.
 - **NVTX markers:** Optional NVTX ranges mark frame submission, shader translation, copy transfers and DirectStorage texture uploads. They load from `nvToolsExt64_1.dll` when present and are no-ops otherwise. Set `LARP_NVTX=0` to disable.
 
-## Downloads
+## Other features in v0.0.8-beta
 
-- `KOELSCH-Setup.msi` - per-user Windows installer.
-- `koelsch-win64.zip` - portable Windows package.
-- `koelsch.exe` - standalone KOELSCH core runtime.
-- `SHA256SUMS.txt` - SHA-256 hashes for the release files.
+KOELSCH covers the full path from setup to play. These features are also included in this release:
 
-Compare the hashes in `SHA256SUMS.txt` with the downloaded files before use, for example with `Get-FileHash -Algorithm SHA256`. Extract the portable package to a writable folder outside your game folder.
+- **Game profiles and presets:** Series S, Series X, PS5 Pro and Handheld console profiles; Max FPS, Performance, Balanced and Quality graphics presets; Handheld Optimization Mode with Balanced, Battery Saver and Plugged-In Performance presets; VRAM fit guidance and Undo.
+- **Upscaling, frame generation and latency:** DLSS, FSR, XeSS 3 and TAAU; Native/DLAA through Ultra Performance modes; RCAS/CAS sharpening; Ray Reconstruction, DLSS model presets, INT8 Acceleration and experimental DLSS 5 Neural Rendering; DLSS Frame Generation 2x to 4x with the built-in Universal MFG-Unlocker 1.7.3, FSR frame generation and XeSS frame generation; NVIDIA Reflex, experimental Reflex 2 Frame Warp and AMD Anti-Lag 2.
+- **Vendor tuning:** NVIDIA RTX, AMD Radeon (experimental) and Intel Arc tabs with vendor features, optional runtimes and one-click master switches. NVIDIA DeepDVC is new in this release.
+- **Display, HDR, world and camera:** resolution presets, borderless or windowed mode, VSync, tearing, frame-rate caps, gamma, HDR10 sliders, the F9 performance overlay and performance alerts, quality and world tuning, effects and camera options, built-in VI-Ultrawide, photo-mode PNG export and experimental weather and rain fixes.
+- **Controls and controllers:** native PC keyboard and mouse, partial trigger pressure, aircraft controls, prompt styles, rebinding and the live F10 editor, PlayStation input modes, DualSense adaptive triggers, light bar and haptics, stick response curves and live hotkeys.
+- **Launcher, library, saves and mods:** Play, Settings, Saves, Mods, System and Logs pages; game-copy library with manifest artwork; named profiles; Saves backups, restore and import; native `.dll` and `.asi` mods plus VISE loader, plugins and Luau scripts; PC Setup checks; runtime manager; logs and crash help; previous versions and updates; portable mode; quick-play shortcut; shared installation locks; launcher languages; experimental Linux launcher.
+- **Preparation and diagnostics:** shader preparation in Full, Balanced and Fast modes; Essential, Complete and Complete + Core Textures prewarm; lazy pipelines and cache reuse; crash diagnostics; runtime stability fixes; command-line tools.
 
 ## Requirements
 
 - Windows 10 or 11 x64 with an x86-64-v3 CPU (AVX2, FMA and BMI2).
-- A Direct3D 12 GPU with enhanced barriers, Shader Model 6.6, Resource Binding Tier 3 and 32-lane waves, plus 8 GB or more VRAM. Hardware ray tracing needs DXR.
-- NVIDIA RTX is the tested configuration. AMD Radeon RX 6000+ (RDNA 2+) and Linux support are experimental. On Radeon, start with FSR and frame generation off.
-- Install the Direct3D 12 runtime (Agility SDK 1.620.2) from **System -> Runtimes** or with `scripts/get-runtimes.ps1`; the `D3D12` component is on by default.
+- **Minimum GPU** is **NVIDIA RTX** or **AMD Radeon RX 6000+ (RDNA 2+)**, with **8 GB or more of VRAM** on either family. NVIDIA RTX is the tested configuration. GPUs without mesh shaders may show missing objects.
+- A Direct3D 12 GPU and driver with enhanced barriers, Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR.
+- Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable on Windows. Install it from **System -> Runtimes** or with `scripts/get-runtimes.ps1`; the `D3D12` component is on by default.
+- AMD Radeon support is experimental. Even high-end GPUs may crash, show missing textures or fail to start. Start with FSR and frame generation off.
+- Selected Radeon RX 7000 cards enable the car glass shader by default. RX 6000, RX 9000 and unrecognized Radeon devices skip it because some drivers hang or crash during compilation. Car windows may appear dark or flicker when it is skipped. Set `LARP_AMD_GLASS_PREPASS=0` before starting the launcher to disable the shader on other Radeon cards.
+- Linux support is experimental; see the Linux guide in the source tree.
 
 ## Notes
 
-This repository and its release packages contain no game files, game code, game assets, saves, caches or proprietary SDK binaries. Supply your own copy of the supported Xbox Series title. KOELSCH is an independent community project and is not affiliated with or endorsed by Microsoft or any game developer or publisher. The project is licensed under GPL-3.0; see `LICENSE`.
+This repository and its release packages contain no game files, game code, game assets, saves, caches or proprietary SDK binaries. Supply your own copy of the supported Xbox Series title. KOELSCH is an independent community project and is not affiliated with or endorsed by Microsoft or any game developer or publisher. The project is licensed under GPL-3.0; see `LICENSE`. Third-party notices ship in `licenses/`, and the repository credits list upstream authors.
 
 See `README.md` in the repository for setup and usage, and `CHANGELOG.md` for the full change history.
+
+## Support and changelog
+
+- Bugs and feature requests: [KOELSCH on GitHub](https://github.com/TheRealDimas/koelsch/issues)
+- Releases: [TheRealDimas/koelsch releases](https://github.com/TheRealDimas/koelsch/releases)
+- Source code: [TheRealDimas/koelsch](https://github.com/TheRealDimas/koelsch)
+- Upstream project: [VODKA on GitHub](https://github.com/skuza-oss/vodka)
 
 **Full changelog:** https://github.com/TheRealDimas/koelsch/compare/v0.0.7-beta...v0.0.8-beta
