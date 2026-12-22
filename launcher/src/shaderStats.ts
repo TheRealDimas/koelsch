@@ -69,9 +69,13 @@ export class ShaderStats {
   pipelines: number | null = null
   skipped: number | null = null
   auxiliary: number | null = null
+  unsupported: number | null = null
   expectedSkipped: number | null = null
   failed: number | null = null
   unexpectedFailures: number | null = null
+  shaderFailures: number | null = null
+  pipelineFailures: number | null = null
+  invalidSummary = false
   compatibility = false
   compileLimit: { reason: 'commit' | 'ram', workers: number } | null = null
   warm = false
@@ -118,6 +122,11 @@ export class ShaderStats {
   }
 
   ingest(text: string): boolean {
+    const pipelineChecks = text.match(/^\s*Shader preparation:\s*(\d+)\s+pipeline checks failed\./i)
+    if (pipelineChecks) {
+      this.pipelineFailures = Number(pipelineChecks[1])
+      return true
+    }
     const scan = text.match(/^\s*containers\s+scanning for shaders \(files scanned: (\d+)(?:\s*\/\s*(\d+))?, unique shaders: (\d+), processed: (\d+)\)\s*$/i)
     if (scan) {
       if (this.total == null) {
@@ -177,10 +186,18 @@ export class ShaderStats {
       const index = Number(stageDone[1]) as PrewarmStageId
       const done = Number(stageDone[2])
       const total = Number(stageDone[3])
-      const failed = numberFields(stageDone[4]).failed ?? 0
+      const fields = numberFields(stageDone[4])
+      const failed = fields.failed ?? 0
       const stage = this.stage(index)
-      this.updateStageProgress(index, done, total, { failed })
-      if (index === 1) this.endScan()
+      this.updateStageProgress(index, done, total, fields)
+      if (index === 1) {
+        this.endScan()
+        if (this.prepared == null) {
+          this.prepared = done
+          if (this.unsupported == null && fields.unsupported != null) this.unsupported = fields.unsupported
+        }
+      }
+      if (index === 2 && this.prewarmLevel === 'essential') this.pipelines = Math.max(0, done - failed)
       stage.failed = failed
       stage.complete = true
       stage.rate = 0
@@ -267,6 +284,7 @@ export class ShaderStats {
       if (compiled != null) this.newlyTranslated = compiled
       if (failed != null) {
         this.failed = failed
+        this.pipelineFailures = failed
         this.unexpectedFailures = failed
       }
       if (rate != null) this.rate = rate
@@ -276,9 +294,27 @@ export class ShaderStats {
     const warmSummary = text.match(/^\s*warm\s+(\d+)\/(\d+)\s+pipelines\s+\((.*)\)(?:\s+rate=([\d.]+))?/i)
     if (warmSummary) {
       const fields = new Map<string, number>()
+      let valid = true
       for (const part of warmSummary[3].split(',')) {
         const match = part.trim().match(/^(\d+)\s+(.+)$/)
-        if (match) fields.set(match[2].trim().toLowerCase(), Number(match[1]))
+        if (!match) {
+          valid = false
+          break
+        }
+        const label = match[2].trim().toLowerCase()
+        if (fields.has(label) || !['cached', 'compiled', 'failed', 'skipped'].includes(label)) {
+          valid = false
+          break
+        }
+        fields.set(label, Number(match[1]))
+      }
+      const cached = fields.get('cached')
+      const compiled = fields.get('compiled')
+      const failed = fields.get('failed')
+      const skipped = fields.get('skipped')
+      if (!valid || cached == null || compiled == null || failed == null || skipped == null) {
+        this.invalidSummary = true
+        return false
       }
       const done = Number(warmSummary[1])
       const total = Number(warmSummary[2])
@@ -289,19 +325,20 @@ export class ShaderStats {
       this.paused = false
       this.done = done
       this.total = total
-      this.cached = fields.get('cached') ?? 0
-      this.newlyTranslated = fields.get('compiled') ?? 0
-      this.pipelines = this.cached + this.newlyTranslated
-      this.failed = fields.get('failed') ?? 0
-      this.unexpectedFailures = this.failed
+      this.cached = cached
+      this.newlyTranslated = compiled
+      this.pipelines = cached + compiled
+      this.failed = failed
+      this.pipelineFailures = failed
+      this.unexpectedFailures = failed
       if (warmSummary[4] != null) this.rate = Number(warmSummary[4])
       this.etaMs = 0
       if (this.activeStage === 2) {
         const stage = this.stage(2)
         stage.done = done
         stage.total = total
-        stage.failed = this.failed ?? 0
-        stage.fields = { ...stage.fields, skipped: fields.get('skipped') ?? 0 }
+        stage.failed = failed
+        stage.fields = { ...stage.fields, skipped }
         stage.rate = 0
         stage.etaMs = 0
       }
@@ -318,72 +355,95 @@ export class ShaderStats {
       return true
     }
 
+    if (/^\s*prepared\s+0\/0 shaders \(no shader containers found\)\s*$/i.test(text)) return true
     const prepared = text.match(/^\s*prepared\s+(\d+)\/(\d+) shaders \((.*)\)\s*$/i)
     if (prepared) {
       const fields = new Map<string, number>()
       let valid = true
+      const known = ['cached', 'newly translated', 'pipelines', 'auxiliary skipped', 'unsupported', 'failed', 'skipped']
       for (const part of prepared[3].split(',')) {
         const match = part.trim().match(/^(\d+)\s+(.+)$/)
-        if (!match || fields.has(match[2].trim().toLowerCase())) {
+        if (!match) {
           valid = false
           break
         }
-        fields.set(match[2].trim().toLowerCase(), Number(match[1]))
+        const raw = match[2].trim().toLowerCase()
+        const label = raw === 'unexpected failures' ? 'failed' : raw
+        if (fields.has(label) || !known.includes(label)) {
+          valid = false
+          break
+        }
+        fields.set(label, Number(match[1]))
       }
       const cached = fields.get('cached')
       const translated = fields.get('newly translated')
       const pipelines = fields.get('pipelines')
       const aux = fields.get('auxiliary skipped')
+      const unsupported = fields.get('unsupported')
       const failed = fields.get('failed')
       const legacySkipped = fields.get('skipped')
       if (valid && cached != null && translated != null && pipelines != null) {
         const ok = Number(prepared[1])
         const total = Number(prepared[2])
         if (aux != null && failed != null && legacySkipped == null) {
-          this.compileLimit = null
-          this.compatibility = false
-          this.warm = false
-          this.endScan()
-          this.paused = false
-          this.cancelled = false
-          this.prepared = ok
-          this.total = total
-          this.done = ok + aux + failed
-          this.cached = cached
-          this.newlyTranslated = translated
-          this.pipelines = pipelines
-          this.auxiliary = aux
-          this.expectedSkipped = aux
-          this.failed = failed
-          this.unexpectedFailures = failed
-          this.skipped = aux + failed
-          if (this.activeStage === 1) {
-            const stage = this.stage(1)
-            stage.done = this.done
-            stage.total = total
-            stage.failed = failed
-            stage.fields = { ...stage.fields, auxiliary: aux }
+          const unsupportedCount = unsupported ?? 0
+          if (ok + aux + unsupportedCount + failed === total) {
+            this.compileLimit = null
+            this.compatibility = false
+            this.warm = false
+            this.endScan()
+            this.paused = false
+            this.cancelled = false
+            this.prepared = ok
+            this.total = total
+            this.done = total
+            this.cached = cached
+            this.newlyTranslated = translated
+            this.pipelines = pipelines
+            this.auxiliary = aux
+            this.unsupported = unsupportedCount
+            this.expectedSkipped = aux + unsupportedCount
+            this.failed = failed
+            this.shaderFailures = failed
+            this.unexpectedFailures = failed
+            this.skipped = aux + unsupportedCount + failed
+            if (this.activeStage === 1) {
+              const stage = this.stage(1)
+              stage.done = total
+              stage.total = total
+              stage.failed = failed
+              stage.fields = { ...stage.fields, auxiliary: aux, unsupported: unsupportedCount }
+            }
+            return true
           }
-          return true
         }
-        if (aux == null && failed == null && legacySkipped != null) {
-          this.compileLimit = null
-          this.compatibility = false
-          this.endScan()
-          this.prepared = ok
-          this.total = total
-          this.done = ok + legacySkipped
-          this.cached = cached
-          this.newlyTranslated = translated
-          this.pipelines = pipelines
-          this.auxiliary = null
-          this.expectedSkipped = null
-          this.failed = null
-          this.unexpectedFailures = null
-          this.skipped = legacySkipped
-          return true
+        if (aux == null && failed == null && legacySkipped != null && unsupported == null) {
+          if (ok + legacySkipped === total) {
+            this.compileLimit = null
+            this.compatibility = false
+            this.endScan()
+            this.prepared = ok
+            this.total = total
+            this.done = total
+            this.cached = cached
+            this.newlyTranslated = translated
+            this.pipelines = pipelines
+            this.auxiliary = null
+            this.unsupported = null
+            this.expectedSkipped = null
+            this.failed = null
+            this.shaderFailures = null
+            this.unexpectedFailures = null
+            this.skipped = legacySkipped
+            return true
+          }
         }
       }
+      this.invalidSummary = true
+      return false
+    }
+    if (/^\s*(?:prepared|warm)\s+\d+\/\d+\s+(?:shaders|pipelines)\b/i.test(text)) {
+      this.invalidSummary = true
       return false
     }
 
@@ -416,22 +476,74 @@ export class ShaderStats {
     return this.compatibility ? 'Translated' : this.warm ? 'Pipelines' : 'Processed'
   }
 
-  get preparedComplete(): boolean {
-    if (this.compatibility || this.newlyTranslated == null) return false
-    return this.total != null && this.done != null && this.total > 0 &&
-      this.done === this.total && (this.failed ?? 0) === 0
+  /** Shaders or pipelines with at least one usable cached item. */
+  get usableCount(): number {
+    if (this.prepared != null) return this.prepared
+    if (this.done == null) return 0
+    return Math.max(0, this.done - (this.skipped ?? 0))
   }
 
-  /** True when all three prewarm phases finished without failures. */
+  /** Per-item failures across shaders, pipelines and textures. */
+  get failureCount(): number {
+    return this.shaderFailureCount + this.pipelineFailureCount + (this.stage(3).failed ?? 0)
+  }
+
+  /** Failures reported for shader translation in the current run. */
+  get shaderFailureCount(): number {
+    if (this.prewarmLevel != null) {
+      if (this.shaderFailures != null) return this.shaderFailures
+      const stageFailed = this.stages[0].failed ?? 0
+      if (this.prewarmLevel === 'essential' && this.pipelineFailures != null) {
+        return Math.max(0, stageFailed - this.pipelineFailures)
+      }
+      return stageFailed
+    }
+    if (this.warm) return 0
+    return this.shaderFailures ?? this.failed ?? 0
+  }
+
+  /** Failed pipeline checks, separate from shader translation failures. */
+  get pipelineFailureCount(): number {
+    if (this.prewarmLevel === 'essential') {
+      const stageFailed = this.stages[0].failed ?? 0
+      const shaderFailed = this.shaderFailures ??
+        (this.pipelineFailures != null ? Math.max(0, stageFailed - this.pipelineFailures) : stageFailed)
+      return Math.max(this.pipelineFailures ?? 0, Math.max(0, stageFailed - shaderFailed))
+    }
+    if (this.prewarmLevel != null) {
+      return Math.max(this.pipelineFailures ?? 0, this.stages[1].failed ?? 0)
+    }
+    return this.pipelineFailures ?? 0
+  }
+
+  /** True when usable cache output exists and most shaders succeeded. */
+  get shadersUsable(): boolean {
+    const legacySkipped = this.prewarmLevel == null && this.shaderFailures == null && this.failed == null
+    const failures = legacySkipped ? (this.skipped ?? 0) : this.shaderFailureCount
+    return this.usableCount > 0 && this.usableCount > failures
+  }
+
+  get preparedComplete(): boolean {
+    if (this.invalidSummary || this.compatibility || this.newlyTranslated == null) return false
+    return this.total != null && this.done != null && this.total > 0 &&
+      this.done === this.total && this.shadersUsable
+  }
+
+  /** True when every prewarm phase finished with usable output. */
   get prewarmComplete(): boolean {
-    if (this.finalState !== 'finished' || this.cancelled || (this.failed ?? 0) > 0) return false
-    if (!this.stages.every(stage => stage.complete && stage.failed === 0)) return false
+    if (this.invalidSummary || this.finalState !== 'finished' || this.cancelled) return false
+    if (!this.stages.every(stage => stage.complete)) return false
+    if (!this.shadersUsable) return false
+    if (this.pipelines == null || this.pipelines <= 0) return false
+    if (this.pipelines <= this.pipelineFailureCount) return false
     if (this.prewarmLevel === 'complete-core') {
       const textures = this.stage(3)
       const total = textures.total ?? 0
-      if (textures.skipped || total <= 0 || (textures.failed ?? 0) > 0) return false
-      if (textures.categories.some(category => category.failed > 0 ||
-        (category.total > 0 && (category.processed < category.total || !category.ready)))) return false
+      if (textures.skipped || total <= 0) return false
+      if (textures.categories.some(category => category.total > 0 && category.processed < category.total)) return false
+      const failedTextures = textures.failed ?? 0
+      const plannedTextures = textures.categories.reduce((sum, category) => sum + category.total, 0) || total
+      if (plannedTextures <= failedTextures || plannedTextures - failedTextures <= failedTextures) return false
     }
     return true
   }
@@ -452,9 +564,10 @@ export class ShaderStats {
 
   summary(interrupted: boolean, t: (text: string, ...args: (string | number)[]) => string = (text, ...args) =>
     text.replace(/\{(\d+)\}/g, (match, index) => args[Number(index)] == null ? match : String(args[Number(index)])), locale?: string): string {
-    const failed = this.failed ?? 0
-    const incomplete = interrupted || (!this.compatibility && this.done != null && this.total != null &&
-      (this.done !== this.total || failed > 0))
+    const failed = this.failureCount
+    const incomplete = this.invalidSummary || interrupted || (this.prewarmLevel != null && !this.prewarmComplete) ||
+      (!this.compatibility && this.done != null && this.total != null &&
+        (this.done !== this.total || (this.total > 0 && !this.shadersUsable)))
     const parts = [incomplete ? t('Shader preparation incomplete') : t('Shader preparation finished')]
     if (this.done != null && this.total != null) {
       parts.push(t(this.label) + ' ' + this.done.toLocaleString(locale) + ' / ' + this.total.toLocaleString(locale))
@@ -462,10 +575,11 @@ export class ShaderStats {
     if (this.cached != null) parts.push(t('Cached') + ' ' + this.cached.toLocaleString(locale))
     if (this.newlyTranslated != null) parts.push(t(this.warm ? 'Compiled' : 'Newly translated') + ' ' + this.newlyTranslated.toLocaleString(locale))
     if (this.pipelines != null && !this.warm) parts.push(t('Pipelines') + ' ' + this.pipelines.toLocaleString(locale))
-    if (this.failed != null && this.failed > 0) parts.push(t('Failed') + ' ' + this.failed.toLocaleString(locale))
-    if (this.auxiliary != null && this.auxiliary > 0) {
-      parts.push(t('Auxiliary / Non-stage containers skipped: {0}', this.auxiliary.toLocaleString(locale)))
-      if (failed > 0) parts.push(t('Skipped') + ' ' + failed.toLocaleString(locale))
+    if (failed > 0) parts.push(t('Failed') + ' ' + failed.toLocaleString(locale))
+    if (this.auxiliary != null) {
+      if (this.auxiliary > 0) parts.push(t('Auxiliary / Non-stage containers skipped: {0}', this.auxiliary.toLocaleString(locale)))
+      const unsupported = this.unsupported ?? 0
+      if (unsupported > 0) parts.push(t('Skipped') + ' ' + unsupported.toLocaleString(locale))
     } else if (this.skipped != null) {
       parts.push(t('Skipped') + ' ' + this.skipped.toLocaleString(locale))
     }

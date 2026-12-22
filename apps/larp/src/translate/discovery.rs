@@ -12,8 +12,6 @@ use larp_game::sgd5;
 use larp_shader::Container;
 use memchr::memmem;
 
-use super::MAX_FILE;
-
 const BLOCK: usize = 1 << 20;
 // Match larp-shader/src/dxbc.rs. Reject impossible tables before a large
 // body can coalesce every other valid candidate into a single read.
@@ -61,9 +59,6 @@ fn visit_slice(data: &[u8], packed: bool, emit: &mut impl FnMut(Cow<'_, [u8]>) -
 pub(super) fn visit(path: &Path, mut emit: impl FnMut(Cow<'_, [u8]>) -> bool) -> io::Result<()> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
-    if len > MAX_FILE {
-        return Ok(());
-    }
     let len = len as usize;
     if len <= BLOCK {
         let mut data = Vec::new();

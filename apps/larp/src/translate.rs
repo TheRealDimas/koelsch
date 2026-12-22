@@ -1047,9 +1047,7 @@ fn input_files<'a>(paths: &'a [PathBuf], cache: Option<&Path>) -> impl Iterator<
                     || parts.next().is_some()
             })
         })
-    }).filter_map(Result::ok).filter(|entry| {
-        entry.file_type().is_file() && entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE)
-    })
+    }).filter_map(Result::ok).filter(|entry| entry.file_type().is_file())
 }
 
 fn nested_output(root: &Path, resolved_cache: &Path) -> Option<PathBuf> {

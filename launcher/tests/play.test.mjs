@@ -146,6 +146,22 @@ test('auxiliary skips complete preparation and ready copies show their dynamic p
   assert.equal(s.finishPreparation(), true)
   assert.match(s.renderFactsBarInner(), /class="dot ok"><\/span><span>Shaders · Ready \(25,758 pipelines\)/)
 
+  const warned = fixture()
+  warned.config.paths.gameDir = 'C:/Game'
+  warned.beginPreparation()
+  warned.setPlayWhenDone(true)
+  warned.process = { kind: 'shaders', active: false }
+  warned.shaderStats.ingest('prepared     4/5 shaders (0 cached, 4 newly translated, 4 pipelines, 0 auxiliary skipped, 0 unsupported, 1 failed)')
+  assert.equal(warned.finishPreparation(), true)
+
+  const failedAll = fixture()
+  failedAll.config.paths.gameDir = 'C:/Game'
+  failedAll.beginPreparation()
+  failedAll.setPlayWhenDone(true)
+  failedAll.process = { kind: 'shaders', active: false }
+  failedAll.shaderStats.ingest('prepared     0/5 shaders (0 cached, 0 newly translated, 0 pipelines, 0 auxiliary skipped, 0 unsupported, 5 failed)')
+  assert.equal(failedAll.finishPreparation(), false)
+
   const stored = fixture()
   stored.config.paths.gameDir = 'C:/Game'
   stored.config.library = [{ path: 'c:/game', title: 'Game', shaders: 'ready', pipelines: 25758,

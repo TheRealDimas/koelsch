@@ -273,23 +273,22 @@ function setLogsProgressCleared(cleared: boolean): boolean {
 
 function logsProgressTitle(active: boolean, prewarmMode: boolean, v: { done: number | null; total: number | null; paused: boolean }): string {
   const stats = state.shaderStats
-  const failed = stats?.failed ?? 0
-  const failedInStage = Array.isArray(stats?.stages) && stats.stages.some(stage => !!stage &&
-    ((stage.failed ?? 0) > 0 || (Array.isArray(stage.categories) ? stage.categories : [])
-      .some(category => (category?.failed ?? 0) > 0)))
   if (prewarmMode) {
     if (active && v.paused) return t('Paused')
     if (active) return t('Prewarming shaders, pipelines and textures')
     if (stats?.finalState === 'cancelled' || stats?.cancelled || state.shaderResult?.interrupted) {
       return t('Shader preparation incomplete')
     }
+    if (stats?.invalidSummary) return t('Shader preparation incomplete')
+    if (stats?.prewarmLevel != null) {
+      return stats.prewarmComplete ? t('Shader preparation finished') : t('Shader preparation incomplete')
+    }
     const stagesDone = Array.isArray(stats?.stages) && stats.stages.length > 0 &&
-      stats.stages.every(stage => !!stage && (stage.complete || stage.skipped))
-    const complete = stats?.prewarmLevel != null
-      ? stagesDone && failed === 0 && !failedInStage
-      : stats?.finalState === 'finished'
-        ? failed === 0 && !failedInStage
-        : v.done != null && v.total != null && v.total > 0 && v.done >= v.total && failed === 0 && !failedInStage
+      stats.stages.every(stage => !!stage && stage.complete)
+    const usable = !!stats?.shadersUsable
+    const complete = stagesDone || stats?.finalState === 'finished'
+      ? usable
+      : v.done != null && v.total != null && v.total > 0 && v.done >= v.total && usable
     return complete ? t('Shader preparation finished') : t('Shader preparation incomplete')
   }
   if (active) {
@@ -298,8 +297,9 @@ function logsProgressTitle(active: boolean, prewarmMode: boolean, v: { done: num
     if (v.done != null && v.total != null && v.total > 0 && v.done >= v.total) return t('Finishing…')
     return t('Preparing shaders')
   }
-  const incomplete = !!stats?.cancelled || !!state.shaderResult?.interrupted || failed > 0 || failedInStage ||
-    (v.done != null && v.total != null && v.total > 0 && v.done < v.total)
+  const incomplete = !!stats?.cancelled || !!stats?.invalidSummary || !!state.shaderResult?.interrupted ||
+    (v.done != null && v.total != null && v.total > 0 &&
+      (v.done < v.total || !stats?.shadersUsable))
   return incomplete ? t('Shader preparation incomplete') : t('Shader preparation finished')
 }
 
@@ -307,17 +307,22 @@ function logsProgressCellsHtml(v: { done: number | null; total: number | null })
   const stats = state.shaderStats
   const locale = getLanguage()
   const format = (value: number | null | undefined): string => value != null ? value.toLocaleString(locale) : '-'
-  const label = stats?.scanning ? stats.label : !prewarmRun() && stats && typeof stats.label === 'string' ? stats.label : 'Processed'
-  const progress = v.done != null && v.total != null
-    ? `${format(v.done)} / ${format(v.total)}`
-    : v.done != null ? format(v.done) : '-'
+  const scanning = !!stats?.scanning
+  const label = scanning ? stats.label : !prewarmRun() && stats && typeof stats.label === 'string' ? stats.label : 'Processed'
+  const progress = scanning && v.done != null && v.total != null
+    ? t('{0} / {1} files scanned', format(v.done), format(v.total))
+    : v.done != null && v.total != null
+      ? `${format(v.done)} / ${format(v.total)}`
+      : v.done != null ? format(v.done) : '-'
   const cell = (id: string, title: string, value: string): string =>
     `<div class="shader-counter"><dt>${esc(title)}</dt><dd id="${id}">${esc(value)}</dd></div>`
   return `<dl class="shader-counters logs-progress-counters">
     ${cell('logs-c-progress', t(label), progress)}
-    ${cell('logs-c-cached', t('Cached'), format(stats?.cached))}
+    ${scanning
+      ? cell('logs-c-shaders', t('Shaders'), format(stats?.scanUnique))
+      : cell('logs-c-cached', t('Cached'), format(stats?.cached))}
     ${cell('logs-c-pipelines', t('Pipelines'), format(stats?.pipelines))}
-    ${cell('logs-c-failed', t('Failed'), format(stats?.failed))}
+    ${cell('logs-c-failed', t('Failed'), format(stats?.failureCount))}
   </dl>`
 }
 

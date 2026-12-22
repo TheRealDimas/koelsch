@@ -66,8 +66,8 @@ function finishPreparation(): boolean {
   if (!inputs || !status || status.active || status.kind !== 'shaders' || status.cancelled ||
       status.failed || state.stopping || state.shaderStats.compatibility ||
       status.message === 'Shader translation finished in compatibility mode') return false
-  const { done, total, failed } = state.shaderStats
-  if (total != null && (!total || done == null || done !== total || (failed ?? 0) > 0)) return false
+  const { done, total } = state.shaderStats
+  if (total != null && (!total || done == null || done !== total || !state.shaderStats.shadersUsable)) return false
   if (inputs.paths !== preparationPaths()) return false
   if (state.shaderStats.newlyTranslated != null) preparedInputs = inputs.settings
   return requested && state.ready && !state.cacheWrite && (!state.cacheEdit || state.cacheEdit.value === state.config.paths.cacheDir)

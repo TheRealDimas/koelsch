@@ -161,6 +161,7 @@ test('three-stage prewarm protocol tracks shaders, pipelines and core textures',
 test('complete skips textures cleanly while complete-core requires the manifest stage', () => {
   const base = ['PREWARM_MODE complete', 'PREWARM_STAGE 1/3 shaders',
     'PREWARM_STAGE_DONE 1/3 10 10 failed=0', 'PREWARM_STAGE 2/3 pipelines',
+    'warm         10/10 pipelines (10 cached, 0 compiled, 0 failed, 0 skipped)',
     'PREWARM_STAGE_DONE 2/3 10 10 failed=0', 'PREWARM_STAGE 3/3 textures',
     'PREWARM_STAGE_SKIPPED 3/3 not-requested', 'PREWARM_STAGE_DONE 3/3 0 0 failed=0',
     'PREWARM_STATE finished']
@@ -174,6 +175,24 @@ test('complete skips textures cleanly while complete-core requires the manifest 
   assert.equal(core.prewarmComplete, false)
 })
 
+test('complete prewarm with only stage lines and no warm summary does not count skipped pipelines', () => {
+  const stats = new ShaderStats()
+  for (const line of [
+    'PREWARM_MODE complete',
+    'PREWARM_STAGE 1/3 shaders',
+    'PREWARM_STAGE_DONE 1/3 10 10 failed=0',
+    'PREWARM_STAGE 2/3 pipelines',
+    'PREWARM_STAGE_DONE 2/3 100 100 failed=1',
+    'PREWARM_STAGE 3/3 textures',
+    'PREWARM_STAGE_SKIPPED 3/3 not-requested',
+    'PREWARM_STAGE_DONE 3/3 0 0 failed=0',
+    'PREWARM_STATE finished',
+  ]) assert.ok(stats.ingest(line), line)
+  assert.equal(stats.pipelines, null)
+  assert.equal(stats.prewarmComplete, false)
+  assert.ok(stats.summary(false).startsWith('Shader preparation incomplete'))
+})
+
 test('texture category failures keep detailed prewarm incomplete and reject unknown keys', () => {
   const stats = new ShaderStats()
   assert.equal(stats.ingest('PREWARM_STAGE_CATEGORY 3/3 unknown 1 1 1 failed=0 ready=1'), false)
@@ -181,6 +200,7 @@ test('texture category failures keep detailed prewarm incomplete and reject unkn
   stats.ingest('PREWARM_STAGE 1/3 shaders')
   stats.ingest('PREWARM_STAGE_DONE 1/3 1 1 failed=0')
   stats.ingest('PREWARM_STAGE 2/3 pipelines')
+  stats.ingest('warm         1/1 pipelines (1 cached, 0 compiled, 0 failed, 0 skipped)')
   stats.ingest('PREWARM_STAGE_DONE 2/3 1 1 failed=0')
   stats.ingest('PREWARM_STAGE 3/3 textures')
   stats.ingest('PREWARM_STAGE_CATEGORY 3/3 interiors-buildings 1 2 4096 failed=1 ready=0')
@@ -196,6 +216,7 @@ test('complete-core with zero detailed textures is not reported as ready', () =>
   const stats = new ShaderStats()
   for (const line of ['PREWARM_MODE complete-core', 'PREWARM_STAGE 1/3 shaders',
     'PREWARM_STAGE_DONE 1/3 1 1 failed=0', 'PREWARM_STAGE 2/3 pipelines',
+    'warm         1/1 pipelines (1 cached, 0 compiled, 0 failed, 0 skipped)',
     'PREWARM_STAGE_DONE 2/3 1 1 failed=0', 'PREWARM_STAGE 3/3 textures',
     'PREWARM_STAGE_PROGRESS 3/3 0 0 failed=0 cache_bytes=0 cap_bytes=2147483648 ram_cache=0 ram_cache_bytes=0',
     'PREWARM_STAGE_DONE 3/3 0 0 failed=0', 'WARM_STATE finished', 'PREWARM_STATE finished']) {
@@ -230,6 +251,285 @@ test('expected auxiliary skips complete with zero unexpected translation failure
   assert.ok(failed.ingest('prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 226 auxiliary skipped, 1 failed)'))
   assert.equal(failed.done, 25985)
   assert.equal(failed.failed, 1)
-  assert.equal(failed.preparedComplete, false)
-  assert.ok(failed.summary(false).startsWith('Shader preparation incomplete'))
+  assert.equal(failed.preparedComplete, true)
+  const failedSummary = failed.summary(false)
+  assert.ok(failedSummary.startsWith('Shader preparation finished'))
+  assert.ok(failedSummary.includes('Failed 1'))
+  assert.ok(!failedSummary.includes('Skipped 1'))
+})
+
+test('malformed shaders and pipeline failures warn while usable output exists', () => {
+  const stats = new ShaderStats()
+  for (const line of [
+    'PREWARM_MODE complete',
+    'PREWARM_STAGE 1/3 shaders',
+    'prepared     99/100 shaders (0 cached, 99 newly translated, 0 pipelines, 0 auxiliary skipped, 0 unsupported, 1 failed)',
+    'PREWARM_STAGE_DONE 1/3 99 100 failed=1',
+    'PREWARM_STAGE 2/3 pipelines',
+    'warm         100/100 pipelines (50 cached, 47 compiled, 2 failed, 1 skipped)',
+    'PREWARM_STAGE_DONE 2/3 100 100 failed=2',
+    'PREWARM_STAGE 3/3 textures',
+    'PREWARM_STAGE_SKIPPED 3/3 not-requested',
+    'PREWARM_STAGE_DONE 3/3 0 0 failed=0',
+    'PREWARM_STATE finished',
+  ]) assert.ok(stats.ingest(line), line)
+  assert.equal(stats.preparedComplete, true)
+  assert.equal(stats.prewarmComplete, true)
+  assert.equal(stats.usableCount, 99)
+  assert.equal(stats.failureCount, 3)
+  const summary = stats.summary(false)
+  assert.ok(summary.startsWith('Shader preparation finished'))
+  assert.ok(summary.includes('Failed 3'))
+  assert.ok(!summary.includes('incomplete'))
+
+  const noPipelines = new ShaderStats()
+  for (const line of [
+    'PREWARM_MODE complete',
+    'PREWARM_STAGE 1/3 shaders',
+    'PREWARM_STAGE_DONE 1/3 100 100 failed=0',
+    'PREWARM_STAGE 2/3 pipelines',
+    'warm         100/100 pipelines (0 cached, 0 compiled, 100 failed, 0 skipped)',
+    'PREWARM_STAGE_DONE 2/3 100 100 failed=100',
+    'PREWARM_STAGE 3/3 textures',
+    'PREWARM_STAGE_SKIPPED 3/3 not-requested',
+    'PREWARM_STAGE_DONE 3/3 0 0 failed=0',
+    'PREWARM_STATE finished',
+  ]) noPipelines.ingest(line)
+  assert.equal(noPipelines.prewarmComplete, false)
+  assert.ok(noPipelines.summary(false).startsWith('Shader preparation incomplete'))
+})
+
+test('completed texture failures warn when other textures are cached', () => {
+  const stats = new ShaderStats()
+  for (const line of [
+    'PREWARM_MODE complete-core',
+    'PREWARM_STAGE 1/3 shaders',
+    'PREWARM_STAGE_DONE 1/3 10 10 failed=0',
+    'PREWARM_STAGE 2/3 pipelines',
+    'warm         10/10 pipelines (10 cached, 0 compiled, 0 failed, 0 skipped)',
+    'PREWARM_STAGE_DONE 2/3 10 10 failed=0',
+    'PREWARM_STAGE 3/3 textures',
+    'PREWARM_STAGE_CATEGORY 3/3 roads-world 2 2 4096 failed=1 ready=0',
+    'PREWARM_STAGE_CATEGORY 3/3 vehicles 1 1 2048 failed=0 ready=1',
+    'PREWARM_STAGE_PROGRESS 3/3 3 3 failed=1 cache_bytes=6144 cap_bytes=2147483648 ram_cache=0 ram_cache_bytes=0',
+    'PREWARM_STAGE_DONE 3/3 3 3 failed=1',
+    'PREWARM_STATE finished',
+  ]) assert.ok(stats.ingest(line), line)
+  assert.equal(stats.prewarmComplete, true)
+  assert.equal(stats.failureCount, 1)
+  const summary = stats.summary(false)
+  assert.ok(summary.startsWith('Shader preparation finished'))
+  assert.ok(summary.includes('Failed 1'))
+  assert.ok(!summary.includes('incomplete'))
+
+  const allFailed = new ShaderStats()
+  for (const line of [
+    'PREWARM_MODE complete-core',
+    'PREWARM_STAGE 1/3 shaders',
+    'PREWARM_STAGE_DONE 1/3 10 10 failed=0',
+    'PREWARM_STAGE 2/3 pipelines',
+    'warm         10/10 pipelines (10 cached, 0 compiled, 0 failed, 0 skipped)',
+    'PREWARM_STAGE_DONE 2/3 10 10 failed=0',
+    'PREWARM_STAGE 3/3 textures',
+    'PREWARM_STAGE_CATEGORY 3/3 vehicles 1 1 2048 failed=1 ready=0',
+    'PREWARM_STAGE_PROGRESS 3/3 1 1 failed=1 cache_bytes=0 cap_bytes=2147483648 ram_cache=0 ram_cache_bytes=0',
+    'PREWARM_STAGE_DONE 3/3 1 1 failed=1',
+    'PREWARM_STATE finished',
+  ]) allFailed.ingest(line)
+  assert.equal(allFailed.prewarmComplete, false)
+})
+
+test('missing shader summary falls back to completed prewarm stages', () => {
+  const stats = new ShaderStats()
+  for (const line of [
+    'PREWARM_MODE complete',
+    'PREWARM_STAGE 1/3 shaders',
+    'PREWARM_STAGE_DONE 1/3 25752 25985 failed=0 unsupported=9',
+    'PREWARM_STAGE 2/3 pipelines',
+    'WARM_READY   94158',
+    'warm         94158/94158 pipelines (94158 cached, 0 compiled, 0 failed, 0 skipped)',
+    'PREWARM_STAGE_DONE 2/3 94158 94158 failed=0',
+    'PREWARM_STAGE 3/3 textures',
+    'PREWARM_STAGE_SKIPPED 3/3 not-requested',
+    'PREWARM_STAGE_DONE 3/3 0 0 failed=0',
+    'PREWARM_STATE finished',
+  ]) assert.ok(stats.ingest(line), line)
+  assert.equal(stats.prepared, 25752)
+  assert.equal(stats.unsupported, 9)
+  assert.equal(stats.prewarmComplete, true)
+  const summary = stats.summary(false)
+  assert.ok(summary.startsWith('Shader preparation finished'))
+  assert.ok(!summary.includes('incomplete'))
+})
+
+test('invalid summary lines keep preparation incomplete', () => {
+  const stats = new ShaderStats()
+  assert.equal(stats.ingest('prepared 10/10 shaders (0 cached, 0 newly translated)'), false)
+  assert.equal(stats.invalidSummary, true)
+  assert.equal(stats.preparedComplete, false)
+  assert.ok(stats.summary(false).startsWith('Shader preparation incomplete'))
+  const warm = new ShaderStats()
+  assert.equal(warm.ingest('warm 10/10 pipelines (10 cached, 0 compiled)'), false)
+  assert.equal(warm.invalidSummary, true)
+  for (const line of [
+    'prepared 10/10 shaders (0 cached, 10 newly translated, 0 pipelines, 0 auxiliary skipped, 1 failed)',
+    'prepared 10/10 shaders (0 cached, 10 newly translated, 0 pipelines, 0 auxiliary skipped, 0 unknown)',
+    'warm 10/10 pipelines (10 cached, 0 compiled, 0 failed, 0 unknown)',
+  ]) {
+    const invalid = new ShaderStats()
+    assert.equal(invalid.ingest(line), false, line)
+    assert.equal(invalid.invalidSummary, true, line)
+  }
+})
+
+test('catastrophic shader failure and zero validated pipelines are not ready', () => {
+  const failedShaders = new ShaderStats()
+  for (const line of [
+    'PREWARM_MODE complete',
+    'PREWARM_STAGE 1/3 shaders',
+    'prepared     52/25985 shaders (0 cached, 52 newly translated, 0 pipelines, 29 auxiliary skipped, 0 unsupported, 25904 failed)',
+    'PREWARM_STAGE_DONE 1/3 52 25985 failed=25904',
+    'PREWARM_STAGE 2/3 pipelines',
+    'warm         100/100 pipelines (100 cached, 0 compiled, 0 failed, 0 skipped)',
+    'PREWARM_STAGE_DONE 2/3 100 100 failed=0',
+    'PREWARM_STAGE 3/3 textures',
+    'PREWARM_STAGE_SKIPPED 3/3 not-requested',
+    'PREWARM_STAGE_DONE 3/3 0 0 failed=0',
+    'PREWARM_STATE finished',
+  ]) assert.ok(failedShaders.ingest(line), line)
+  assert.equal(failedShaders.shadersUsable, false)
+  assert.equal(failedShaders.prewarmComplete, false)
+  const summary = failedShaders.summary(false)
+  assert.ok(summary.startsWith('Shader preparation incomplete'))
+  assert.ok(/Failed 25[.,]?904/.test(summary), summary)
+
+  const essentialRun = (pipelineCount, lines) => {
+    const stats = new ShaderStats()
+    for (const line of [
+      'PREWARM_MODE essential',
+      'PREWARM_STAGE 1/3 shaders',
+      ...lines,
+      'PREWARM_STAGE 2/3 pipelines',
+      `PREWARM_STAGE_DONE 2/3 ${pipelineCount} ${pipelineCount} failed=0`,
+      'PREWARM_STAGE 3/3 textures',
+      'PREWARM_STAGE_SKIPPED 3/3 not-requested',
+      'PREWARM_STAGE_DONE 3/3 0 0 failed=0',
+      'PREWARM_STATE finished',
+    ]) assert.ok(stats.ingest(line), line)
+    return stats
+  }
+  const mixed = essentialRun(100, [
+    'prepared     10/100 shaders (0 cached, 10 newly translated, 100 pipelines, 89 auxiliary skipped, 0 unsupported, 1 failed)',
+    'PREWARM_STAGE_DONE 1/3 10 100 failed=21',
+    'Shader preparation: 20 pipeline checks failed. These pipelines may need to compile during play.',
+  ])
+  assert.equal(mixed.shaderFailureCount, 1)
+  assert.equal(mixed.pipelineFailureCount, 20)
+  assert.equal(mixed.failureCount, 21)
+  assert.equal(mixed.shadersUsable, true)
+  assert.equal(mixed.prewarmComplete, true)
+
+  const badPipelines = essentialRun(3, [
+    'prepared     100/100 shaders (0 cached, 100 newly translated, 3 pipelines, 0 auxiliary skipped, 0 unsupported, 0 failed)',
+    'PREWARM_STAGE_DONE 1/3 100 100 failed=5',
+    'Shader preparation: 5 pipeline checks failed. These pipelines may need to compile during play.',
+  ])
+  assert.equal(badPipelines.shaderFailureCount, 0)
+  assert.equal(badPipelines.shadersUsable, true)
+  assert.equal(badPipelines.pipelineFailureCount, 5)
+  assert.equal(badPipelines.failureCount, 5)
+  assert.equal(badPipelines.prewarmComplete, false)
+
+  const fallback = essentialRun(100, [
+    'PREWARM_STAGE_DONE 1/3 97 100 failed=21',
+    'Shader preparation: 20 pipeline checks failed. These pipelines may need to compile during play.',
+  ])
+  assert.equal(fallback.prepared, 97)
+  assert.equal(fallback.shaderFailures, null)
+  assert.equal(fallback.shaderFailureCount, 1)
+  assert.equal(fallback.pipelineFailureCount, 20)
+  assert.equal(fallback.failureCount, 21)
+  assert.equal(fallback.shadersUsable, true)
+  assert.equal(fallback.prewarmComplete, true)
+
+  const noPipelines = essentialRun(0, ['PREWARM_STAGE_DONE 1/3 10 10 failed=0'])
+  assert.equal(noPipelines.prewarmComplete, false)
+  assert.ok(noPipelines.summary(false).startsWith('Shader preparation incomplete'))
+
+  const contradictory = new ShaderStats()
+  assert.ok(contradictory.ingest('prepared 95/100 shaders (0 cached, 95 newly translated, 0 pipelines, 0 auxiliary skipped, 0 unsupported, 5 failed)'))
+  contradictory.ingest('PREWARM_MODE complete')
+  contradictory.ingest('PREWARM_STAGE 1/3 shaders')
+  contradictory.ingest('PREWARM_STAGE_DONE 1/3 95 100 failed=0')
+  assert.equal(contradictory.failureCount, 5)
+  assert.ok(contradictory.summary(false).includes('Failed 5'))
+})
+
+test('unsupported translator skips do not block prewarm completion', () => {
+  const stats = new ShaderStats()
+  for (const line of [
+    'PREWARM_MODE complete',
+    'PREWARM_STAGE 1/3 shaders',
+    'prepared     25752/25985 shaders (0 cached, 25752 newly translated, 0 pipelines, 224 auxiliary skipped, 9 unsupported, 0 failed)',
+    'PREWARM_STAGE_DONE 1/3 25752 25985 failed=0 unsupported=9',
+    'PREWARM_STAGE 2/3 pipelines',
+    'warm         94158/94158 pipelines (0 cached, 94158 compiled, 0 failed, 5 skipped) rate=95.0 PSOs/sec elapsed_ms=1200',
+    'PREWARM_STAGE_DONE 2/3 94158 94158 failed=0',
+    'PREWARM_STAGE 3/3 textures',
+    'PREWARM_STAGE_SKIPPED 3/3 not-requested',
+    'PREWARM_STAGE_DONE 3/3 0 0 failed=0',
+    'PREWARM_STATE finished',
+  ]) assert.ok(stats.ingest(line), line)
+  assert.deepEqual([stats.stages[0].done, stats.stages[0].total], [25752, 25985])
+  assert.equal(stats.prepared, 25752)
+  assert.equal(stats.auxiliary, 224)
+  assert.equal(stats.unsupported, 9)
+  assert.equal(stats.failed, 0)
+  assert.equal(stats.skipped, 233)
+  assert.equal(stats.expectedSkipped, 233)
+  assert.equal(stats.stages[0].failed, 0)
+  assert.equal(stats.stages[0].fields.unsupported, 9)
+  assert.equal(stats.preparedComplete, true)
+  assert.equal(stats.prewarmComplete, true)
+  const summary = stats.summary(false)
+  assert.ok(summary.startsWith('Shader preparation finished'))
+  assert.ok(summary.includes('Skipped 9'))
+  assert.ok(!summary.includes('incomplete'))
+})
+
+test('reported complete-core log lines finish ready with nine unsupported skips', () => {
+  const stats = new ShaderStats()
+  for (const line of [
+    'PREWARM_MODE complete-core',
+    'PREWARM_STAGE 1/3 shaders',
+    'prepared     25752/25985 shaders (0 cached, 25752 newly translated, 0 pipelines, 224 auxiliary skipped, 9 unsupported, 0 failed)',
+    'PREWARM_STAGE_DONE 1/3 25752 25985 failed=0 unsupported=9',
+    'PREWARM_STAGE 2/3 pipelines',
+    'WARM_READY   94158',
+    'warm         94158/94158 pipelines (94158 cached, 0 compiled, 0 failed, 0 skipped) rate=0.0 PSOs/sec elapsed_ms=12180',
+    'PREWARM_STAGE_DONE 2/3 94158 94158 failed=0',
+    'PREWARM_STAGE 3/3 textures',
+    'PREWARM_STAGE_CATEGORY 3/3 roads-world 72144 72144 10919730677 failed=0 ready=1',
+    'PREWARM_STAGE_CATEGORY 3/3 vehicles 1941 1941 243220480 failed=0 ready=1',
+    'PREWARM_STAGE_CATEGORY 3/3 npcs-characters 2788 2788 153128960 failed=0 ready=1',
+    'PREWARM_STAGE_CATEGORY 3/3 interiors-buildings 11967 11967 1530961920 failed=0 ready=1',
+    'PREWARM_STAGE_CATEGORY 3/3 water-fx 777 777 142888960 failed=0 ready=1',
+    'PREWARM_STAGE_PROGRESS 3/3 89617 89617 failed=0 cache_bytes=12989930997 cap_bytes=6119620116 ram_cache=1 ram_cache_bytes=3758096384',
+    'PREWARM_STAGE_DONE 3/3 89617 89617 failed=0',
+    'WARM_STATE finished',
+    'PREWARM_STATE finished',
+  ]) assert.ok(stats.ingest(line), line)
+  assert.equal(stats.prewarmLevel, 'complete-core')
+  assert.equal(stats.prewarmComplete, true)
+  assert.equal(stats.preparedComplete, true)
+  assert.equal(stats.failed, 0)
+  assert.equal(stats.unsupported, 9)
+  assert.equal(stats.prepared, 25752)
+  assert.equal(stats.pipelines, 94158)
+  assert.ok(stats.stages.every(stage => stage.failed === 0))
+  assert.ok(stats.stages[2].categories.every(category => category.ready))
+  const summary = stats.summary(false)
+  assert.ok(summary.startsWith('Shader preparation finished'))
+  assert.ok(summary.includes('Skipped 9'))
+  assert.ok(!summary.includes('incomplete'))
 })

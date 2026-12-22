@@ -10,7 +10,8 @@
 //!   materials.
 //!
 //! Progress uses the stable `PREWARM_STAGE` protocol:
-//! `PREWARM_STAGE 1/3 shaders`, `PREWARM_STAGE_DONE 1/3 done total failed=N`.
+//! `PREWARM_STAGE 1/3 shaders`, `PREWARM_STAGE_DONE 1/3 done total failed=N`
+//! (with ` unsupported=M` appended when stage 1 skipped unsupported shaders).
 //! The existing `PROGRESS`, `WARM_READY` and `WARM_PROGRESS` lines remain for
 //! stage counters, rate and ETA.
 
@@ -63,6 +64,20 @@ fn stage(index: usize, name: &str) {
 
 fn stage_done(index: usize, done: usize, total: usize, failed: usize) {
     println!("PREWARM_STAGE_DONE {index}/3 {done} {total} failed={failed}");
+    flush();
+}
+
+fn shader_stage_done_line(done: usize, total: usize, failed: usize, unsupported: usize) -> String {
+    let unsupported = if unsupported > 0 {
+        format!(" unsupported={unsupported}")
+    } else {
+        String::new()
+    };
+    format!("PREWARM_STAGE_DONE 1/3 {done} {total} failed={failed}{unsupported}")
+}
+
+fn stage_done_shaders(done: usize, total: usize, failed: usize, unsupported: usize) {
+    println!("{}", shader_stage_done_line(done, total, failed, unsupported));
     flush();
 }
 
@@ -221,7 +236,12 @@ pub fn warm(
             Some(threads),
             Arc::clone(&control),
         )?;
-        stage_done(1, outcome.prepared, outcome.total, outcome.failed);
+        stage_done_shaders(
+            outcome.prepared,
+            outcome.total,
+            outcome.failed,
+            outcome.unsupported,
+        );
         if control.cancelled() {
             stage_skipped(2, "cancelled");
             stage_skipped(3, "cancelled");
@@ -249,11 +269,11 @@ pub fn warm(
         Some(threads),
         Arc::clone(&control),
     )?;
-    stage_done(
-        1,
+    stage_done_shaders(
         translated.prepared,
         translated.total,
         translated.failed,
+        translated.unsupported,
     );
     if control.cancelled() {
         stage_skipped(2, "cancelled");
@@ -537,6 +557,22 @@ mod tests {
         assert_eq!(
             line,
             "PREWARM_STAGE_DONE 2/3 full 104321 failed=1"
+        );
+    }
+
+    #[test]
+    fn shader_stage_reports_unsupported_skips_separately() {
+        assert_eq!(
+            shader_stage_done_line(25752, 25985, 0, 9),
+            "PREWARM_STAGE_DONE 1/3 25752 25985 failed=0 unsupported=9"
+        );
+        assert_eq!(
+            shader_stage_done_line(25758, 25985, 0, 0),
+            "PREWARM_STAGE_DONE 1/3 25758 25985 failed=0"
+        );
+        assert_eq!(
+            shader_stage_done_line(10, 10, 3, 0),
+            "PREWARM_STAGE_DONE 1/3 10 10 failed=3"
         );
     }
 }

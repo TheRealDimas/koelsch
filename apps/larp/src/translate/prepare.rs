@@ -287,6 +287,7 @@ impl Drop for Close<'_> {
 struct Stats {
     done: usize,
     skipped: usize,
+    unsupported: usize,
     auxiliary: usize,
     auxiliary_reasons: BTreeMap<&'static str, usize>,
     skipped_reasons: super::Skipped,
@@ -307,6 +308,7 @@ impl Default for Stats {
         Self {
             done: 0,
             skipped: 0,
+            unsupported: 0,
             auxiliary: 0,
             auxiliary_reasons: BTreeMap::new(),
             skipped_reasons: super::Skipped::default(),
@@ -331,6 +333,9 @@ impl Stats {
         self.done += 1;
         if let Some((error, hash)) = failure {
             self.skipped += 1;
+            if larp_gpu::compat::translation_unsupported(error) {
+                self.unsupported += 1;
+            }
             self.skipped_reasons.add(error, hash);
         }
         match check {
@@ -351,6 +356,10 @@ impl Stats {
 
     fn prepared(&self) -> usize {
         self.done - self.skipped - self.auxiliary
+    }
+
+    fn failed(&self) -> usize {
+        self.skipped - self.unsupported
     }
 
     fn report_completion(&mut self, emit: impl FnOnce(String)) {
@@ -379,7 +388,7 @@ impl Stats {
                     "WARM_PROGRESS {}/{total} cached={cached} compiled={} failed={} rate={rate:.1} eta_ms={} elapsed_ms={}",
                     self.done,
                     self.pipelines,
-                    self.failed_pipelines + self.skipped,
+                    self.failed_pipelines + self.failed(),
                     (eta * 1000.0) as u64,
                     self.start.elapsed().as_millis(),
                 ));
@@ -397,12 +406,17 @@ fn print_status(line: String) {
 }
 
 fn report_summary(stats: &Stats, total: usize, hits: u64, misses: u64) -> Vec<String> {
+    let unsupported = if stats.unsupported > 0 {
+        format!(", {} unsupported", stats.unsupported)
+    } else {
+        String::new()
+    };
     let mut lines = vec![format!(
-        "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} auxiliary skipped, {} failed)",
+        "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} auxiliary skipped{unsupported}, {} failed)",
         stats.prepared(),
         stats.pipelines,
         stats.auxiliary,
-        stats.skipped,
+        stats.failed(),
     )];
     if stats.auxiliary != 0 {
         let mut reasons: Vec<_> = stats.auxiliary_reasons.iter().collect();
@@ -548,7 +562,7 @@ pub(super) struct PrepareOutcome {
     pub total: usize,
     pub prepared: usize,
     pub pipelines: usize,
-    pub skipped: usize,
+    pub unsupported: usize,
     pub auxiliary: usize,
     pub failed: usize,
 }
@@ -853,9 +867,9 @@ fn run_prepare(
         total,
         prepared: s.prepared(),
         pipelines: s.pipelines,
-        skipped: s.skipped,
+        unsupported: s.unsupported,
         auxiliary: s.auxiliary,
-        failed: s.failed_pipelines + s.skipped,
+        failed: s.failed_pipelines + s.failed(),
     })
 }
 
@@ -1890,5 +1904,52 @@ mod tests {
         let lines = report_summary(&s, 25986, 25758, 0);
         assert!(lines[0].contains("25758/25986 shaders") && lines[0].ends_with("1 failed)"));
         assert!(lines.last().unwrap().starts_with("skipped      1 x bad shader ("));
+    }
+
+    #[test]
+    fn unsupported_translator_errors_skip_without_counting_as_failed() {
+        let mut s = Stats::default();
+        s.record(
+            Some((
+                "GFX10 code at 0x0: a container without a vertex, pixel, compute or mesh program is not supported",
+                blake3::hash(b"a"),
+            )),
+            PipelineCheck::NotRequested,
+        );
+        s.record(
+            Some((
+                "unsupported opcode: a descriptor read only as data",
+                blake3::hash(b"b"),
+            )),
+            PipelineCheck::NotRequested,
+        );
+        s.record(
+            Some((
+                "malformed shader: bitcode lacks LLVM magic",
+                blake3::hash(b"c"),
+            )),
+            PipelineCheck::NotRequested,
+        );
+        assert_eq!((s.done, s.prepared(), s.skipped, s.unsupported), (3, 0, 3, 2));
+        let lines = report_summary(&s, 3, 0, 3);
+        assert_eq!(
+            lines[0],
+            "prepared     0/3 shaders (0 cached, 3 newly translated, 0 pipelines, 0 auxiliary skipped, 2 unsupported, 1 failed)"
+        );
+
+        let mut clean = Stats::default();
+        clean.record(
+            Some((
+                "GFX10 code at 0x0: a descriptor read only as data is not supported",
+                blake3::hash(b"d"),
+            )),
+            PipelineCheck::NotRequested,
+        );
+        assert_eq!((clean.prepared(), clean.skipped, clean.unsupported), (0, 1, 1));
+        let lines = report_summary(&clean, 1, 0, 1);
+        assert_eq!(
+            lines[0],
+            "prepared     0/1 shaders (0 cached, 1 newly translated, 0 pipelines, 0 auxiliary skipped, 1 unsupported, 0 failed)"
+        );
     }
 }

@@ -31,7 +31,16 @@ pub(super) struct Summary {
     pub(super) total: u64,
     pub(super) pipelines: u64,
     pub(super) auxiliary: u64,
+    pub(super) unsupported: u64,
     pub(super) failed: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StageDone {
+    done: u64,
+    total: u64,
+    failed: u64,
+    unsupported: u64,
 }
 
 #[derive(Default)]
@@ -49,6 +58,9 @@ pub(super) struct Preparation {
     pub(super) rejected_pipeline: bool,
     pub(super) unsupported_mesh: bool,
     pub(super) cache_error: bool,
+    stages: [Option<StageDone>; 3],
+    prewarm_finished: bool,
+    prewarm_level: Option<String>,
 }
 
 impl Preparation {
@@ -67,6 +79,7 @@ impl Preparation {
                 total: 0,
                 pipelines: 0,
                 auxiliary: 0,
+                unsupported: 0,
                 failed: 0,
             });
         }
@@ -82,6 +95,7 @@ impl Preparation {
         let total = Self::count(total.trim())?;
         let pipelines = Self::count(pipelines.trim())?;
         let (mut auxiliary, mut failed, mut legacy_skipped) = (None, None, None);
+        let mut unsupported = None;
         for field in rest.split(',') {
             let field = field.trim();
             let (count, label) = field.split_once(' ')?;
@@ -89,6 +103,11 @@ impl Preparation {
             match label.trim() {
                 "auxiliary skipped" => {
                     if auxiliary.replace(count).is_some() {
+                        return None;
+                    }
+                }
+                "unsupported" => {
+                    if unsupported.replace(count).is_some() {
                         return None;
                     }
                 }
@@ -105,13 +124,65 @@ impl Preparation {
                 _ => return None,
             }
         }
-        let (auxiliary, failed) = match (auxiliary, failed, legacy_skipped) {
-            (Some(auxiliary), Some(failed), None) => (auxiliary, failed),
-            (None, None, Some(skipped)) => (skipped, 0),
+        let (auxiliary, failed, unsupported) = match (auxiliary, failed, legacy_skipped, unsupported) {
+            (Some(auxiliary), Some(failed), None, unsupported) => {
+                (auxiliary, failed, unsupported.unwrap_or(0))
+            }
+            (None, None, Some(skipped), None) => (skipped, 0, 0),
             _ => return None,
         };
-        (prepared.checked_add(auxiliary)?.checked_add(failed)? == total)
-            .then_some(Summary { prepared, total, pipelines, auxiliary, failed })
+        (prepared
+            .checked_add(auxiliary)?
+            .checked_add(unsupported)?
+            .checked_add(failed)?
+            == total)
+            .then_some(Summary { prepared, total, pipelines, auxiliary, unsupported, failed })
+    }
+
+    /// Parses `PREWARM_STAGE_DONE N/3 done total failed=F [unsupported=U]`.
+    fn stage_done(text: &str) -> Option<(usize, StageDone)> {
+        let rest = text.strip_prefix("PREWARM_STAGE_DONE ")?;
+        let mut parts = rest.split_whitespace();
+        let (index, three) = parts.next()?.split_once('/')?;
+        if three != "3" {
+            return None;
+        }
+        let index: usize = index.parse().ok()?;
+        if !(1..=3).contains(&index) {
+            return None;
+        }
+        let done = Self::count(parts.next()?)?;
+        let total = Self::count(parts.next()?)?;
+        if done > total {
+            return None;
+        }
+        let (mut failed, mut unsupported) = (None, None);
+        for part in parts {
+            let (key, value) = part.split_once('=')?;
+            let value = Self::count(value)?;
+            match key {
+                "failed" => {
+                    if failed.replace(value).is_some() {
+                        return None;
+                    }
+                }
+                "unsupported" if index == 1 => {
+                    if unsupported.replace(value).is_some() {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some((
+            index,
+            StageDone {
+                done,
+                total,
+                failed: failed?,
+                unsupported: unsupported.unwrap_or(0),
+            },
+        ))
     }
 
     /// Parses `warm N/M pipelines (C cached, D compiled, F failed, S skipped) ...`
@@ -143,9 +214,77 @@ impl Preparation {
         Some((done, cached?, compiled?, failed?, skipped?))
     }
 
+    /// Rebuilds the summary from the prewarm stage protocol when the final
+    /// `prepared` line is missing from the captured stream.
+    fn fallback_summary(&self) -> Option<Summary> {
+        if !self.prewarm_finished {
+            return None;
+        }
+        let stage1 = self.stages[0]?;
+        let stage2 = self.stages[1]?;
+        self.stages[2]?;
+        if stage1.done == 0 {
+            return None;
+        }
+        let essential = self.prewarm_level.as_deref() == Some("essential");
+        let shader_failures = if essential {
+            stage1.failed.saturating_sub(self.failures)
+        } else {
+            stage1.failed
+        };
+        let accounted = stage1
+            .done
+            .checked_add(shader_failures)?
+            .checked_add(stage1.unsupported)?;
+        let auxiliary = stage1.total.checked_sub(accounted)?;
+        let pipelines = if essential {
+            stage2.done.saturating_sub(stage2.failed)
+        } else {
+            self.warm_pipelines.unwrap_or(0)
+        };
+        Some(Summary {
+            prepared: stage1.done,
+            total: stage1.total,
+            pipelines,
+            auxiliary,
+            unsupported: stage1.unsupported,
+            failed: shader_failures,
+        })
+    }
+
+    fn prewarm_report_unusable(&self, report: Summary) -> bool {
+        if report.total == 0 || report.prepared == 0 || report.prepared <= report.failed {
+            return true;
+        }
+        let pipelines = self.warm_pipelines.unwrap_or(report.pipelines);
+        let pipeline_failures = self.failures + self.warm_failed;
+        pipelines == 0 || pipelines <= pipeline_failures
+    }
+
+    fn texture_stage_unusable(&self) -> bool {
+        if self.prewarm_level.as_deref() != Some("complete-core") {
+            return false;
+        }
+        match self.stages[2] {
+            Some(stage) => stage.total == 0 || stage.done.saturating_sub(stage.failed) <= stage.failed,
+            None => self.prewarm_finished,
+        }
+    }
+
     pub(super) fn observe(&mut self, line: &Line) {
         if line.source == "stdout" {
-            if let Some((_done, cached, compiled, failed, _skipped)) = Self::warm_summary(&line.text) {
+            if let Some(level) = line.text.strip_prefix("PREWARM_MODE ") {
+                let level = level.trim();
+                if matches!(level, "essential" | "complete" | "complete-core") {
+                    self.prewarm_level = Some(level.to_owned());
+                }
+            } else if let Some((index, stage)) = Self::stage_done(&line.text) {
+                self.stages[index - 1] = Some(stage);
+            } else if line.text == "PREWARM_STATE finished" {
+                self.prewarm_finished = true;
+            } else if line.text == "PREWARM_STATE cancelled" {
+                self.prewarm_finished = false;
+            } else if let Some((_done, cached, compiled, failed, _skipped)) = Self::warm_summary(&line.text) {
                 self.warm_pipelines = Some(cached.saturating_add(compiled));
                 self.warm_failed = failed;
                 // The pipeline stage is authoritative; Stage 1 deliberately
@@ -185,11 +324,27 @@ impl Preparation {
     }
 
     pub(super) fn incomplete(&self) -> bool {
-        self.cache_error
+        if self.cache_error
             || self.no_shaders.is_some()
-            || self.report.is_some_and(|report| report.failed > 0)
-            || self.warm_failed > 0
-            || (self.no_pipelines && (self.rejected_pipeline || self.unsupported_mesh))
+            || self.warm_pipelines == Some(0)
+            || self.texture_stage_unusable()
+        {
+            return true;
+        }
+        let fallback = self.fallback_summary();
+        if self.malformed && fallback.is_none() {
+            return true;
+        }
+        if let Some(report) = self.report.or(fallback) {
+            if self.prewarm_level.is_some() || fallback.is_some() {
+                if self.prewarm_report_unusable(report) {
+                    return true;
+                }
+            } else if report.prepared <= report.failed {
+                return true;
+            }
+        }
+        self.no_pipelines && (self.rejected_pipeline || self.unsupported_mesh)
     }
 }
 
@@ -199,7 +354,12 @@ impl Preparation {
     pub(super) fn combined(&mut self, line: &Line) {
         let source = if line.text.starts_with("Shader preparation: ") {
             "stderr"
-        } else if line.text.starts_with("prepared ") || line.text.starts_with("warm ") {
+        } else if line.text.starts_with("prepared ")
+            || line.text.starts_with("warm ")
+            || line.text.starts_with("PREWARM_MODE ")
+            || line.text.starts_with("PREWARM_STAGE_DONE ")
+            || line.text.starts_with("PREWARM_STATE ")
+        {
             "stdout"
         } else {
             return;
@@ -222,22 +382,26 @@ impl Preparation {
                 ),
             );
         }
-        if self.failures > 0 {
-            return (
-                true,
-                format!("{} pipeline checks failed. See log.", self.failures),
-            );
+        if self.texture_stage_unusable() {
+            return (true, "Texture prewarm failed. Check the log.".into());
         }
-        if self.malformed {
+        let fallback = self.fallback_summary();
+        if self.malformed && fallback.is_none() {
             return (true, "Invalid preparation summary. Check the log.".into());
         }
-        if self.warm_failed > 0 {
-            return (
-                true,
-                format!("{} pipeline checks failed. See log.", self.warm_failed),
-            );
-        }
-        let Some(report) = self.report else {
+        let Some(report) = self.report.or(fallback) else {
+            if self.warm_failed > 0 {
+                return (
+                    true,
+                    format!("{} pipeline checks failed. See log.", self.warm_failed),
+                );
+            }
+            if self.failures > 0 {
+                return (
+                    true,
+                    format!("{} pipeline checks failed. See log.", self.failures),
+                );
+            }
             return (
                 true,
                 "No preparation summary received. Check the log.".into(),
@@ -249,16 +413,17 @@ impl Preparation {
         if report.prepared == 0 {
             return (true, "No shaders translated. Check the log.".into());
         }
-        let deferred = "Pipelines will compile during play.";
-        if report.failed > 0 {
-            let detail = if mode == "fast" { deferred } else { "See log." };
+        if report.prepared <= report.failed {
             return (
                 true,
-                format!("{}, {} skipped. {detail}", report.prepared, report.failed),
+                format!(
+                    "Only {} of {} shaders prepared; too many failed. See log.",
+                    report.prepared, report.total
+                ),
             );
         }
         let pipelines = self.warm_pipelines.unwrap_or(report.pipelines);
-        let skipped_note = if report.auxiliary > 0 {
+        let mut skipped_note = if report.auxiliary > 0 {
             format!(
                 " {} skipped (auxiliary / non-stage containers).",
                 report.auxiliary
@@ -266,17 +431,61 @@ impl Preparation {
         } else {
             String::new()
         };
+        if report.unsupported > 0 {
+            skipped_note.push_str(&format!(
+                " {} skipped (unsupported shaders).",
+                report.unsupported
+            ));
+        }
+        let texture_failures = if self.prewarm_level.as_deref() == Some("complete-core") {
+            self.stages[2].map_or(0, |stage| stage.failed)
+        } else {
+            0
+        };
+        let failed_items = report.failed + self.failures + self.warm_failed + texture_failures;
+        let failed_note = if failed_items > 0 {
+            format!(
+                " {failed_items} failed; affected items are skipped and handled during play."
+            )
+        } else {
+            String::new()
+        };
+        let deferred = "Pipelines will compile during play.";
         if mode == "fast" {
-            return (false, format!("Translation complete. {deferred}{skipped_note}"));
+            return (
+                false,
+                format!("Translation complete. {deferred}{skipped_note}{failed_note}"),
+            );
         }
         if pipelines == 0 {
+            if self.warm_failed > 0 {
+                return (
+                    true,
+                    format!("{} pipeline checks failed. See log.", self.warm_failed),
+                );
+            }
+            if self.failures > 0 {
+                return (
+                    true,
+                    format!("{} pipeline checks failed. See log.", self.failures),
+                );
+            }
             return (true, "No pipelines confirmed. Check the log.".into());
+        }
+        let pipeline_failures = self.failures + self.warm_failed;
+        if pipelines <= pipeline_failures {
+            return (
+                true,
+                format!(
+                    "Only {pipelines} pipelines validated with {pipeline_failures} failed. See log."
+                ),
+            );
         }
         if self.mesh > 0 {
             return (
                 false,
                 format!(
-                    "Translation complete. {pipelines} pipelines validated. {} mesh pipeline checks unsupported on this device.{skipped_note}",
+                    "Translation complete. {pipelines} pipelines validated. {} mesh pipeline checks unsupported on this device.{skipped_note}{failed_note}",
                     self.mesh
                 ),
             );
@@ -284,7 +493,7 @@ impl Preparation {
         (
             false,
             format!(
-                "{} shaders prepared. {pipelines} pipelines validated.{skipped_note}",
+                "{} shaders prepared. {pipelines} pipelines validated.{skipped_note}{failed_note}",
                 report.prepared
             ),
         )

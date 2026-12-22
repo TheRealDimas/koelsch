@@ -43,6 +43,12 @@ pub fn unsupported_detail(error: &str) -> Option<String> {
     None
 }
 
+/// Whether a translator error is an unsupported-shader refusal that prewarm
+/// records as skipped instead of a failed shader.
+pub fn translation_unsupported(error: &str) -> bool {
+    unsupported_detail(error).is_some() || error.starts_with("unsupported opcode: ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,5 +64,21 @@ mod tests {
                 .as_deref(),
             Some("geometry/amplification stage")
         );
+    }
+
+    #[test]
+    fn separates_unsupported_refusals_from_hard_errors() {
+        assert!(translation_unsupported(
+            "GFX10 code at 0x1a4: v_round_f64 is not supported"
+        ));
+        assert!(translation_unsupported(
+            "GFX10 code at 0x0: a descriptor read only as data is not supported"
+        ));
+        assert!(translation_unsupported(
+            "unsupported opcode: a container without a vertex, pixel, compute or mesh program"
+        ));
+        assert!(!translation_unsupported(
+            "malformed shader: bitcode lacks LLVM magic"
+        ));
     }
 }

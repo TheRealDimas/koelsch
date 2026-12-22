@@ -70,15 +70,32 @@ fn expected_auxiliary_skips_complete_without_unexpected_failures() {
     assert!(message.contains("25758 shaders prepared"));
     assert!(message.contains("227 skipped"));
 
+    let unsupported_line = "prepared     25752/25985 shaders (0 cached, 25752 newly translated, 25752 pipelines, 224 auxiliary skipped, 9 unsupported, 0 failed)";
+    let summary = Preparation::summary(unsupported_line).unwrap();
+    assert_eq!(
+        (summary.prepared, summary.total, summary.auxiliary, summary.unsupported, summary.failed),
+        (25752, 25985, 224, 9, 0)
+    );
+    let mut p = Preparation::default();
+    p.observe(&Line { source: "stdout", text: unsupported_line.into() });
+    assert!(!p.incomplete());
+    let (failed, message) = p.outcome("fast");
+    assert!(!failed, "{message}");
+    assert!(message.contains("9 skipped (unsupported shaders)"), "{message}");
+    let (failed, message) = p.outcome("full");
+    assert!(!failed, "{message}");
+    assert!(message.contains("9 skipped (unsupported shaders)"), "{message}");
+
     let failed_line = "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 226 auxiliary skipped, 1 failed)";
     let summary = Preparation::summary(failed_line).unwrap();
     assert_eq!((summary.auxiliary, summary.failed), (226, 1));
     let mut p = Preparation::default();
     p.observe(&Line { source: "stdout", text: failed_line.into() });
-    assert!(p.incomplete());
+    assert!(!p.incomplete());
     let (failed, message) = p.outcome("full");
-    assert!(failed, "{message}");
-    assert!(message.contains("1 skipped"));
+    assert!(!failed, "{message}");
+    assert!(message.contains("25758 shaders prepared"), "{message}");
+    assert!(message.contains("1 failed"), "{message}");
 
     let legacy = "prepared     1/3 shaders (1 cached, 0 newly translated, 1 pipelines, 2 skipped)";
     let summary = Preparation::summary(legacy).unwrap();
@@ -89,6 +106,9 @@ fn expected_auxiliary_skips_complete_without_unexpected_failures() {
         "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 0 failed, 1 skipped)",
         "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 227 auxiliary skipped, 0 failed)",
         "prepared     25758/25985 shaders (25758 cached, 0 newly translated, 25758 pipelines, 227 auxiliary skipped, 0 unknown)",
+        "prepared     25752/25985 shaders (0 cached, 25752 newly translated, 0 pipelines, 224 auxiliary skipped, 9 unsupported, 1 failed)",
+        "prepared     25752/25985 shaders (0 cached, 25752 newly translated, 0 pipelines, 224 auxiliary skipped, 9 unsupported, 9 unsupported, 0 failed)",
+        "prepared     25752/25985 shaders (0 cached, 25752 newly translated, 0 pipelines, 224 auxiliary skipped, 9 unsupported, 1 skipped)",
     ] {
         assert_eq!(Preparation::summary(invalid), None, "{invalid}");
     }
@@ -143,13 +163,16 @@ fn zero_pipelines_needs_failed_or_unsupported_checks_in_the_same_shader_child() 
     ] {
         assert!(!shaders(&[("stdout", NONE), ("stderr", message)]).incomplete());
     }
+    assert!(!shaders(&[("stdout", "PROGRESS 2/2"), ("stderr", UNSUPPORTED)]).incomplete());
     for report in [
-        "PROGRESS 2/2",
         "prepared ?/2 shaders (0 cached, 1 newly translated, 0 pipelines, 1 skipped)",
         "prepared 1/2 shaders (0 cached, 1 newly translated, 0 pipelines, 0 skipped)",
         "prepared 1/2 shaders (0 cached, 1 newly translated, 0 pipelines, ",
     ] {
-        assert!(!shaders(&[("stdout", report), ("stderr", UNSUPPORTED)]).incomplete());
+        assert!(
+            shaders(&[("stdout", report), ("stderr", UNSUPPORTED)]).incomplete(),
+            "{report}"
+        );
     }
 }
 
@@ -207,6 +230,24 @@ fn preparation_detects_unsaved_shaders_even_with_successful_pipelines() {
 }
 
 #[test]
+fn reported_complete_core_log_lines_finish_without_incomplete_preparation() {
+    let mut p = Preparation::default();
+    for text in [
+        "prepared     25752/25985 shaders (0 cached, 25752 newly translated, 0 pipelines, 224 auxiliary skipped, 9 unsupported, 0 failed)",
+        "warm         94158/94158 pipelines (94158 cached, 0 compiled, 0 failed, 0 skipped) rate=0.0 PSOs/sec elapsed_ms=12180",
+    ] {
+        p.observe(&Line { source: "stdout", text: text.into() });
+    }
+    assert!(!p.incomplete());
+    let (failed, message) = p.outcome("full");
+    assert!(!failed, "{message}");
+    assert!(message.contains("25752 shaders prepared"), "{message}");
+    assert!(message.contains("94158 pipelines validated"), "{message}");
+    assert!(message.contains("224 skipped (auxiliary / non-stage containers)"), "{message}");
+    assert!(message.contains("9 skipped (unsupported shaders)"), "{message}");
+}
+
+#[test]
 fn stage_one_fast_report_is_completed_by_the_warm_pipeline_summary() {
     let mut p = Preparation::default();
     p.observe(&Line {
@@ -236,10 +277,222 @@ fn stage_one_fast_report_is_completed_by_the_warm_pipeline_summary() {
         text: "warm         100/100 pipelines (0 cached, 94 compiled, 3 failed, 3 skipped) rate=1.0 PSOs/sec elapsed_ms=10".into(),
     });
     assert_eq!(failed_pipeline.warm_pipelines, Some(94));
-    assert!(failed_pipeline.incomplete());
+    assert!(!failed_pipeline.incomplete());
     let (failed, message) = failed_pipeline.outcome("full");
-    assert!(failed);
+    assert!(!failed, "{message}");
+    assert!(message.contains("94 pipelines validated"), "{message}");
+    assert!(message.contains("3 failed"), "{message}");
+
+    let mut all_failed_pipeline = Preparation::default();
+    all_failed_pipeline.observe(&Line {
+        source: "stdout",
+        text: "prepared     2/2 shaders (0 cached, 2 newly translated, 0 pipelines, 0 auxiliary skipped, 0 failed)".into(),
+    });
+    all_failed_pipeline.observe(&Line {
+        source: "stdout",
+        text: "warm         100/100 pipelines (0 cached, 0 compiled, 3 failed, 97 skipped) rate=1.0 PSOs/sec elapsed_ms=10".into(),
+    });
+    assert_eq!(all_failed_pipeline.warm_pipelines, Some(0));
+    assert!(all_failed_pipeline.incomplete());
+    let (failed, message) = all_failed_pipeline.outcome("full");
+    assert!(failed, "{message}");
     assert!(message.contains("3 pipeline checks failed"), "{message}");
+}
+
+#[test]
+fn malformed_shader_failure_is_a_warning_not_an_incomplete_run() {
+    let line = "prepared     10/12 shaders (0 cached, 10 newly translated, 10 pipelines, 1 auxiliary skipped, 0 unsupported, 1 failed)";
+    let summary = Preparation::summary(line).unwrap();
+    assert_eq!(
+        (summary.prepared, summary.total, summary.auxiliary, summary.failed),
+        (10, 12, 1, 1)
+    );
+    let mut p = Preparation::default();
+    p.observe(&Line { source: "stdout", text: line.into() });
+    assert!(!p.incomplete());
+    let (failed, message) = p.outcome("full");
+    assert!(!failed, "{message}");
+    assert!(message.contains("10 shaders prepared"), "{message}");
+    assert!(message.contains("10 pipelines validated"), "{message}");
+    assert!(message.contains("1 failed"), "{message}");
+}
+
+#[test]
+fn missing_shader_summary_falls_back_to_completed_prewarm_stages() {
+    let mut p = Preparation::default();
+    for text in [
+        "PREWARM_MODE complete-core",
+        "PREWARM_STAGE 1/3 shaders",
+        "PREWARM_STAGE_DONE 1/3 25752 25985 failed=0 unsupported=9",
+        "PREWARM_STAGE 2/3 pipelines",
+        "warm         94158/94158 pipelines (94158 cached, 0 compiled, 0 failed, 0 skipped) rate=0.0 PSOs/sec elapsed_ms=12180",
+        "PREWARM_STAGE_DONE 2/3 94158 94158 failed=0",
+        "PREWARM_STAGE 3/3 textures",
+        "PREWARM_STAGE_DONE 3/3 89617 89617 failed=0",
+        "PREWARM_STATE finished",
+    ] {
+        p.observe(&Line { source: "stdout", text: text.into() });
+    }
+    assert!(!p.incomplete());
+    let (failed, message) = p.outcome("full");
+    assert!(!failed, "{message}");
+    assert!(message.contains("25752 shaders prepared"), "{message}");
+    assert!(message.contains("94158 pipelines validated"), "{message}");
+    assert!(message.contains("224 skipped"), "{message}");
+    assert!(message.contains("9 skipped (unsupported shaders)"), "{message}");
+
+    let mut unfinished = Preparation::default();
+    for text in [
+        "PREWARM_STAGE_DONE 1/3 10 10 failed=0",
+        "PREWARM_STAGE_DONE 2/3 10 10 failed=0",
+        "warm         10/10 pipelines (10 cached, 0 compiled, 0 failed, 0 skipped)",
+        "PREWARM_STAGE_DONE 3/3 10 10 failed=0",
+    ] {
+        unfinished.observe(&Line { source: "stdout", text: text.into() });
+    }
+    let (failed, message) = unfinished.outcome("full");
+    assert!(failed, "{message}");
+    assert!(message.contains("No preparation summary received"), "{message}");
+
+    let mut no_warm_summary = Preparation::default();
+    for text in [
+        "PREWARM_MODE complete",
+        "PREWARM_STAGE_DONE 1/3 10 10 failed=0",
+        "PREWARM_STAGE_DONE 2/3 10 10 failed=0",
+        "PREWARM_STAGE_DONE 3/3 0 0 failed=0",
+        "PREWARM_STATE finished",
+    ] {
+        no_warm_summary.observe(&Line { source: "stdout", text: text.into() });
+    }
+    assert!(no_warm_summary.incomplete());
+    let (failed, message) = no_warm_summary.outcome("full");
+    assert!(failed, "{message}");
+    assert!(message.contains("No pipelines confirmed"), "{message}");
+}
+
+#[test]
+fn essential_pipeline_failures_stay_separate_from_shader_failures() {
+    let read = |p: &mut Preparation, source: &'static str, text: &str| {
+        p.observe(&Line { source, text: text.into() });
+    };
+    let mut mixed = Preparation::default();
+    read(&mut mixed, "stdout", "PREWARM_MODE essential");
+    read(&mut mixed, "stdout", "PREWARM_STAGE 1/3 shaders");
+    read(&mut mixed, "stdout", "prepared     10/100 shaders (0 cached, 10 newly translated, 100 pipelines, 89 auxiliary skipped, 0 unsupported, 1 failed)");
+    read(&mut mixed, "stdout", "PREWARM_STAGE_DONE 1/3 10 100 failed=21");
+    read(&mut mixed, "stderr", "Shader preparation: 20 pipeline checks failed. These pipelines may need to compile during play.");
+    read(&mut mixed, "stdout", "PREWARM_STAGE 2/3 pipelines");
+    read(&mut mixed, "stdout", "PREWARM_STAGE_DONE 2/3 100 100 failed=0");
+    read(&mut mixed, "stdout", "PREWARM_STAGE 3/3 textures");
+    read(&mut mixed, "stdout", "PREWARM_STAGE_SKIPPED 3/3 not-requested");
+    read(&mut mixed, "stdout", "PREWARM_STAGE_DONE 3/3 0 0 failed=0");
+    read(&mut mixed, "stdout", "PREWARM_STATE finished");
+    assert!(!mixed.incomplete());
+    let (failed, message) = mixed.outcome("balanced");
+    assert!(!failed, "{message}");
+    assert!(message.contains("10 shaders prepared"), "{message}");
+    assert!(message.contains("100 pipelines validated"), "{message}");
+    assert!(message.contains("21 failed"), "{message}");
+
+    let mut bad_pipelines = Preparation::default();
+    read(&mut bad_pipelines, "stdout", "PREWARM_MODE essential");
+    read(&mut bad_pipelines, "stdout", "PREWARM_STAGE 1/3 shaders");
+    read(&mut bad_pipelines, "stdout", "prepared     100/100 shaders (0 cached, 100 newly translated, 3 pipelines, 0 auxiliary skipped, 0 unsupported, 0 failed)");
+    read(&mut bad_pipelines, "stdout", "PREWARM_STAGE_DONE 1/3 100 100 failed=5");
+    read(&mut bad_pipelines, "stderr", "Shader preparation: 5 pipeline checks failed. These pipelines may need to compile during play.");
+    read(&mut bad_pipelines, "stdout", "PREWARM_STAGE 2/3 pipelines");
+    read(&mut bad_pipelines, "stdout", "PREWARM_STAGE_DONE 2/3 3 3 failed=0");
+    read(&mut bad_pipelines, "stdout", "PREWARM_STAGE 3/3 textures");
+    read(&mut bad_pipelines, "stdout", "PREWARM_STAGE_SKIPPED 3/3 not-requested");
+    read(&mut bad_pipelines, "stdout", "PREWARM_STAGE_DONE 3/3 0 0 failed=0");
+    read(&mut bad_pipelines, "stdout", "PREWARM_STATE finished");
+    assert!(bad_pipelines.incomplete());
+    let (failed, message) = bad_pipelines.outcome("balanced");
+    assert!(failed, "{message}");
+    assert!(message.contains("Only 3 pipelines validated with 5 failed"), "{message}");
+}
+
+#[test]
+fn essential_missing_summary_falls_back_to_validated_stage_pipelines() {
+    let read = |p: &mut Preparation, source: &'static str, text: &str| {
+        p.observe(&Line { source, text: text.into() });
+    };
+    let mut p = Preparation::default();
+    read(&mut p, "stdout", "PREWARM_MODE essential");
+    read(&mut p, "stdout", "PREWARM_STAGE 1/3 shaders");
+    read(&mut p, "stdout", "PREWARM_STAGE_DONE 1/3 97 100 failed=21");
+    read(&mut p, "stderr", "Shader preparation: 20 pipeline checks failed. These pipelines may need to compile during play.");
+    read(&mut p, "stdout", "PREWARM_STAGE 2/3 pipelines");
+    read(&mut p, "stdout", "PREWARM_STAGE_DONE 2/3 100 100 failed=0");
+    read(&mut p, "stdout", "PREWARM_STAGE 3/3 textures");
+    read(&mut p, "stdout", "PREWARM_STAGE_SKIPPED 3/3 not-requested");
+    read(&mut p, "stdout", "PREWARM_STAGE_DONE 3/3 0 0 failed=0");
+    read(&mut p, "stdout", "PREWARM_STATE finished");
+    assert!(!p.incomplete());
+    let (failed, message) = p.outcome("balanced");
+    assert!(!failed, "{message}");
+    assert!(message.contains("97 shaders prepared"), "{message}");
+    assert!(message.contains("100 pipelines validated"), "{message}");
+    assert!(message.contains("2 skipped (auxiliary / non-stage containers)"), "{message}");
+    assert!(message.contains("21 failed"), "{message}");
+
+    let mut zero = Preparation::default();
+    read(&mut zero, "stdout", "PREWARM_MODE essential");
+    read(&mut zero, "stdout", "PREWARM_STAGE 1/3 shaders");
+    read(&mut zero, "stdout", "PREWARM_STAGE_DONE 1/3 10 10 failed=0");
+    read(&mut zero, "stdout", "PREWARM_STAGE 2/3 pipelines");
+    read(&mut zero, "stdout", "PREWARM_STAGE_DONE 2/3 0 0 failed=0");
+    read(&mut zero, "stdout", "PREWARM_STAGE 3/3 textures");
+    read(&mut zero, "stdout", "PREWARM_STAGE_SKIPPED 3/3 not-requested");
+    read(&mut zero, "stdout", "PREWARM_STAGE_DONE 3/3 0 0 failed=0");
+    read(&mut zero, "stdout", "PREWARM_STATE finished");
+    assert!(zero.incomplete());
+    let (failed, message) = zero.outcome("balanced");
+    assert!(failed, "{message}");
+    assert!(message.contains("No pipelines confirmed"), "{message}");
+}
+
+#[test]
+fn catastrophic_shader_failure_is_not_ready() {
+    let line = "prepared     52/25985 shaders (0 cached, 52 newly translated, 52 pipelines, 29 auxiliary skipped, 0 unsupported, 25904 failed)";
+    let mut p = Preparation::default();
+    p.observe(&Line { source: "stdout", text: line.into() });
+    assert!(p.incomplete());
+    let (failed, message) = p.outcome("full");
+    assert!(failed, "{message}");
+    assert!(message.contains("Only 52 of 25985 shaders prepared"), "{message}");
+}
+
+#[test]
+fn texture_stage_failures_require_usable_textures_in_complete_core() {
+    for (stage3, all_failed) in [
+        ("PREWARM_STAGE_DONE 3/3 5 5 failed=1", false),
+        ("PREWARM_STAGE_DONE 3/3 5 5 failed=5", true),
+    ] {
+        let mut p = Preparation::default();
+        for text in [
+            "PREWARM_MODE complete-core",
+            "PREWARM_STAGE 1/3 shaders",
+            "PREWARM_STAGE_DONE 1/3 10 10 failed=0",
+            "PREWARM_STAGE 2/3 pipelines",
+            "warm         10/10 pipelines (10 cached, 0 compiled, 0 failed, 0 skipped)",
+            "PREWARM_STAGE_DONE 2/3 10 10 failed=0",
+            "PREWARM_STAGE 3/3 textures",
+            stage3,
+            "PREWARM_STATE finished",
+        ] {
+            p.observe(&Line { source: "stdout", text: text.into() });
+        }
+        assert_eq!(p.incomplete(), all_failed);
+        let (failed, message) = p.outcome("full");
+        assert_eq!(failed, all_failed, "{message}");
+        if all_failed {
+            assert!(message.contains("Texture prewarm failed"), "{message}");
+        } else {
+            assert!(message.contains("10 shaders prepared"), "{message}");
+            assert!(message.contains("1 failed"), "{message}");
+        }
+    }
 }
 
 #[test]
@@ -289,17 +542,18 @@ fn merged_preparation_stream_preserves_counts_and_warning_priority() {
     );
     read(
         &mut p,
-        "prepared 3/3 shaders (1 cached, 0 newly translated, 1 pipelines, 0 skipped)",
+        "prepared 100/100 shaders (1 cached, 0 newly translated, 100 pipelines, 0 skipped)",
     );
     assert!(p.outcome("balanced").1.contains("2 mesh"));
     assert!(p.outcome("fast").1.contains("during play"));
     read(
         &mut p,
-        "prepared 1/3 shaders (1 cached, 0 newly translated, 1 pipelines, 2 skipped)",
+        "prepared 100/103 shaders (1 cached, 0 newly translated, 100 pipelines, 3 skipped)",
     );
-    assert!(p.outcome("full").1.contains("2 skipped"));
+    assert!(p.outcome("full").1.contains("3 skipped"));
     read(&mut p, "Shader preparation: 7 pipeline checks failed.");
-    assert!(p.outcome("full").1.contains("7 pipeline"));
+    assert!(!p.outcome("full").0);
+    assert!(p.outcome("full").1.contains("7 failed"));
     read(&mut p, "Shader preparation: 3 shader cache errors.");
     assert!(p.outcome("full").1.contains("3 shader cache"));
     for invalid in [
