@@ -9,9 +9,10 @@ use larp_game::sgd5;
 use larp_shader::gfx10::{self, Instruction};
 use larp_shader::{Container, DxilProgram, FourCC, HwStage, ShaderError, native_programs};
 
-/// Files above this size are skipped by callers that read a whole file into
-/// memory (survey, one-shot translate and digest tools). Preparation scans
-/// larger archives in blocks through `translate::discovery`.
+/// Whole-file callers (survey, one-shot translate and digest tools) skip
+/// files above this size. Preparation scans shader-named archives in blocks
+/// at any size, and probes other archives above this size for shader markers
+/// before skipping them through `translate::discovery`.
 pub(crate) const MAX_FILE: u64 = 2 << 30;
 
 /// A shader container in a file: as is, or packed in an SGD5 record.

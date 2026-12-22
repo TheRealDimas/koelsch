@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.3 - Shader scan on large game folders
+
+### Runtime
+- **Shader scan on large game folders:** Shader preparation now skips texture dictionaries and oversized non-shader archives, probes oversized archives for shader markers before skipping them, and scans shader-named files first. This stops prewarm from reading hundreds of gigabytes of world, audio and texture data and restores the full shader count.
+
+### Launcher
+- **Version 0.1.3:** Manifests, lockfiles, CLI version strings and overlay badges report 0.1.3.
+
+### Cache impact
+- No cache format or translator key changes. Existing shader, pipeline, texture and DirectStorage caches stay compatible.
+
 ## 0.1.2 - NSIS installer and taskbar shortcut
 
 ### Packaging

@@ -15,7 +15,7 @@ Rather than modifying or redistributing game code, KOELSCH operates as a clean-r
 
 ## Current Status & Multi-Title Roadmap
 
-• Stable release: v0.1.2 replaces the Windows Installer package with one NSIS setup that upgrades older installs and adds a taskbar shortcut where Windows allows it, and keeps the v0.1.1 feature set and caches compatible.
+• Stable release: v0.1.3 fixes shader discovery on large game folders so prewarm skips texture dictionaries and oversized non-shader archives, scans shader-named archives first, and keeps the v0.1.2 feature set and caches compatible.
 • Expanding Library Support: Engineering continues to generalize larp system-call stubs, audio and storage handlers, and shader translation passes so KOELSCH can boot and run as many user-supplied Xbox Series titles as possible out of the box.
 • Multi-title isolation: Library roots and game folders are unlimited, and every title keeps its own TitleId-scoped saves, mods, DLC, overrides and virtual filesystem.
 

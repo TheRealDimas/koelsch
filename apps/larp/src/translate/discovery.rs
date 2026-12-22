@@ -12,7 +12,11 @@ use larp_game::sgd5;
 use larp_shader::Container;
 use memchr::memmem;
 
+use super::MAX_FILE;
+
 const BLOCK: usize = 1 << 20;
+/// RAGE texture dictionaries never carry shader containers.
+pub(super) const TEXTURE_MAGIC: &[u8; 4] = b"RDS5";
 // Match larp-shader/src/dxbc.rs. Reject impossible tables before a large
 // body can coalesce every other valid candidate into a single read.
 const MAX_DXBC_PARTS: usize = 256;
@@ -55,11 +59,56 @@ fn visit_slice(data: &[u8], packed: bool, emit: &mut impl FnMut(Cow<'_, [u8]>) -
     true
 }
 
+pub(super) fn is_shader_archive(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().contains("shader"))
+}
+
+fn exceeds_scan_limit(path: &Path, len: u64, max_bytes: u64) -> bool {
+    len > max_bytes && !is_shader_archive(path)
+}
+
+fn has_shader_marker(data: &[u8]) -> bool {
+    sgd5::is_sgd5(data)
+        || memmem::find(data, b"DXBC").is_some()
+        || sgd5::record_headers(data).next().is_some()
+}
+
 /// Stop reading candidates as soon as the downstream queue declines a record.
-pub(super) fn visit(path: &Path, mut emit: impl FnMut(Cow<'_, [u8]>) -> bool) -> io::Result<()> {
+pub(super) fn visit(path: &Path, emit: impl FnMut(Cow<'_, [u8]>) -> bool) -> io::Result<()> {
+    visit_with_limit(path, MAX_FILE, emit)
+}
+
+fn visit_with_limit(
+    path: &Path,
+    max_bytes: u64,
+    mut emit: impl FnMut(Cow<'_, [u8]>) -> bool,
+) -> io::Result<()> {
+    let metadata = std::fs::metadata(path)?;
     let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    let len = len as usize;
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_ok() && &magic == TEXTURE_MAGIC {
+        tracing::debug!(path = %path.display(), "shader scan: skipping texture dictionary");
+        return Ok(());
+    }
+    // A prewarm must not read hundreds of gigabytes of world and audio
+    // archives that cannot hold shader containers. Shader-named archives
+    // scan in blocks at any size. Other oversized archives get a first-block
+    // probe so an archive with shader data near its start is still scanned.
+    if exceeds_scan_limit(path, metadata.len(), max_bytes) {
+        file.seek(SeekFrom::Start(0))?;
+        let probe_len = metadata.len().min(BLOCK as u64) as usize;
+        let mut probe = Vec::new();
+        reserve(&mut probe, probe_len)?;
+        file.by_ref().take(probe_len as u64).read_to_end(&mut probe)?;
+        if !has_shader_marker(&probe) {
+            tracing::debug!(path = %path.display(), "shader scan: skipping oversized non-shader archive");
+            return Ok(());
+        }
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let len = metadata.len() as usize;
     if len <= BLOCK {
         let mut data = Vec::new();
         reserve(&mut data, len)?;
@@ -351,5 +400,42 @@ mod tests {
         })
         .unwrap();
         assert_eq!(second, first);
+    }
+
+    #[test]
+    fn texture_dictionaries_and_unmarked_oversized_archives_are_skipped() -> io::Result<()> {
+        let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("vodka-skip-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let texture = dir.join("textures.ttpf");
+        let mut texture_bytes = TEXTURE_MAGIC.to_vec();
+        texture_bytes.extend_from_slice(&raw(1, 32));
+        std::fs::write(&texture, texture_bytes)?;
+        let big = dir.join("levels.rpf");
+        std::fs::write(&big, vec![0u8; 32])?;
+        let unnamed = dir.join("archive.rpf");
+        std::fs::write(&unnamed, raw(5, 32))?;
+        let shader = dir.join("shaders.rpf");
+        std::fs::write(&shader, raw(3, 32))?;
+        let small = dir.join("data.rpf");
+        std::fs::write(&small, raw(4, 32))?;
+
+        let scan_one = |path: &Path, limit: u64| -> io::Result<Vec<u8>> {
+            let mut ids = Vec::new();
+            visit_with_limit(path, limit, |bytes| {
+                ids.push(bytes[4]);
+                true
+            })?;
+            Ok(ids)
+        };
+        assert!(scan_one(&texture, 1024)?.is_empty());
+        assert!(scan_one(&big, 16)?.is_empty());
+        assert_eq!(scan_one(&unnamed, 16)?, [5]);
+        assert_eq!(scan_one(&shader, 16)?, [3]);
+        assert_eq!(scan_one(&small, 1024)?, [4]);
+        assert!(exceeds_scan_limit(Path::new("levels.rpf"), MAX_FILE + 1, MAX_FILE));
+        assert!(!exceeds_scan_limit(Path::new("levels.rpf"), MAX_FILE, MAX_FILE));
+        assert!(!exceeds_scan_limit(Path::new("shaders.rpf"), MAX_FILE + 1, MAX_FILE));
+        std::fs::remove_dir_all(dir)
     }
 }

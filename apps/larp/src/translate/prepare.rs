@@ -485,7 +485,14 @@ fn scan_with_interval(
     mut submit: impl FnMut(Vec<u8>, blake3::Hash, &mut dyn FnMut()) -> Result<()>,
     mut report: impl FnMut(usize, usize, usize),
 ) -> Result<(usize, Duration)> {
-    let entries: Vec<_> = super::input_files(paths, cache).collect();
+    let mut entries: Vec<_> = super::input_files(paths, cache).collect();
+    // Shader-named archives and small files first, so the shader total is
+    // known before large data archives are checked and skipped.
+    entries.sort_by_key(|entry| {
+        let named = super::discovery::is_shader_archive(entry.path());
+        let len = entry.metadata().map_or(u64::MAX, |meta| meta.len());
+        (u8::from(!named), len)
+    });
     let total_files = entries.len();
     if total_files > 0 {
         report(0, total_files, 0);
@@ -1351,6 +1358,34 @@ mod tests {
         std::fs::remove_file(other)?;
         std::fs::remove_file(copy)?;
         std::fs::remove_dir(root)
+    }
+
+    #[test]
+    fn scan_skips_texture_dictionaries_but_counts_the_file() -> anyhow::Result<()> {
+        let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("vodka-texture-skip-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let shader = root.join("shaders.rpf");
+        std::fs::write(&shader, dxbc_fixture(1))?;
+        let texture = root.join("textures.ttpf");
+        let mut texture_bytes = super::super::discovery::TEXTURE_MAGIC.to_vec();
+        texture_bytes.extend_from_slice(&dxbc_fixture(2));
+        std::fs::write(&texture, texture_bytes)?;
+        let mut ids = Vec::new();
+        let mut last_report = None;
+        let (unique, _) = scan(
+            std::slice::from_ref(&root),
+            None,
+            |bytes, _, _| {
+                ids.push(bytes[4]);
+                Ok(())
+            },
+            |files, total, unique| last_report = Some((files, total, unique)),
+        )?;
+        assert_eq!(unique, 1);
+        assert_eq!(ids, [1]);
+        assert_eq!(last_report, Some((2, 2, 1)));
+        Ok(std::fs::remove_dir_all(root)?)
     }
 
     #[test]
