@@ -158,9 +158,6 @@ fn control_path(control: Option<PathBuf>) -> Result<PathBuf> {
 fn emit_texture_progress(
     progress: &larp_gpu::texture_prewarm::DetailedProgress,
     last_categories: &mut [Option<(u32, u32, u64, u32, bool)>; 5],
-    cap_bytes: u64,
-    ram_cache: bool,
-    ram_cache_bytes: u64,
 ) {
     let mut changed = progress.finished;
     for (index, category) in progress.categories.iter().enumerate() {
@@ -190,14 +187,11 @@ fn emit_texture_progress(
         }
     }
     println!(
-        "PREWARM_STAGE_PROGRESS 3/3 {} {} failed={} cache_bytes={} cap_bytes={} ram_cache={} ram_cache_bytes={}",
+        "PREWARM_STAGE_PROGRESS 3/3 {} {} failed={} cache_bytes={}",
         progress.processed,
         progress.total,
         progress.failed,
         progress.cache_bytes,
-        cap_bytes,
-        u8::from(ram_cache),
-        ram_cache_bytes,
     );
     flush();
 }
@@ -385,9 +379,6 @@ pub fn warm(
         }
         let mut last_categories = [None; 5];
         let mut last_emit = Instant::now() - Duration::from_secs(1);
-        let cap_bytes = plan.vram_cap_bytes;
-        let ram_cache = plan.ram_cache;
-        let ram_cache_bytes = plan.ram_cache_bytes;
         let summary = larp_gpu::texture_prewarm::detailed::prewarm_detailed(
             &cfg.cache_dir,
             &scan_paths,
@@ -409,13 +400,7 @@ pub fn warm(
                             && category.failed == 0
                             && category.processed == category.total;
                     }
-                    emit_texture_progress(
-                        &merged,
-                        &mut last_categories,
-                        cap_bytes,
-                        ram_cache,
-                        ram_cache_bytes,
-                    );
+                    emit_texture_progress(&merged, &mut last_categories);
                 }
             },
         )?;
@@ -472,13 +457,11 @@ pub fn warm(
             categories[4],
         );
         println!(
-            "texture pool   cap_mb={} ({percent}% of {available_mb} MB available, {headroom_mb} MB headroom) free_ram_mb={free_ram_mb} ram_stage_mb={ram_stage_mb}",
-            plan.vram_cap_bytes >> 20,
-            percent = plan.combined_vram_percent,
-            available_mb = plan.available_vram >> 20,
-            headroom_mb = plan.vram_headroom_bytes >> 20,
-            free_ram_mb = plan.free_ram >> 20,
-            ram_stage_mb = plan.ram_cache_bytes >> 20,
+            "texture pool   available_mb={} tier={} prewarm_entries={} cache_bytes={}",
+            plan.available_vram >> 20,
+            plan.tier.key(),
+            entries,
+            cache_bytes,
         );
         flush();
         stage_done(3, processed as usize, processed as usize, summary.failed as usize);

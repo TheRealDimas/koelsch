@@ -51,6 +51,24 @@ test('binary switches preserve the exact Off writes and never absorb an Auto pos
   assert.doesNotMatch(disabled, / checked/)
 })
 
+test('FPS cap offers 120 and Unlimited', () => {
+  assert.deepEqual(segmentedTitleControls.frame_rate, [
+    { value: 'default', label: 'Auto' },
+    { value: '20', label: '20' },
+    { value: '30', label: '30' },
+    { value: '40', label: '40' },
+    { value: '45', label: '45' },
+    { value: '60', label: '60' },
+    { value: '120', label: '120' },
+    { value: 'unlimited', label: 'Unlimited' },
+  ])
+  for (const value of ['120', 'unlimited']) {
+    const html = renderChoices('setting', 'frame_rate', 'Frame-rate cap', value, segmentedTitleControls.frame_rate)
+    const selected = [...html.matchAll(/data-seg-value="([^"]+)"\s+aria-checked="true"/g)]
+    assert.deepEqual(selected.map(m => m[1]), [value])
+  }
+})
+
 test('one enabled radio is tabbable even with an unavailable or unknown selection', () => {
   const options = [
     { value: 'default', matches: ['default', 'off'], label: 'Off' },

@@ -40,6 +40,8 @@ Game files, saves, caches and logs stay outside the repository. The runtime refu
 
 Set these before starting the launcher or `koelsch.exe` unless the launcher provides a matching control. Restart the game after changing one.
 
+NVIDIA RTX switches are also in the in-game **F10** menu and in `settings.ini`. An explicit F10 or file choice overrides the matching `LARP_*` variable on later starts; leave it at `default` to follow the variable again. The same applies to `mapped_placement`, which is also in the launcher's **Quality & World** section.
+
 ### Paths and tools
 
 | Variable | Effect |
@@ -66,7 +68,7 @@ Set these before starting the launcher or `koelsch.exe` unless the launcher prov
 | Variable | Effect |
 | --- | --- |
 | `LARP_RESOLUTION` | Output resolution, for example `1920x1080` or a preset such as `3440x1440` |
-| `LARP_FRAME_RATE` | Frame-rate cap |
+| `LARP_FRAME_RATE` | Frame-rate cap: `1` to `1000` FPS, `0` or `unlimited` for no cap |
 | `LARP_PANEL_POSITION` | F9 performance panel position |
 | `LARP_PANEL_SCALE` | Explicit F9 panel scale such as `125%`, overriding the saved size |
 | `LARP_MENU_SCALE` | F10 settings menu size (75% to 115%) |
@@ -93,6 +95,7 @@ Set these before starting the launcher or `koelsch.exe` unless the launcher prov
 | `LARP_LOG_FILE` | Absolute path outside the repository for the full runtime log; each launch overwrites it |
 | `LARP_HITCH_MS=100` | Log frames of 100 ms or longer. Set to `0` to disable these reports |
 | `LARP_HOST_RAM_FLOOR_MB=768` | Skip new optional GPU copies when free system memory drops below 768 MiB. Off by default |
+| `LARP_PLACE_MOVE` | Mapped placement of hot read-only buffer copies: `0` or `off` turns it off; default on. `mapped_placement` in F10 or `settings.ini` overrides it |
 | `LARP_THIN_PRIORITY=normal` | Restore the previous translator thread priority and Windows power policy |
 | `LARP_THIN_PRIORITY=normal-unthrottled` | Keep translator threads at normal priority while requesting the same Windows power policy as the default demand mode |
 | `LARP_ADAPTIVE_MIP_LIMITS=1` | Experimental: allow up to four times as many texture requests per frame after two slow frames, returning to normal under RAM or VRAM pressure. Off by default |
@@ -102,9 +105,8 @@ Set these before starting the launcher or `koelsch.exe` unless the launcher prov
 | `LARP_KEEP_GRAPHICS_PIPELINES=base` | Keep extra base pipelines in RAM. `all` adds quad variants. Extra retention stops below 4 GiB of physical or commit headroom |
 | `LARP_RR_PREWARM_SR=0` | Skip early creation of the fallback upscaler on high-memory GPUs |
 | `LARP_DLSS_KEEP_SR=1` | Keep Super Resolution resident alongside Ray Reconstruction on all GPUs. By default GPUs under 10 GiB DXGI budget release idle Super Resolution after 3 s of clean Ray Reconstruction; set `=0` to always release |
-| `LARP_PREWARM_VRAM_PERCENT` | Override the prewarm combined VRAM share from 30 to 62 |
 | `LARP_D3D12_DRED=hw` | Hardware breadcrumbs on supported devices for GPU crash details |
-| `LARP_AFTERMATH` | Dump folder for Nsight Aftermath `.nv-gpudmp` dumps; the core loads Aftermath only when this variable is set |
+| `LARP_AFTERMATH` | Dump folder for Nsight Aftermath `.nv-gpudmp` dumps; enables the F10 NVIDIA RTX switch with this folder when the file is at default |
 | `LARP_AMD_GLASS_PREPASS=0` | Disable the car glass shader prepass on other Radeon cards |
 | `LARP_DEEPDVC=1` | Enable NVIDIA DeepDVC when the Streamline plugin is present |
 | `LARP_DEEPDVC_INTENSITY` | DeepDVC intensity from 0 to 100% |

@@ -216,6 +216,31 @@ def frame_timing(entries):
     }
 
 
+def copy_overhead(entries):
+    """Compare per-frame copy-up time with copy-back time and frame share."""
+    if not entries:
+        return None
+    copies = [entry["copies_ms"] for entry in entries]
+    back = [entry["copy_back_ms"] for entry in entries]
+    total = [c + b for c, b in zip(copies, back)]
+    shares = [
+        (entry["copies_ms"] * 100.0 / entry["frame_ms"], entry["copy_back_ms"] * 100.0 / entry["frame_ms"])
+        for entry in entries
+        if entry["frame_ms"] > 0
+    ]
+    copy_total = sum(copies)
+    back_total = sum(back)
+    return {
+        "copies_ms": summary(copies),
+        "copy_back_ms": summary(back),
+        "total_copy_ms": summary(total),
+        "copies_share_pct": summary([share[0] for share in shares]),
+        "copy_back_share_pct": summary([share[1] for share in shares]),
+        "copy_back_to_copies": round(back_total / copy_total, 3) if copy_total > 0 else None,
+        "copy_back_exceeds_copies_reports": sum(1 for c, b in zip(copies, back) if b > c),
+    }
+
+
 def frame_summaries(entries):
     if not entries:
         return None
@@ -229,6 +254,7 @@ def frame_summaries(entries):
         "gpu_ms": summary([entry["gpu_ms"] for entry in entries]),
         "copy_back_ms": summary([entry["copy_back_ms"] for entry in entries]),
         "copy_back_mb": summary([entry["copy_back_mb"] for entry in entries]),
+        "copy_overhead": copy_overhead(entries),
         "draws": summary([entry["draws"] for entry in entries]),
     }
     return result
@@ -280,6 +306,21 @@ def ms_summary(item):
     return f"mean/median/max {item['mean']:.1f}/{item['median']:.1f}/{item['max']:.1f} ms"
 
 
+def copy_overhead_text(overhead):
+    if not overhead:
+        return "copy overhead: no frame lines"
+    ratio = overhead["copy_back_to_copies"]
+    ratio_text = f"{ratio:.2f}x" if ratio is not None else "-"
+    return (
+        f"copy overhead: copies {ms_summary(overhead['copies_ms'])}; "
+        f"copy back {ms_summary(overhead['copy_back_ms'])}; "
+        f"sum {ms_summary(overhead['total_copy_ms'])}; "
+        f"copy back/copies {ratio_text}; "
+        f"frame share mean copies {overhead['copies_share_pct']['mean']:.1f}% "
+        f"vs copy back {overhead['copy_back_share_pct']['mean']:.1f}%"
+    )
+
+
 def format_text(report):
     lines = [f"Runtime report: {report['log']}"]
     if report["build"]:
@@ -303,6 +344,7 @@ def format_text(report):
             f"CPU preparing {ms_summary(summaries['preparing_ms'])}; GPU {ms_summary(summaries['gpu_ms'])}; "
             f"copy back {ms_summary(summaries['copy_back_ms'])}; draws/frame median {summaries['draws']['median']:.0f}"
         )
+        lines.append("  " + copy_overhead_text(summaries["copy_overhead"]))
     steady = report["steady_frames"]
     steady_summaries = report["steady_frame_reports"]
     if steady and steady_summaries:
@@ -312,6 +354,7 @@ def format_text(report):
             f"{fps} fps, longest {steady['longest_ms']:.1f} ms, p99 {steady['window_p99_ms']:.1f} ms; "
             f"CPU preparing {ms_summary(steady_summaries['preparing_ms'])}; GPU {ms_summary(steady_summaries['gpu_ms'])}"
         )
+        lines.append("  steady " + copy_overhead_text(steady_summaries["copy_overhead"]))
     world = report["world_entry"]
     if world:
         where = "frame {} ".format(world["frame"]) if world["frame"] is not None else ""

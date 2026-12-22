@@ -226,12 +226,12 @@ impl HostPolicy {
         let asked_tiled = setting("LARP_ALIAS_TILED")
             .as_deref()
             .and_then(|value| crate::nvidia::parse(value, false));
-        let tiled_alias_allowed = match asked_tiled {
-            Some(true) => !wine,
-            Some(false) => false,
-            None => match crate::nvidia::configured(crate::nvidia::Switch::VirtualMemoryAliasing) {
-                Some(on) if native_nvidia => on,
-                _ => !amd && !wine,
+        let tiled_alias_allowed = match crate::nvidia::configured(crate::nvidia::Switch::VirtualMemoryAliasing) {
+            Some(on) if native_nvidia => on,
+            _ => match asked_tiled {
+                Some(true) => !wine,
+                Some(false) => false,
+                None => !amd && !wine,
             },
         };
         Self {
@@ -786,6 +786,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The switch values are process-wide; a child process keeps this test
+    /// apart from the other policy tests.
+    #[test]
+    fn nvidia_alias_choice_overrides_env_only_on_native_nvidia() {
+        const CHILD: &str = "LARP_TEST_VENDOR_ALIAS_SWITCH";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        use crate::nvidia::{ask, Switch};
+        let detect = |vendor: Vendor, name: &str, alias_tiled: &str| {
+            HostPolicy::detect(vendor, 0, name, false, || None, |key| {
+                (key == "LARP_ALIAS_TILED").then(|| alias_tiled.to_owned()).ok_or(VarError::NotPresent)
+            })
+        };
+        ask(Switch::VirtualMemoryAliasing, Some(false));
+        assert!(!detect(Vendor::Nvidia, "RTX 4090", "1").tiled_alias_allowed);
+        ask(Switch::VirtualMemoryAliasing, Some(true));
+        assert!(detect(Vendor::Nvidia, "RTX 4090", "0").tiled_alias_allowed);
+        ask(Switch::VirtualMemoryAliasing, Some(false));
+        assert!(detect(Vendor::Amd, "Radeon RX 7900 XTX", "1").tiled_alias_allowed);
+        assert!(!detect(Vendor::Amd, "Radeon RX 7900 XTX", "0").tiled_alias_allowed);
+        ask(Switch::VirtualMemoryAliasing, None);
     }
 
     #[test]

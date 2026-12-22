@@ -528,23 +528,18 @@ pub fn run(
     // with the original initialization error instead of aborting there.
     larp_gpu::require_gameplay_device().map_err(anyhow::Error::msg)?;
     // Complete + Core Textures: load the combined Core + Detailed Texture
-    // Manifests before the title starts, apply the 8 GB / 12 GB / 12 GB+
-    // VRAM-tier residency and RAM staging policy, and keep combined VRAM
-    // residency inside the 30%-62% DXGI guardrail.
+    // Manifests before the title starts and apply the VRAM-tier residency
+    // policy across the available VRAM without a percentage cap.
     match larp_gpu::texture_prewarm::startup_preload(&cfg.cache_dir) {
         Ok(Some(status)) => println!(
-            "textures       pool {} MB ({}% of {} MB available VRAM, {} MB headroom; {} tier, guardrail 30-62%), RAM staging {} MB, {} manifest entries ({} VRAM selected, {} MB; {} detailed VRAM, {} RAM staged)",
-            status.vram_cap_bytes >> 20,
-            status.combined_vram_percent,
+            "textures       pool {} MB available VRAM ({} tier), {} manifest entries ({} selected, {} MB; {} detailed entries, {} MB)",
             status.vram_available_bytes >> 20,
-            status.vram_headroom_bytes >> 20,
             status.vram_tier.key(),
-            status.ram_cache_bytes >> 20,
             status.manifest_entries,
             status.selected_entries,
             status.selected_bytes >> 20,
             status.detailed_vram_entries,
-            status.ram_staged_entries,
+            status.detailed_vram_bytes >> 20,
         ),
         Ok(None) => {}
         Err(error) => tracing::warn!(%error, "texture prewarm: Detailed Texture Manifest not loaded"),

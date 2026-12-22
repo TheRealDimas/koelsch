@@ -226,8 +226,6 @@ export type OptimizerMode = '' | OptimizerTier | 'custom'
 export interface OptimizerState {
   mode: OptimizerMode
   baseTier: '' | OptimizerTier
-  prewarmVramPercent: number | null
-  ramTextureStaging: boolean | null
   customName: string | null
 }
 
@@ -248,6 +246,7 @@ export interface Config {
   prewarmMode?: 'gentle' | 'quiet' | 'fast'
   handheldChosen?: boolean
   cpuDefaultsApplied?: boolean
+  preferredGpu?: string
 }
 
 export interface Definition {
@@ -298,10 +297,11 @@ export interface UpdateProgress {
 export interface Hardware {
   arch: 'turing' | 'ampere' | 'ada' | 'blackwell' | 'rdna2' | 'rdna3' | 'rdna4' | 'arc' | 'unknown'
   gpu: string | null
+  gpuId?: string
   vendorId: number | null
   vramBytes: number | null
   driverVersion?: string
-  additionalAdapters?: { gpu: string, vramBytes: number, driverVersion?: string }[]
+  additionalAdapters?: { id?: string, gpu: string, vramBytes: number, driverVersion?: string }[]
   logicalCores: number
   os: string
   handheld?: boolean
@@ -327,7 +327,6 @@ export interface Hardware {
   cacheDriveType?: string
   tier?: OptimizerTier
   tierReason?: string
-  vramSafeLimitBytes?: number
   cpuVendor?: 'amd' | 'intel' | 'other'
   cpuModel?: string
   cpuZen?: number

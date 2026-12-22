@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.4 - Adaptive frame pacing and mapped placement
+
+### Runtime
+- **Adaptive frame pacing:** The blocking flip uses an adaptive pacer that holds frames only after the median gap exceeds the title interval, learns producer throughput, stops during generated frames, and does not count its hold as a native cap wait for Reflex. Per-thread high-resolution waitable timers are on by default. Set `LARP_FRAME_PACING=0` or `LARP_FRAME_WAITABLE_TIMER=0` to turn either path off. The Frame rate setting adds **120** and **Unlimited**; `LARP_FRAME_RATE=0` or `unlimited` removes the cap.
+- **Mapped placement and dirty tracking:** Mapped placement moves hot read-only title buffers and loose windows into a CPU-mapped card buffer when the card has room (`LARP_PLACE_MOVE`, default on). Add **Mapped placement** in F10 and the launcher; it saves to `settings.ini`, applies at the next start and overrides `LARP_PLACE_MOVE`, while at default the variable sets the default. Buffer Unmap and title copy hooks record explicit 4 KiB dirty ranges (`LARP_WATCH_HOOKS`, default on), and host resource placement uses one classifier for mapped GPU upload and existing-heap ranges.
+- **Memory and diagnostics:** Add the opt-in mixed-window tile mapper (`LARP_MIXED_TILES=1`), transfer profile with the top copy-up and copy-back ranges (`LARP_LOG_TRANSFERS=1`, on in diagnostics builds), idle texture residency hints (`LARP_RESIDENCY_IDLE_LOW=1`), grouped descriptor stripes, retry yield on descriptor reads, simple copy fast writes, and AVX2 changed-byte runs for title copies.
+- **Subrender and frame batches:** Subrender worker wakes move after the wave's sentinels are queued (`LARP_SUBRENDER_DEFER_WAKE`, default on). The verified title image gets a wider frame batch pool and recovers empty frame-batch takes with a bounded wait (`LARP_FRAME_BATCH_POOL`, `LARP_FRAME_BATCH_RECOVERY`).
+- **Texture prewarm:** Remove the 38%, 52% and 62% VRAM caps and the pinned System RAM staging buffer. Detailed textures are selected up to the available VRAM within per-category shares. The 8 GB priority rules, 12 GB+ Mip 0 locks and LRU pause remain.
+- **DirectStorage:** The decoded-result store can keep large plain-zlib results in numbered segment pairs with an LRU rotation and budget-aware stop or rotate behavior (`LARP_DSTORAGE_STORE_ZLIB`, `LARP_DSTORAGE_ZLIB_CAP_MB`, `LARP_DSTORAGE_ZLIB_ROTATE`). The existing BCPack `data.bin` and `index.bin` store stays compatible. Reads retry transient Windows resource errors with a short backoff, evicted output buffers are reused as worker spares, and streaming worker topology has an opt-in v2 mode (`LARP_DSTORAGE_TOPOLOGY_V2=1`).
+- **NVIDIA RTX switches:** An explicit F10 or `settings.ini` choice now overrides the matching `LARP_*` variable; the variable sets the default and leaving the switch at `default` follows it again. **Aftermath diagnostics** can be enabled from F10 or the launcher, with `LARP_AFTERMATH` naming the dump folder at default.
+- **Benchmark report:** `scripts/benchmark_report.py` compares copy-up time, copy-back time and their frame share, including steady-window figures.
+
+### Launcher
+- **Auto-Optimizer and prewarm controls:** The Auto-Optimizer no longer applies a VRAM cap or shows the VRAM safety meter. The prewarm VRAM percentage and RAM staging options are removed.
+- **Graphics adapter picker:** System shows a **Graphics adapter** selector when more than one adapter exists. The choice saves as `preferredGpu`, exports as `LARP_GPU_ID` to Play and shader preparation, and drives hardware detection and NVIDIA profile setup. Automatic selection prefers a discrete GPU, adapter probes are cached for 30 seconds, and a removed adapter falls back to Automatic.
+- **Mapped placement and frame cap controls:** Add **Mapped placement** to **Quality & World** and **120** and **Unlimited** to **Frame rate**. All labels and descriptions are translated in 13 languages.
+- **Graceful stop:** Stopping a running game posts `WM_CLOSE` to the game window first and waits up to 5 seconds for the title to save and flush caches before the process is ended.
+- **Logs and checks:** Rotate `launcher.log` at 5 MiB, strip terminal color codes from log queries without changing the saved log, read PC Setup registry values through the Windows API instead of `reg.exe`, and let folder actions skip the full home scan. Cache counts include plain-zlib DirectStorage segments, and the last-run VRAM record uses schema 2.
+- **Version 0.1.4:** Manifests, lockfiles, CLI version strings and overlay badges report 0.1.4.
+
+### Cache impact
+- No shader translator or pipeline key changes. Existing shader, pipeline, texture and BCPack DirectStorage caches stay compatible. Plain-zlib DirectStorage segments, when enabled, are new files beside the base cache. Prewarm manifests stay reusable, but newly selected texture sets follow the available VRAM. Schema 1 last-run VRAM records are ignored once.
+
 ## 0.1.3 - Shader scan on large game folders
 
 ### Runtime

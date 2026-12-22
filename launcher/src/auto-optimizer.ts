@@ -13,17 +13,12 @@ import { isIntelArc } from './runtimePlan'
 import { state } from './state'
 import type { Hardware, LaunchOptions, OptimizerState, OptimizerTier, Values } from './types'
 import { esc } from './ui'
-import { currentFit } from './vram-fit'
 import { views } from './views'
 import './auto-optimizer.css'
 
 export interface TierPlan {
   settings: Values
   launch: Partial<LaunchOptions>
-  /** Null keeps Auto: the runtime picks the 38/52/62% tier cap from DXGI budget. */
-  prewarmVramPercent: number | null
-  /** Null keeps Auto: the runtime stages RAM from 6 GiB free on 12 GB+ tiers. */
-  ramTextureStaging: boolean | null
 }
 
 type OptimizerUndo = {
@@ -82,10 +77,8 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
   for (const flag of OPTIMIZER_LAUNCH_FLAGS) launch[flag] = false
   launch.handheldMode = false
 
-  // A fast GPU with 8 GB or less gets a hard budget cap so high textures
-  // cannot exhaust DedicatedVideoMemory and crash the driver.
-  const safeLimit = classifyHardware(hw).vramSafeLimitBytes
-  launch.cardBudget = safeLimit && (tier === 'low' || intel) ? Math.floor(safeLimit / (1024 * 1024)) : null
+  // The optimizer never applies a video memory cap; clear any old value it set.
+  launch.cardBudget = null
 
   // Shared upscaling defaults: Quality upscaling with 2x frame generation.
   settings.upscaler = provider
@@ -93,12 +86,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
   settings.frame_generation = '2x'
   settings.upscaler_mode = 'quality'
   settings.texture_detail = 'full'
-
-  // Tier caps (38/52/62%) and the 6 GiB RAM staging threshold belong to the
-  // runtime, which reads the live DXGI budget and free RAM. Leaving both null
-  // keeps Auto behavior instead of exporting the old fixed 35/40% overrides.
-  const prewarmVramPercent = null
-  const ramTextureStaging = null
 
   if (tier === 'low') {
     launch.console = 'series-s'
@@ -208,8 +195,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
   return {
     settings,
     launch: launch as Partial<LaunchOptions>,
-    prewarmVramPercent,
-    ramTextureStaging,
   }
 }
 
@@ -255,20 +240,20 @@ function tierSummary(tier: OptimizerTier, hw: Hardware | undefined = state.hardw
   if (isIntel(hw)) {
     switch (tier) {
       case 'low':
-        return t('Series S look with XeSS upscaling and 2x frame generation, XeLL, IGCL Resizable BAR tuning, Balanced texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
+        return t('Series S look with XeSS upscaling and 2x frame generation, XeLL, IGCL Resizable BAR tuning, Balanced texture streaming.')
       case 'mid':
-        return t('Series X look with the Balanced preset and XeSS upscaling, XeSS Multi-Frame Generation, XeLL, IGCL Resizable BAR optimization, Fast / SSD texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
+        return t('Series X look with the Balanced preset and XeSS upscaling, XeSS Multi-Frame Generation, XeLL, IGCL Resizable BAR optimization, Fast / SSD texture streaming.')
       default:
-        return t('PS5 Pro detail with XeSS upscaling and 4x Multi-Frame Generation, XeLL, IGCL Resizable BAR heap tuning, hardware VRS Tier 2, DirectStorage Xe decompression, High lighting, Ultra texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
+        return t('PS5 Pro detail with XeSS upscaling and 4x Multi-Frame Generation, XeLL, IGCL Resizable BAR heap tuning, hardware VRS Tier 2, DirectStorage Xe decompression, High lighting, Ultra texture streaming.')
     }
   }
   switch (tier) {
     case 'low':
-      return t('Series S look with Quality upscaling and 2x frame generation, vendor memory aliasing, Balanced texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
+      return t('Series S look with Quality upscaling and 2x frame generation, vendor memory aliasing, Balanced texture streaming.')
     case 'mid':
-      return t('Series X look with the Balanced preset and Quality upscaling, NVIDIA Reflex or AMD Anti-Lag 2, SER or AGS Wave64, RTX IO or DirectStorage, Fast / SSD texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
+      return t('Series X look with the Balanced preset and Quality upscaling, NVIDIA Reflex or AMD Anti-Lag 2, SER or AGS Wave64, RTX IO or DirectStorage, Fast / SSD texture streaming.')
     default:
-      return t('PS5 Pro detail with Ray Reconstruction or the FidelityFX Ray Denoiser, RTX Mega Geometry, OMM/DMM and Work Graphs, High lighting, Ultra texture streaming, and automatic VRAM prewarm (38/52/62%) and RAM staging.')
+      return t('PS5 Pro detail with Ray Reconstruction or the FidelityFX Ray Denoiser, RTX Mega Geometry, OMM/DMM and Work Graphs, High lighting, Ultra texture streaming.')
   }
 }
 
@@ -313,38 +298,6 @@ export function canUndoOptimizer(): boolean {
   return true
 }
 
-export function renderSafetyMeter(): string {
-  const fit = currentFit()
-  const exactGb = state.hardware?.vramBytes ? state.hardware.vramBytes / 2 ** 30 : fit.total_vram_gb
-  if (!fit.budget_gb || fit.budget_gb <= 0 || !exactGb || exactGb <= 0) {
-    return `<div class="optimizer-meter" role="status">
-      <div class="optimizer-meter-head"><strong>${tx('VRAM & Stability Safety Meter')}</strong></div>
-      <p class="optimizer-meter-detail">${tx('VRAM estimate is available after hardware detection.')}</p>
-    </div>`
-  }
-  const opt = optimizerState()
-  const overExact = fit.estimated_gb > exactGb
-  const verdictKey = fit.verdict === 'over' || overExact
-    ? 'Risk · exceeds safe VRAM budget'
-    : fit.verdict === 'tight' ? 'Caution · tight fit' : 'Stable · fits safely'
-  const stateClass = fit.verdict === 'over' || overExact ? 'over' : fit.verdict
-  const percent = Math.max(0, Math.min(100, Math.round(100 * fit.estimated_gb / exactGb)))
-  const prewarm = opt.prewarmVramPercent != null
-    ? t('Prewarm cap {0}% VRAM', opt.prewarmVramPercent) : t('Prewarm cap Auto')
-  const staging = opt.ramTextureStaging === true ? t('RAM staging On')
-    : opt.ramTextureStaging === false ? t('RAM staging Off') : t('RAM staging Auto')
-  const detail = t('Estimated {0} GB of {1} GB safe budget · {2} GB exact DedicatedVideoMemory', fit.estimated_gb.toFixed(1), fit.budget_gb.toFixed(1), exactGb.toFixed(1))
-  return `<div class="optimizer-meter ${stateClass}" role="status" aria-label="${tx('VRAM & Stability Safety Meter')}">
-    <div class="optimizer-meter-head">
-      <strong>${tx('VRAM & Stability Safety Meter')}</strong>
-      <span class="optimizer-meter-verdict">${esc(t(verdictKey))}</span>
-    </div>
-    <div class="optimizer-meter-track" aria-hidden="true"><div class="optimizer-meter-fill" style="width:${percent}%"></div></div>
-    <p class="optimizer-meter-detail">${esc(detail)}</p>
-    <p class="optimizer-meter-detail">${esc(prewarm + ' · ' + staging)}</p>
-  </div>`
-}
-
 export function renderOptimizerCard(): string {
   const opt = optimizerState()
   const recommended = classifyHardware(state.hardware).tier
@@ -357,21 +310,6 @@ export function renderOptimizerCard(): string {
     data-action="optimizer-custom" aria-checked="${opt.mode === 'custom'}">${tx('Custom')}</button>`
   const undoDisabled = canUndoOptimizer() ? '' : ' disabled'
   const inputValue = customProfileName()
-  const prewarm = opt.prewarmVramPercent
-  const prewarmLabel = prewarm != null
-    ? t('Prewarm cap {0}% VRAM', prewarm) : t('Prewarm cap Auto')
-  const prewarmButtons = [30, 38, 52, 62].map(value => `<button type="button" class="seg-btn" role="radio"
-    aria-checked="${prewarm === value}" data-action="optimizer-prewarm" data-percent="${value}"
-    title="${tx('Prewarm cap {0}% VRAM', value)}" aria-label="${tx('Prewarm cap {0}% VRAM', value)}">${value}%</button>`).join('')
-  const staging = opt.ramTextureStaging
-  const stagingLabel = staging === true ? t('RAM staging On')
-    : staging === false ? t('RAM staging Off') : t('RAM staging Auto')
-  const stagingButtons = [
-    { value: 'auto', on: staging == null, label: 'RAM staging Auto' },
-    { value: 'on', on: staging === true, label: 'RAM staging On' },
-    { value: 'off', on: staging === false, label: 'RAM staging Off' },
-  ].map(option => `<button type="button" class="seg-btn" role="radio"
-    aria-checked="${option.on}" data-action="optimizer-staging" data-staging="${option.value}">${tx(option.label)}</button>`).join('')
   const rebarWarning = isIntel(state.hardware) && state.hardware?.rebarActive === false
     ? `<p class="optimizer-warning" role="alert">${tx('Intel Arc Resizable BAR is off. Enable Resizable BAR in BIOS or Intel Graphics Software for full Arc performance.')}</p>`
     : ''
@@ -398,17 +336,6 @@ export function renderOptimizerCard(): string {
       <button type="button" class="btn sm" data-action="optimizer-import">${tx('Import')}${icons.download}</button>
       <button type="button" class="btn sm" data-action="optimizer-export">${tx('Export')}${icons.upload}</button>
     </div>
-    <div class="optimizer-custom-controls">
-      <div class="optimizer-control">
-        <span class="optimizer-control-label">${esc(prewarmLabel)}</span>
-        <div class="segmented" role="radiogroup" aria-label="${esc(prewarmLabel)}">${prewarmButtons}</div>
-      </div>
-      <div class="optimizer-control">
-        <span class="optimizer-control-label">${esc(stagingLabel)}</span>
-        <div class="segmented" role="radiogroup" aria-label="${esc(stagingLabel)}">${stagingButtons}</div>
-      </div>
-    </div>
-    ${renderSafetyMeter()}
   </section>`
 }
 
@@ -447,8 +374,6 @@ export async function applyAutoOptimize(tier: OptimizerTier): Promise<void> {
   state.config.optimizer = {
     mode: tier,
     baseTier: tier,
-    prewarmVramPercent: plan.prewarmVramPercent,
-    ramTextureStaging: plan.ramTextureStaging,
     customName: null,
   }
   optimizerUndo = { ...before, profile: state.config.activeProfile }
@@ -548,32 +473,6 @@ export async function duplicateCustomProfile(): Promise<void> {
   updateOptimizerCards()
 }
 
-async function setOptimizerPrewarm(percent: number): Promise<void> {
-  if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
-  if (state.config.activeProfile === 'Default') forkDefaultProfile()
-  const opt = optimizerState()
-  if (opt.mode === 'low' || opt.mode === 'mid' || opt.mode === 'high') markOptimizerCustom()
-  opt.mode = 'custom'
-  opt.baseTier = opt.baseTier || classifyHardware(state.hardware).tier
-  opt.prewarmVramPercent = Math.max(30, Math.min(62, Math.round(percent)))
-  await saveConfig(t('Auto-Optimize'))
-  views.refreshSettingsViewPreservingFocus()
-  updateOptimizerCards()
-}
-
-async function setOptimizerStaging(value: boolean | null): Promise<void> {
-  if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
-  if (state.config.activeProfile === 'Default') forkDefaultProfile()
-  const opt = optimizerState()
-  if (opt.mode === 'low' || opt.mode === 'mid' || opt.mode === 'high') markOptimizerCustom()
-  opt.mode = 'custom'
-  opt.baseTier = opt.baseTier || classifyHardware(state.hardware).tier
-  opt.ramTextureStaging = value
-  await saveConfig(t('Auto-Optimize'))
-  views.refreshSettingsViewPreservingFocus()
-  updateOptimizerCards()
-}
-
 export async function runOptimizerAction(name: string, trigger?: HTMLButtonElement): Promise<void> {
   switch (name) {
     case 'optimizer-apply':
@@ -607,18 +506,6 @@ export async function runOptimizerAction(name: string, trigger?: HTMLButtonEleme
     case 'optimizer-export':
       await runProfileAction('profile-export')
       break
-    case 'optimizer-prewarm': {
-      const percent = Number(trigger?.dataset.percent)
-      if (Number.isFinite(percent)) await setOptimizerPrewarm(percent)
-      break
-    }
-    case 'optimizer-staging': {
-      const value = trigger?.dataset.staging
-      if (value === 'auto' || value === 'on' || value === 'off') {
-        await setOptimizerStaging(value === 'on' ? true : value === 'off' ? false : null)
-      }
-      break
-    }
   }
 }
 

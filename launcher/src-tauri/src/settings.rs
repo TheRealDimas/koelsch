@@ -176,7 +176,7 @@ pub(crate) fn load_vram_observed(data_dir: &Path) -> Option<VramObserved> {
     }
     let o: VramObserved =
         serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()?;
-    (o.schema == 1
+    (o.schema == 2
         && o.windows >= 3
         && o.median_budget_mb > 0
         && o.median_used_mb <= o.peak_used_mb
@@ -195,7 +195,7 @@ fn last_run_requires_a_bounded_valid_session() {
     let mut record = serde_json::to_value(crate::budget::vram::Settings::default()).unwrap();
     record.as_object_mut().unwrap().extend(
         serde_json::json!({
-            "schema": 1, "windows": 3, "gpu": "RTX 3070", "driverVersion": "1.2.3.4",
+            "schema": 2, "windows": 3, "gpu": "RTX 3070", "driverVersion": "1.2.3.4",
             "peakUsedMb": 6700, "medianUsedMb": 6400, "medianBudgetMb": 6900,
             "maxPressureLevel": 1, "overTargetSamples": 0, "totalSamples": 900
         })
@@ -212,6 +212,7 @@ fn last_run_requires_a_bounded_valid_session() {
         format!("{record}{}", " ".repeat(65536)),
         "{".into(),
         record.to_string().replace("\"windows\":3", "\"windows\":2"),
+        record.to_string().replace("\"schema\":2", "\"schema\":1"),
     ] {
         fs::write(&file, bad).unwrap();
         assert!(load_vram_observed(dir.path()).is_none());
@@ -588,6 +589,24 @@ mod tests {
         assert!(!updated.contains("resolution ="));
         assert!(!updated.contains(" = default"));
         assert_eq!(rewrite(&updated, &edits).unwrap(), updated);
+    }
+
+    #[test]
+    fn frame_rate_accepts_120_and_unlimited() {
+        let key = "frame_rate";
+        let defs = definitions();
+        let def = defs.iter().find(|d| d.key == key).unwrap();
+        assert_eq!(def.choices, ["20", "30", "40", "45", "60", "120", "unlimited"]);
+        for value in ["120", "unlimited"] {
+            let change = Values::from([(key.into(), value.into())]);
+            let saved = rewrite("", &change).unwrap();
+            assert_eq!(parse(&saved), change, "{value}");
+            assert_eq!(rewrite(&saved, &change).unwrap(), saved, "{value}");
+        }
+        assert_eq!(parse("[picture]\nframe_rate = 0\n")[key], "unlimited");
+        for invalid in ["90", "1001", "unlimitedx"] {
+            assert!(rewrite("", &Values::from([(key.into(), invalid.into())])).is_err(), "{invalid}");
+        }
     }
 
     #[test]

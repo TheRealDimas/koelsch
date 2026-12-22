@@ -772,8 +772,8 @@ export const postfxFields: string[] = [
   'first_person_fov',
 ]
 
-/** World detail & population: lower to cut CPU load in the city (applied live). */
-export const worldFields: string[] = ['texture_streaming_speed', 'texture_detail', 'draw_scale', 'crowd_density', 'traffic_density', 'lighting_raytracing_quality']
+/** World detail and population for the Quality & World tab. */
+export const worldFields: string[] = ['texture_streaming_speed', 'texture_detail', 'mapped_placement', 'draw_scale', 'crowd_density', 'traffic_density', 'lighting_raytracing_quality']
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
@@ -869,6 +869,7 @@ export const friendlyDescriptions: Record<string, string> = {
   frame_warp_reach: 'Limits how far Frame Warp can rotate each frame. The default of 1.9° matches the NGX single-pass gather kernel. Higher values may cause artifacts at the edges of the screen.',
   texture_streaming_speed: 'Uses free video memory and disk speed to load textures sooner. Balanced saves VRAM, Fast / SSD loads ahead, and Ultra / NVMe + ReBAR uses zero-copy uploads when supported.',
   texture_detail: 'Lower this if you run out of video memory.',
+  mapped_placement: 'Moves hot read-only buffer copies into CPU-mapped VRAM when the card has room. Applies at the next start.',
   decoration_resolution_shift: '0 keeps tattoos and decals at full resolution. Each step halves the resolution, down to 1/8 at 3. Restart the game to apply.',
   motion_blur: '',
   depth_of_field: 'Blurs objects outside the focus area.',
@@ -945,6 +946,8 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '40', label: '40' },
     { value: '45', label: '45' },
     { value: '60', label: '60' },
+    { value: '120', label: '120' },
+    { value: 'unlimited', label: 'Unlimited' },
   ],
   perf_alerts: [
     { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },

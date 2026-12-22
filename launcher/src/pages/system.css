@@ -24,6 +24,22 @@
   font-weight: 650;
   user-select: text;
 }
+.system-gpu-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 320px);
+  align-items: center;
+  gap: 18px;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  background: var(--raise);
+}
+.system-gpu-row .setting-desc {
+  margin: 4px 0 0;
+}
+.system-gpu-row .select-wrap,
+.system-gpu-row .select-native {
+  width: 100%;
+}
 .system-page .card-head {
   flex-wrap: wrap;
   justify-content: flex-start;
@@ -103,6 +119,9 @@
 .system-page .runtimes-dir { flex-wrap: wrap; }
 @media (max-width: 900px) {
   .system-hardware { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 640px) {
+  .system-gpu-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
 
 .system-cache {

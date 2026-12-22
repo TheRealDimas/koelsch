@@ -403,6 +403,8 @@ pub(crate) struct Facts {
     #[cfg(windows)]
     pub(crate) gpu: String,
     #[cfg(windows)]
+    pub(crate) gpu_id: String,
+    #[cfg(windows)]
     pub(crate) vendor: u32,
     pub(crate) vram_gb: f64,
     /// NVIDIA's driver version (e.g. 572.16), from the user-mode driver version.

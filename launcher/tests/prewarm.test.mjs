@@ -81,7 +81,7 @@ test('prewarm exposes the three unified levels with stage labels', () => {
   html = s.renderPrewarm()
   assert.match(html, /Core textures/)
   assert.equal(s.prewarmMode(), 'full')
-  assert.match(s.prewarmLevelHint(), /The runtime picks a 38%, 52% or 62% VRAM cap/)
+  assert.match(s.prewarmLevelHint(), /The runtime uses the available VRAM with no percentage cap/)
 })
 
 test('stage progress shows exact counters, active phase and skipped textures', () => {
@@ -93,7 +93,7 @@ test('stage progress shows exact counters, active phase and skipped textures', (
   }))
   categories[4] = { ...categories[4], processed: 2, total: 2 }
   const stage3 = { ...emptyStage(3, 'textures'), done: 10, total: 10,
-    fields: { cap_bytes: 2 * 1024 * 1024 * 1024, cache_bytes: 640 * 1024 * 1024 }, complete: true, categories }
+    fields: { cache_bytes: 640 * 1024 * 1024 }, complete: true, categories }
   const s = fixture([{ path: 'game', title: 'Game', shaders: 'never' }],
     { stages: [stage1, stage2, stage3], activeStage: null, prewarmLevel: 'complete-core' })
   s.config.prewarmLevel = 'complete-core'
@@ -130,7 +130,7 @@ test('stage progress shows exact counters, active phase and skipped textures', (
   }))
   const s3 = fixture([{ path: 'game', title: 'Game', shaders: 'never' }],
     { stages: [stage1, stage2,
-      { ...emptyStage(3, 'textures'), done: 7, total: 10, fields: { cap_bytes: 2 * 1024 * 1024 * 1024, cache_bytes: 320 * 1024 * 1024 }, categories: activeCategories }],
+      { ...emptyStage(3, 'textures'), done: 7, total: 10, fields: { cache_bytes: 320 * 1024 * 1024 }, categories: activeCategories }],
       activeStage: 3, rate: 99, etaMs: 0 })
   s3.config.prewarmLevel = 'complete-core'
   s3.prewarmPath = 'game'

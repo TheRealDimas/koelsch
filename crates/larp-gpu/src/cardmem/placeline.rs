@@ -1,20 +1,54 @@
-//! Revisit large read-only shadows that fell back to system memory
-//! under the VRAM placement line or the shadow pools' caps.
+//! Revisit large read-only title buffers and loose windows that sit in the
+//! PC's memory or behind a staging copy, and move them into one CPU-mapped
+//! card buffer when the card has room.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::askwhy::Who;
 use crate::shadow::Shadow;
 
 const PER_FRAME: u64 = 64 << 20;
+
+/// Whether the per-frame mover can ever take a candidate of `bytes` bytes.
+pub(crate) fn movable(bytes: u64) -> bool {
+    bytes <= PER_FRAME
+}
+
 const UNTRACKED: u64 = 0;
-const SPILLED: u64 = 1;
+const TRACKED: u64 = 1;
 const INELIGIBLE: u64 = u64::MAX;
 
+/// 0 follows `LARP_PLACE_MOVE`, 1 is off, 2 is on.
+static ON: AtomicU8 = AtomicU8::new(0);
+static DEFAULT: OnceLock<bool> = OnceLock::new();
+
+/// Whether the switch is on with no setting choice.
+pub(crate) fn default_enabled() -> bool {
+    *DEFAULT.get_or_init(|| crate::enabled_by_default("LARP_PLACE_MOVE"))
+}
+
 pub(crate) fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::enabled_by_default("LARP_PLACE_MOVE"))
+    match ON.load(Relaxed) {
+        1 => false,
+        2 => true,
+        _ => default_enabled(),
+    }
+}
+
+/// Gives mapped placement the value this run uses: `None` follows
+/// `LARP_PLACE_MOVE`, `Some` overrides it.
+pub(crate) fn ask(on: Option<bool>) {
+    let was = enabled();
+    ON.store(match on {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }, Relaxed);
+    let now = enabled();
+    if was != now {
+        tracing::info!("card memory: mapped placement {}", if now { "enabled" } else { "disabled" });
+    }
 }
 
 pub(crate) struct Mark(AtomicU64);
@@ -24,9 +58,11 @@ impl Mark {
         Self(AtomicU64::new(UNTRACKED))
     }
 
-    pub(crate) fn spilled(&mut self) {
+    /// Make a large copy a candidate for the placement line. It moves only
+    /// while no shader write is declared and recent reads keep it hot.
+    pub(crate) fn track(&mut self) {
         if enabled() {
-            *self.0.get_mut() = SPILLED;
+            *self.0.get_mut() = TRACKED;
         }
     }
 
@@ -61,18 +97,18 @@ impl Mark {
 
     pub(crate) fn recent(&self, frame: u64) -> bool {
         let state = self.0.load(Relaxed);
-        state > SPILLED && state != INELIGIBLE && state >= frame + 1
+        state > TRACKED && state != INELIGIBLE && state >= frame + 1
     }
 }
 
-static SPILLS: Mutex<Vec<Weak<Shadow>>> = Mutex::new(Vec::new());
+static CANDIDATES: Mutex<Vec<Weak<Shadow>>> = Mutex::new(Vec::new());
 
 /// Called after a shadow is stored, with neither shadow table locked.
 pub(crate) fn note(copy: &Arc<Shadow>) {
     // A recording thread may already have bound the copy after the table
-    // was unlocked. Its frame stamp still identifies an eligible spill.
+    // was unlocked. Its frame stamp still identifies an eligible candidate.
     if copy.place.eligible() {
-        SPILLS.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(copy));
+        CANDIDATES.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(copy));
     }
 }
 
@@ -112,16 +148,16 @@ pub(crate) fn mover() {
     }
 
     // Sample even without candidates, once per frame. Still prune expired
-    // spills during pressure and cooldown so their weak references drain.
+    // candidates during pressure and cooldown so their weak references drain.
     static CALM: Mutex<Calm> = Mutex::new(Calm { last: 0, streak: 0 });
     let until = COOLDOWN_UNTIL.load(Relaxed);
     let available = if frame < until { 0 } else { super::placement_room() };
     let headroom = CALM.lock().unwrap_or_else(|e| e.into_inner())
         .room(frame, until, super::pressure_level(), available);
     let candidates: Vec<_> = {
-        let mut spills = SPILLS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tracked = CANDIDATES.lock().unwrap_or_else(|e| e.into_inner());
         let mut candidates = Vec::new();
-        spills.retain(|weak| {
+        tracked.retain(|weak| {
             let Some(copy) = weak.upgrade() else { return false };
             if copy.place.recent(frame) {
                 candidates.push(copy);
@@ -175,13 +211,15 @@ pub(crate) fn mover() {
         p.finish(headroom, moved);
     }
     if moved != 0 {
-        tracing::debug!(frame, mib = (moved as f64) / ((1 << 20) as f64), "card memory: promoted read-only shadows");
+        tracing::debug!(frame, mib = (moved as f64) / ((1 << 20) as f64), "card memory: moved read-only shadows to mapped memory");
     }
 }
 
 #[cfg(feature = "diagnostics")]
 pub(super) mod pressure_log {
-    use super::{AtomicU64, OnceLock, PER_FRAME, Relaxed};
+    use std::sync::OnceLock;
+
+    use super::{AtomicU64, PER_FRAME, Relaxed};
 
     // Only latest_candidates is a gauge. Interval counts include repeated
     // decisions about the same shadow. Only recent candidates reach these
@@ -426,7 +464,7 @@ mod tests {
     #[test]
     fn only_recent_read_only_bindings_are_candidates() {
         let frame = crate::frame::current();
-        let mark = Mark(AtomicU64::new(SPILLED));
+        let mark = Mark(AtomicU64::new(TRACKED));
         mark.asked(Who::CopySource);
         assert!(!mark.recent(frame));
         mark.asked(Who::Vertex);
@@ -438,5 +476,71 @@ mod tests {
         mark.asked(Who::Index);
         assert!(!mark.recent(frame));
         assert!(!mark.eligible());
+    }
+
+    #[test]
+    fn mapped_placement_setting_follows_environment_default_until_asked() {
+        const CHILD: &str = "LARP_TEST_PLACE_MOVE_CHILD";
+        let current = std::thread::current();
+        let name = current.name().unwrap();
+        if std::env::var(CHILD).as_deref() != Ok(name) {
+            for env in [None, Some("0"), Some("1")] {
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args(["--exact", name, "--nocapture"]).env(CHILD, name);
+                match env {
+                    Some(value) => {
+                        cmd.env("LARP_PLACE_MOVE", value);
+                    }
+                    None => {
+                        cmd.env_remove("LARP_PLACE_MOVE");
+                    }
+                }
+                let output = cmd.output().unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed;"),
+                    "{env:?}: {stdout}{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        let off = std::env::var("LARP_PLACE_MOVE").is_ok_and(|value| {
+            let value = value.trim();
+            value == "0" || value.eq_ignore_ascii_case("off")
+        });
+        let expected = !off;
+        assert_eq!(default_enabled(), expected);
+        assert_eq!(enabled(), expected);
+        ask(Some(!expected));
+        assert_eq!(enabled(), !expected);
+        ask(Some(expected));
+        assert_eq!(enabled(), expected);
+        ask(None);
+        assert_eq!(enabled(), expected);
+    }
+
+    #[test]
+    fn tracked_candidates_follow_the_placement_switch_and_writes() {
+        let frame = crate::frame::current();
+        let mut mark = Mark::new();
+        mark.track();
+        if enabled() {
+            assert!(mark.eligible());
+            assert!(!mark.recent(frame));
+            mark.asked(Who::Vertex);
+            assert!(mark.recent(frame));
+            mark.wrote();
+            assert!(!mark.eligible());
+        } else {
+            assert!(!mark.eligible());
+        }
+    }
+
+    #[test]
+    fn only_copies_within_the_per_frame_limit_are_movable() {
+        assert!(movable(1 << 20));
+        assert!(movable(64 << 20));
+        assert!(!movable((64 << 20) + 1));
     }
 }

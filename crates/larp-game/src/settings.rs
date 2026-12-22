@@ -69,6 +69,10 @@ pub enum Target {
     /// Texture streaming speed (`larp_gpu::texture_stream`): 0 Balanced,
     /// 1 Fast / SSD, 2 Ultra / NVMe + ReBAR.
     TextureStreamingSpeed,
+    /// Mapped placement of hot read-only buffer copies
+    /// (`larp_gpu::cardmem`): 0 off, 1 on. Default follows
+    /// `LARP_PLACE_MOVE`; a choice overrides it.
+    MappedPlacement,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
     /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
@@ -108,8 +112,9 @@ pub enum Target {
     /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
     StickCurve(Stick),
     /// One of the NVIDIA RTX switches in the F10 NVIDIA RTX page:
-    /// 0 off, 1 on. Default is off, except Async Queue Priority, which
-    /// follows the launcher until changed in F10.
+    /// 0 off, 1 on. Default follows the launcher's switch when set,
+    /// otherwise off; an F10 or file choice overrides it. Async Queue
+    /// Priority also offers a Default (launcher) step.
     NvidiaSwitch(NvidiaSwitch),
 }
 
@@ -161,6 +166,7 @@ impl Target {
             Target::FrameGenerator => Some("DLSS, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::TextureStreamingSpeed => Some("balanced"),
+            Target::MappedPlacement => Some("on"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
@@ -200,6 +206,7 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::TextureStreamingSpeed
+            | Target::MappedPlacement
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -360,8 +367,9 @@ pub struct Setting {
     pub target: Target,
     pub choices: &'static [Choice],
     pub when: When,
-    /// An environment variable that sets the same thing and wins over
-    /// the file.
+    /// An environment variable that sets the same thing. It wins over
+    /// the file, except for NVIDIA RTX switches and mapped placement,
+    /// where it is the default and an explicit F10 or file choice wins.
     pub env: Option<&'static str>,
 }
 
@@ -370,6 +378,13 @@ impl Setting {
     pub fn is_default_value(&self, value: &str) -> bool {
         value.eq_ignore_ascii_case("default")
             || (self.target == Target::UpscalerScale && value.eq_ignore_ascii_case("auto"))
+    }
+
+    /// Whether the option's environment variable sets only its default:
+    /// the NVIDIA RTX switches and mapped placement, whose F10 and file
+    /// choices override it.
+    pub const fn env_is_default(&self) -> bool {
+        self.env.is_some() && matches!(self.target, Target::NvidiaSwitch(_) | Target::MappedPlacement)
     }
 
     /// Omitted from F10 and its generated settings.ini template. The launcher can opt in.
@@ -660,7 +675,15 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("45", 45.0), c("60", 60.0)],
+        choices: &[
+            c("20", 20.0),
+            c("30", 30.0),
+            c("40", 40.0),
+            c("45", 45.0),
+            c("60", 60.0),
+            c("120", 120.0),
+            c("unlimited", 0.0),
+        ],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -832,6 +855,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
         when: When::Now,
         env: Some("LARP_TEXTURE_DETAIL"),
+    },
+    Setting {
+        key: "mapped_placement",
+        page: Page::Picture,
+        label: "Mapped placement",
+        about: "Moves hot read-only buffer copies into CPU-mapped VRAM when the card has room. Applies at the next start.",
+        target: Target::MappedPlacement,
+        choices: SWITCH,
+        when: When::Start("the placement mover records candidates as each buffer copy is made"),
+        env: Some("LARP_PLACE_MOVE"),
     },
     Setting {
         key: "depth_of_field",
@@ -1391,6 +1424,16 @@ mod tests {
     }
 
     #[test]
+    fn frame_rate_offers_120_and_unlimited() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        let texts: Vec<&str> = def.choices.iter().map(|c| c.text).collect();
+        assert_eq!(texts, ["20", "30", "40", "45", "60", "120", "unlimited"]);
+        let values: Vec<f64> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(values, [20.0, 30.0, 40.0, 45.0, 60.0, 120.0, 0.0]);
+        assert_eq!(def.env, Some("LARP_FRAME_RATE"));
+    }
+
+    #[test]
     fn rain_fix_is_a_live_override_with_an_editable_default() {
         let def = SETTINGS.iter().find(|s| s.key == "rain_fix").unwrap();
         assert_eq!(def.page, Page::Picture);
@@ -1519,6 +1562,20 @@ mod tests {
     }
 
     #[test]
+    fn mapped_placement_is_a_start_setting_that_defaults_on() {
+        let def = SETTINGS.iter().find(|s| s.key == "mapped_placement").unwrap();
+        assert_eq!(def.page, Page::Picture);
+        assert_eq!(def.target, Target::MappedPlacement);
+        assert_eq!(def.target.layer_default(), Some("on"));
+        assert_eq!(def.choices, SWITCH);
+        assert_eq!(def.env, Some("LARP_PLACE_MOVE"));
+        assert!(def.env_is_default() && !def.f10_only(), "LARP_PLACE_MOVE is the default, not a lock");
+        assert!(matches!(def.when, When::Start(_)));
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2, "{}", def.about);
+    }
+
+    #[test]
     fn every_key_is_in_the_table_once() {
         for (n, s) in SETTINGS.iter().enumerate() {
             assert!(SETTINGS[n + 1..].iter().all(|o| o.key != s.key), "{}", s.key);
@@ -1591,5 +1648,9 @@ mod tests {
             }
         }
         assert!(!SETTINGS.iter().find(|s| s.key == "frame_warp").unwrap().f10_only());
+        for def in SETTINGS.iter().filter(|s| s.page == Page::Nvidia) {
+            assert_eq!(def.env_is_default(), def.env.is_some(), "{}", def.key);
+        }
+        assert!(!SETTINGS.iter().find(|s| s.key == "frame_warp").unwrap().env_is_default());
     }
 }

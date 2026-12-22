@@ -600,8 +600,6 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'optimizer-duplicate':
     case 'optimizer-import':
     case 'optimizer-export':
-    case 'optimizer-prewarm':
-    case 'optimizer-staging':
       await runOptimizerAction(name, triggerBtn)
       break
     case 'vendor-master': {

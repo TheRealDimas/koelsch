@@ -43,7 +43,7 @@ export const OPTIMIZER_MANAGED_SETTINGS = [
 ] as const
 
 export function defaultOptimizerState(): OptimizerState {
-  return { mode: '', baseTier: '', prewarmVramPercent: null, ramTextureStaging: null, customName: null }
+  return { mode: '', baseTier: '', customName: null }
 }
 
 export function optimizerState(): OptimizerState {
@@ -54,53 +54,50 @@ export function optimizerState(): OptimizerState {
   }
   current.mode ??= ''
   current.baseTier ??= ''
-  current.prewarmVramPercent ??= null
-  current.ramTextureStaging ??= null
   current.customName ??= null
   return current
 }
 
 /** Backend telemetry is authoritative. The identical numeric rule is the fallback. */
-export function classifyHardware(hw?: Hardware): { tier: OptimizerTier; reason: string; vramSafeLimitBytes: number | null } {
+export function classifyHardware(hw?: Hardware): { tier: OptimizerTier; reason: string } {
   if (hw?.tier === 'low' || hw?.tier === 'mid' || hw?.tier === 'high') {
-    return { tier: hw.tier, reason: hw.tierReason ?? '', vramSafeLimitBytes: hw.vramSafeLimitBytes ?? null }
+    return { tier: hw.tier, reason: hw.tierReason ?? '' }
   }
   const vram = hw?.vramBytes ?? 0
   const cores = hw?.physicalCores ?? hw?.logicalCores ?? 0
   const ram = hw?.memoryBytes ?? 0
-  const safeCap = vram > 0 && vram <= 8_590_000_000 ? Math.floor(vram * 0.75) : null
   const intel = hw?.vendorId === 0x8086 || (hw?.vendorId == null && (hw?.arch === 'arc' || /intel.*arc|arc [ab]\d/i.test(hw?.gpu ?? '')))
   if (intel) {
-    if (hw?.handheld) return { tier: 'low', reason: 'Handheld or battery-powered APU', vramSafeLimitBytes: safeCap }
-    if ((cores > 0 && cores < 6)) return { tier: 'low', reason: 'CPU has fewer than 6 physical cores', vramSafeLimitBytes: safeCap }
-    if (ram > 0 && ram < 14 * 2 ** 30) return { tier: 'low', reason: 'System RAM is below 16 GB', vramSafeLimitBytes: safeCap }
+    if (hw?.handheld) return { tier: 'low', reason: 'Handheld or battery-powered APU' }
+    if (cores > 0 && cores < 6) return { tier: 'low', reason: 'CPU has fewer than 6 physical cores' }
+    if (ram > 0 && ram < 14 * 2 ** 30) return { tier: 'low', reason: 'System RAM is below 16 GB' }
     const name = (hw?.gpu ?? '').toLowerCase()
     const namedLow = ['a310', 'a380', 'a580'].some(model => name.includes(model))
     const namedMid = ['a750', 'a770', 'b570', 'b580', 'a570m', 'a730m', 'a770m'].some(model => name.includes(model))
     if (namedLow || (name.includes('arc') && vram > 0 && vram < 10_000_000_000 && !namedMid)) {
-      return { tier: 'low', reason: 'Intel Arc entry-level GPU: safe memory limit applied', vramSafeLimitBytes: safeCap }
+      return { tier: 'low', reason: 'Intel Arc entry-level GPU' }
     }
     if (namedMid) {
-      return { tier: 'mid', reason: 'Intel Arc Mid-End GPU: balanced XeSS, XeLL and Resizable BAR profile', vramSafeLimitBytes: safeCap }
+      return { tier: 'mid', reason: 'Intel Arc Mid-End GPU: balanced XeSS, XeLL and Resizable BAR profile' }
     }
     if (vram >= 15_500_000_000) {
-      if (hw?.rebarActive === false) return { tier: 'mid', reason: 'Intel Arc Resizable BAR is off: using Mid-End profile', vramSafeLimitBytes: null }
+      if (hw?.rebarActive === false) return { tier: 'mid', reason: 'Intel Arc Resizable BAR is off: using Mid-End profile' }
       if (cores >= 8 && ram >= 30 * 2 ** 30 && hw?.gameDriveType !== 'hdd') {
-        return { tier: 'high', reason: 'Intel Arc 16 GB+ VRAM with Resizable BAR, 8+ physical cores, 32 GB+ RAM and solid-state storage', vramSafeLimitBytes: null }
+        return { tier: 'high', reason: 'Intel Arc 16 GB+ VRAM with Resizable BAR, 8+ physical cores, 32 GB+ RAM and solid-state storage' }
       }
-      return { tier: 'mid', reason: 'Intel Arc enthusiast GPU limited by CPU, RAM or storage', vramSafeLimitBytes: null }
+      return { tier: 'mid', reason: 'Intel Arc enthusiast GPU limited by CPU, RAM or storage' }
     }
-    if (vram >= 10_000_000_000) return { tier: 'mid', reason: 'Intel Arc GPU with 10 GB+ VRAM: balanced profile', vramSafeLimitBytes: safeCap }
-    return { tier: 'low', reason: 'Intel Arc GPU with less than 10 GB VRAM: safe memory limit applied', vramSafeLimitBytes: safeCap }
+    if (vram >= 10_000_000_000) return { tier: 'mid', reason: 'Intel Arc GPU with 10 GB+ VRAM: balanced profile' }
+    return { tier: 'low', reason: 'Intel Arc GPU with less than 10 GB VRAM' }
   }
-  if (hw?.handheld) return { tier: 'low', reason: 'Handheld or battery-powered APU', vramSafeLimitBytes: safeCap }
-  if (safeCap != null) return { tier: 'low', reason: '8 GB VRAM bottleneck: safe memory limit applied', vramSafeLimitBytes: safeCap }
-  if (cores > 0 && cores < 6) return { tier: 'low', reason: 'CPU has fewer than 6 physical cores', vramSafeLimitBytes: null }
-  if (ram > 0 && ram < 14 * 2 ** 30) return { tier: 'low', reason: 'System RAM is below 16 GB', vramSafeLimitBytes: null }
+  if (hw?.handheld) return { tier: 'low', reason: 'Handheld or battery-powered APU' }
+  if (vram > 0 && vram <= 8_590_000_000) return { tier: 'low', reason: '8 GB VRAM card: Low-End profile' }
+  if (cores > 0 && cores < 6) return { tier: 'low', reason: 'CPU has fewer than 6 physical cores' }
+  if (ram > 0 && ram < 14 * 2 ** 30) return { tier: 'low', reason: 'System RAM is below 16 GB' }
   if (vram >= 15_500_000_000 && cores >= 8 && ram >= 30 * 2 ** 30 && hw?.gameDriveType !== 'hdd') {
-    return { tier: 'high', reason: '16 GB+ VRAM, 8+ physical cores, 32 GB+ RAM and solid-state storage', vramSafeLimitBytes: null }
+    return { tier: 'high', reason: '16 GB+ VRAM, 8+ physical cores, 32 GB+ RAM and solid-state storage' }
   }
-  return { tier: 'mid', reason: 'Balanced GPU, CPU and memory profile', vramSafeLimitBytes: null }
+  return { tier: 'mid', reason: 'Balanced GPU, CPU and memory profile' }
 }
 
 /** Switch an applied tier to Custom the moment the user edits any setting. */

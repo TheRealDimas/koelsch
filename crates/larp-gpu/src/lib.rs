@@ -146,6 +146,7 @@ pub mod signature;
 pub mod texevents;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
+mod placement;
 #[cfg(feature = "diagnostics")]
 mod texlevels;
 mod texture;

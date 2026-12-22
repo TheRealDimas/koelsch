@@ -1781,8 +1781,17 @@ enum EntryTurn<'a> {
 
 /// Only a live list can use an answer read without the entry lock.
 fn entry_turn(e: &Entry, generation: u32, words: Option<u64>) -> EntryTurn<'_> {
-    static DIRECT: OnceLock<bool> = OnceLock::new();
-    if !*DIRECT.get_or_init(|| crate::draw::opt_flag("LARP_ENTRY_BUSY_DIRECT")) {
+    static DIRECT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let direct = match DIRECT.load(Relaxed) {
+        2 => true,
+        1 => false,
+        _ => {
+            let on = crate::draw::opt_flag("LARP_ENTRY_BUSY_DIRECT");
+            DIRECT.store(if on { 2 } else { 1 }, Relaxed);
+            on
+        }
+    };
+    if !direct {
         return EntryTurn::Held(e.kept.lock().unwrap_or_else(|p| p.into_inner()));
     }
     for spin in 0..ENTRY_SPINS {

@@ -7,6 +7,7 @@
 //! leaves room for whatever stride a title assumes.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, Table, This, guid};
@@ -1445,10 +1446,37 @@ const STRIPE_PARKED: u64 = 1 << 16;
 const STRIPE_WRITERS: u64 = STRIPE_PARKED - 1;
 const STRIPE_DONE: u64 = STRIPE_PARKED << 1;
 
-/// The stripe of the record at `handle`: by its 32-byte slot.
+const COARSE_STRIPE_SHIFT: u32 = 3;
+
+fn parse_default_on_flag(value: Option<&str>) -> bool {
+    !value.map(str::trim).is_some_and(|v| {
+        v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no")
+    })
+}
+
+// One immutable choice for all producers and consumers, including slot release,
+// speculative batch reads and copy-header validation. Coarse stripes share one
+// counter among eight adjacent 32-byte slots.
+#[inline(always)]
+fn stripe_shift() -> u32 {
+    static SHIFT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SHIFT.get_or_init(|| {
+        let on = parse_default_on_flag(std::env::var("LARP_DESCRIPTOR_COARSE_STRIPES").ok().as_deref());
+        tracing::info!(on, "perf: grouped descriptor stripes (LARP_DESCRIPTOR_COARSE_STRIPES)");
+        if on { COARSE_STRIPE_SHIFT } else { 0 }
+    })
+}
+
+/// The stripe of the record at `handle`: by its 32-byte slot, or a group of
+/// eight slots when coarse stripes are on.
+#[inline(always)]
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
-    let slot = (handle >> 5) as usize;
-    &STRIPE[(slot ^ (slot >> 12) ^ (slot >> 24)) % STRIPES].0
+    const _: () = assert!(STRIPES.is_power_of_two());
+    let slot = (handle >> (5 + stripe_shift())) as usize;
+    &STRIPE[(slot ^ (slot >> 12) ^ (slot >> 24)) & (STRIPES - 1)].0
 }
 
 /// A write of the record at a handle under way ([`writing`]).
@@ -1471,12 +1499,17 @@ impl Drop for Writing {
 /// is done ([`Stripe`]). Holds no lock; nothing is to be waited for while
 /// a guard is held.
 pub(crate) fn writing(handle: u64) -> Writing {
+    begin_write(handle).0
+}
+
+#[inline]
+fn begin_write(handle: u64) -> (Writing, u64) {
     use std::sync::atomic::{Ordering, fence};
     let stripe = stripe(handle);
-    stripe.fetch_add(1, Ordering::Relaxed);
+    let before = stripe.fetch_add(1, Ordering::Relaxed);
     // The count is seen before any of the record's words.
     fence(Ordering::Release);
-    Writing(stripe)
+    (Writing(stripe), before)
 }
 
 // Usually the writer finishes in a handful of instructions. If it was
@@ -1505,6 +1538,20 @@ fn wait_for_writer(stripe: &std::sync::atomic::AtomicU64, observed: u64) {
 const READ_RECORD_YIELD: u32 = 64;
 const READ_RECORD_SPINS: u32 = 128;
 
+fn read_yield_enabled(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+// Four chances for a preempted writer to run before the wakeable 1 ms wait.
+// Only consult the cached switch on a contested read.
+#[inline]
+fn yield_on_retry(spins: u32) -> bool {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        read_yield_enabled(std::env::var("LARP_DESC_READ_YIELD").ok().as_deref())
+    });
+    (READ_RECORD_YIELD..READ_RECORD_SPINS).contains(&spins) && spins % 16 == 0 && *ENABLED
+}
+
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 8: a view's whole record), never parts of two writes
 /// ([`Stripe`]).
@@ -1516,7 +1563,7 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
 /// Keep the guest's aligned load width separate from the retry protocol.
 /// Tests can exercise the same protocol with concurrently updated Rust atomics.
 #[inline]
-fn read_striped<const N: usize>(handle: u64, mut read: impl FnMut() -> [u32; N]) -> [u32; N] {
+fn read_striped<W>(handle: u64, mut read: impl FnMut() -> W) -> W {
     use std::sync::atomic::Ordering;
     let stripe = stripe(handle);
     #[cfg(feature = "diagnostics")]
@@ -1545,7 +1592,7 @@ fn read_striped<const N: usize>(handle: u64, mut read: impl FnMut() -> [u32; N])
         {
             again = true;
         }
-        if spins == READ_RECORD_YIELD {
+        if yield_on_retry(spins) {
             std::thread::yield_now();
         } else {
             std::hint::spin_loop();
@@ -1566,16 +1613,30 @@ fn read_words<const N: usize>(handle: u64) -> [u32; N] {
             // SAFETY: 32-byte descriptor slot, 16-byte aligned; volatile ensures
             // each 16-byte half is loaded whole.
             let pair = unsafe { [p.read_volatile(), p.add(1).read_volatile()] };
-            let mut out = [0u32; N];
+            let mut out = MaybeUninit::<[u32; N]>::uninit();
             // SAFETY: `N == 8`, so `out` is 32 bytes matching `[__m128i; 2]`.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     (&raw const pair).cast::<u32>(),
-                    out.as_mut_ptr(),
+                    out.as_mut_ptr().cast::<u32>(),
                     8,
                 );
+                return out.assume_init();
             }
-            return out;
+        }
+        if N == 3 {
+            // Fast path for 3-word headers (tag, index, generation): one aligned
+            // 16-byte volatile load, no zero-init or chunk loop.
+            let p = handle as *const core::arch::x86_64::__m128i;
+            // SAFETY: 32-byte descriptor slot, 16-byte aligned; volatile ensures
+            // the 16-byte header half is loaded whole.
+            let four: [u32; 4] = unsafe { std::mem::transmute(p.read_volatile()) };
+            let mut out = MaybeUninit::<[u32; N]>::uninit();
+            // SAFETY: `N == 3`, initializing all 3 elements from `four[..3]`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(four.as_ptr(), out.as_mut_ptr().cast::<u32>(), 3);
+                return out.assume_init();
+            }
         }
         let mut words = [0; N];
         for (k, part) in words.chunks_mut(4).enumerate() {
@@ -2156,25 +2217,69 @@ pub(crate) extern "system" fn create_sampler_x(_: This, desc: *const [u32; 27], 
     }
 }
 
+#[inline]
+fn fast_write_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| crate::draw::opt_flag("LARP_COPY_SIMPLE_FAST_WRITE"))
+}
+
+/// One writer per 256-byte group (eight views or sixteen samplers), by the
+/// slot's starting address like [`stripe`]. Keep memmove order even within a
+/// group: copies go forward or backward as one whole range copy would.
+#[inline]
+fn copy_stripe_runs<const STEP: u64>(dst: u64, count: u32, back: bool, mut copy: impl FnMut(u32)) {
+    const { assert!(matches!(STEP, 16 | 32)) };
+    let slots = (32 << COARSE_STRIPE_SHIFT) / STEP as u32;
+    debug_assert_eq!(stripe_shift(), COARSE_STRIPE_SHIFT);
+    let mut left = count;
+    while left != 0 {
+        let first = if back { left - 1 } else { count - left };
+        let handle = dst + u64::from(first) * STEP;
+        let within = (handle / STEP) as u32 & (slots - 1);
+        let n = left.min(if back { within + 1 } else { slots - within });
+        let _writing = begin_write(handle).0;
+        for k in 0..n {
+            copy(if back { first - k } else { first + k });
+        }
+        left -= n;
+    }
+}
+
 /// Device method: `count` descriptors of `kind` from `src` to `dst`.
 pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u64, kind: u32) {
     let _zone = larp_tracy::zone_fine!("views: the title copies views");
     let step = u64::from(increment(kind).unwrap_or(0));
     let len = u64::from(count) * step;
     if dst != 0 && src != 0 {
-        // Slot by slot, each write counted in its stripe ([`writing`]); from
-        // the last slot back where the destination overlaps the source past
-        // its start, as a copy of the whole range would.
+        // Slot by slot (or by stripe group), each write counted in its stripe
+        // ([`writing`]); from the last slot back where the destination overlaps
+        // the source past its start, as a copy of the whole range would.
         let back = dst > src && dst < src + len;
         // Before the first slot changes (`crate::list::thin`).
         if kind == VIEWS_KIND {
             crate::tablefill::will_write(dst, len);
         }
-        for k in 0..u64::from(count) {
-            let at = (if back { u64::from(count) - 1 - k } else { k }) * step;
-            let _writing = writing(dst + at);
+        let copy = |i: u32| {
+            let at = u64::from(i) * step;
             // SAFETY: both ranges are descriptor slots the title owns.
             unsafe { std::ptr::copy((src + at) as *const u8, (dst + at) as *mut u8, step as usize) };
+        };
+        if fast_write_enabled()
+            && count > 1
+            && stripe_shift() == COARSE_STRIPE_SHIFT
+            && matches!(kind, VIEWS_KIND | SAMPLERS)
+        {
+            if kind == VIEWS_KIND {
+                copy_stripe_runs::<32>(dst, count, back, copy);
+            } else {
+                copy_stripe_runs::<16>(dst, count, back, copy);
+            }
+        } else {
+            for k in 0..u64::from(count) {
+                let i = if back { u64::from(count) - 1 - k } else { k };
+                let _writing = writing(dst + i * step);
+                copy(i as u32);
+            }
         }
         for i in 0..u64::from(count) {
             mirror(dst + i * step, host::By::Write);
@@ -2565,10 +2670,41 @@ mod placed_view_tests {
     #[test]
     fn heap_offsets_and_old_two_kib_aliases_use_independent_stripes() {
         let base = 0x1234_0000;
-        for step in [32, 2048, 4096, 131072, 1048576] {
+        let coarse = parse_default_on_flag(std::env::var("LARP_DESCRIPTOR_COARSE_STRIPES").ok().as_deref());
+        assert_eq!(stripe_shift(), if coarse { COARSE_STRIPE_SHIFT } else { 0 });
+        for i in 1..8 {
+            assert_eq!(std::ptr::eq(stripe(base), stripe(base + i * 32)), coarse);
+        }
+        for step in [256, 2048, 4096, 131072, 1048576] {
             assert!(!std::ptr::eq(stripe(base), stripe(base + step)));
         }
         assert!(std::ptr::eq(stripe(base), stripe(base + 16)));
+    }
+
+    #[test]
+    fn coarse_stripes_parse_and_copy_in_memmove_order() {
+        assert!(parse_default_on_flag(None));
+        assert!(parse_default_on_flag(Some("1")));
+        for off in ["0", "off", " OFF ", "false", "no"] {
+            assert!(!parse_default_on_flag(Some(off)));
+        }
+        assert!(read_yield_enabled(None));
+        assert!(read_yield_enabled(Some("1")));
+        assert!(!read_yield_enabled(Some(" 0 ")));
+        for back in [false, true] {
+            for offset in 0..8u64 {
+                let dst = 0x1234_0007 + offset * 32;
+                for count in 0..=33u32 {
+                    let mut order = Vec::with_capacity(count as usize);
+                    copy_stripe_runs::<32>(dst, count, back, |i| order.push(i));
+                    let mut expected: Vec<_> = (0..count).collect();
+                    if back {
+                        expected.reverse();
+                    }
+                    assert_eq!(order, expected, "offset {offset} count {count} back {back}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2890,7 +3026,7 @@ mod placed_view_tests {
             });
             let mut attempts = 0;
             loop {
-                let words = read_striped::<8>(handle, || {
+                let words: [u32; 8] = read_striped(handle, || {
                     attempts += 1;
                     std::array::from_fn(|i| {
                         if attempts == 1 && i == 2 {

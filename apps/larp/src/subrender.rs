@@ -323,6 +323,104 @@ mod tests {
     }
 
     #[test]
+    fn default_on_parsing() {
+        assert!(default_on(None));
+        for v in ["", "1", "on", "true", "yes", "unknown", "2"] {
+            assert!(default_on(Some(v)), "{v:?}");
+        }
+        for v in ["0", " off ", "FALSE", "\tNo\n"] {
+            assert!(!default_on(Some(v)), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn deferred_wakes_are_made_once_after_the_sentinels() {
+        let (pending, deferred) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let events: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+        for (slot, event) in events.iter().zip([0x10, 0x20, 0, 0x40, 0x50, 0x60]) {
+            slot.store(event, Ordering::Relaxed);
+        }
+        pending.store(6, Ordering::Relaxed);
+        let mut woken = Vec::new();
+
+        // The first sentinel's lock holds the wave's wakes back.
+        assert_eq!(defer_wakes(&pending, &deferred), 6);
+        // The later sentinels' locks find no pending wave and wake nobody.
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+        assert_eq!(take_wakes(&pending, &events, |event| woken.push(event)), 0);
+        assert!(woken.is_empty());
+        // The completion wait makes them all, in order, null events left out.
+        assert_eq!(take_wakes(&deferred, &events, |event| woken.push(event)), 6);
+        assert_eq!(woken, [0x10, 0x20, 0x40, 0x50, 0x60]);
+        // Once: the waits for the wave's other tasks make none again.
+        assert_eq!(take_wakes(&deferred, &events, |event| woken.push(event)), 0);
+        assert_eq!(woken.len(), 5);
+        // A length past the buffer cannot read past it.
+        deferred.store(99, Ordering::Relaxed);
+        assert_eq!(take_wakes(&deferred, &events, |_| {}), events.len());
+    }
+
+    #[test]
+    fn wake_deferral_falls_back_on_tight_malformed_or_uncertain_queues() {
+        // Eight workers, forty tasks queued.
+        assert!(may_defer_wake(8, 8, 40, 10, 50));
+        assert!(may_defer_wake(8, 8, 30, 120, 22), "a wrapped ring");
+        // The sentinels must all fit: the title drops one it has no room for.
+        assert!(may_defer_wake(8, 8, 120, 0, 120));
+        assert!(!may_defer_wake(8, 8, 121, 0, 121));
+        assert!(may_defer_wake(6, 6, 122, 100, 94));
+        assert!(!may_defer_wake(6, 6, 123, 100, 95));
+        assert!(!may_defer_wake(1, 1, 128, 5, 5), "a full ring");
+        // Indices that do not describe the ring.
+        assert!(!may_defer_wake(8, 8, 40, 10, 51));
+        assert!(!may_defer_wake(8, 8, 40, 128, 40));
+        assert!(!may_defer_wake(8, 8, 40, 10, 178));
+        assert!(!may_defer_wake(8, 8, u32::MAX as usize, 10, 9));
+        // Buffered wakes that are not one for each of the wave's workers.
+        assert!(!may_defer_wake(5, 8, 40, 10, 50));
+        assert!(!may_defer_wake(8, 5, 40, 10, 50));
+        assert!(!may_defer_wake(17, 17, 40, 10, 50), "wakes past the buffer were made at once");
+    }
+
+    #[test]
+    fn waves_without_workers_or_wakes_have_nothing_to_defer() {
+        assert!(!may_defer_wake(0, 0, 40, 10, 50));
+        assert!(!may_defer_wake(0, 8, 40, 10, 50));
+        assert!(!may_defer_wake(8, 0, 40, 10, 50));
+        let (pending, deferred) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let events: [AtomicUsize; 16] = [const { AtomicUsize::new(0x77) }; 16];
+        assert_eq!(defer_wakes(&pending, &deferred), 0);
+        assert_eq!(deferred.load(Ordering::Relaxed), 0);
+        assert_eq!(take_wakes(&deferred, &events, |_| panic!("no worker to wake")), 0);
+        // Nothing is ever held without the wait hook, and a wait with
+        // nothing held is the title's wait alone.
+        assert!(!DEFER_WAKE_READY.load(Ordering::Relaxed));
+        assert_eq!(LPT_DEFERRED_LEN.load(Ordering::Relaxed), 0);
+        lpt_flush_deferred_wakes();
+        assert_eq!(DEFERRED_WAVES.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn frame_batch_pool_expands_and_honours_bounded_override() {
+        assert_eq!(batch_pool_count(3, None), 12);
+        assert_eq!(batch_pool_count(3, Some("8")), 8);
+        assert_eq!(batch_pool_count(40, Some("8")), 40);
+        for raw in [Some(""), Some("2"), Some("33"), Some("-1"), Some("bad")] {
+            assert_eq!(batch_pool_count(3, raw), 12);
+        }
+        assert_eq!(batch_pool_count(0, Some("8")), 0);
+        assert_eq!(batch_pool_count(1024, None), 4096);
+        assert_eq!(batch_pool_count(1025, None), 4096);
+        assert_eq!(batch_pool_count(u32::MAX, None), u32::MAX);
+        assert_eq!(FRAME_BATCH_CALL_ORIGINAL[0], 0xe8);
+        let displacement = i32::from_le_bytes(FRAME_BATCH_CALL_ORIGINAL[1..].try_into().unwrap());
+        assert_eq!(
+            (FRAME_BATCH_CALL_RVA + 5).wrapping_add_signed(displacement as isize),
+            FRAME_BATCH_POOL_RVA
+        );
+    }
+
+    #[test]
     fn track_cell_4096_slot_cache_handles_many_distinct_records() {
         assert_eq!(TRACK_CACHE_LEN, 4096);
         let base_addr = 0x2000_0000usize;
@@ -1559,6 +1657,71 @@ const SITE_WAKE: CallSitePatch = CallSitePatch { name: "lpt_defer_wake", rva: 0x
 const SITE_POP_LOCK: CallSitePatch = CallSitePatch { name: "lpt_worker_lock_and_pick", rva: 0x43C_42AC, expected: [0xE8, 0x8F, 0x73, 0xAD, 0x00] };
 const SITE_EXEC: CallSitePatch = CallSitePatch { name: "lpt_exec_task", rva: 0x43C_430F, expected: [0xE8, 0x5C, 0x00, 0x00, 0x00] };
 
+// The end of a wave in `run_phases` (`LARP_SUBRENDER_DEFER_WAKE`). For each
+// worker it woke, the render thread takes the queue mutex (`SITE_LOCK`),
+// queues one NULL sentinel, leaves the mutex and releases the queue's
+// semaphore (`0x43c3b3e..0x43c3bf1`); a full ring skips the sentinel. Then
+// it waits for each task's done event (`0x43c3d48..`) and for each worker's.
+const SITE_WAVE_WAIT: CallSitePatch = CallSitePatch { name: "lpt_wave_wait", rva: 0x43C_3D58, expected: [0xE8, 0x73, 0x47, 0xDB, 0xFB] };
+/// `mov edx, INFINITE; jmp [WaitForSingleObject]`.
+const WAVE_WAIT_RVA: usize = 0x0017_84D0;
+/// The workers the title woke for the wave in flight: its sentinel loop's bound.
+const WAVE_WORKERS_RVA: usize = 0x09C3_D7DC;
+/// The entries of the workers' task ring.
+const QUEUE_RING_LEN: usize = 128;
+const DEFER_WAKE_CHECKS: [ByteCheck; 5] = [
+    // cmp dword [workers], 0; movabs rdi, 1 << 32; je 0x43c3d3b;
+    // xor r14d, r14d; mov rcx, rbx (then `SITE_LOCK`)
+    ByteCheck {
+        name: "sentinel loop entry",
+        rva: 0x043C_3B24,
+        expected: &[
+            0x83, 0x3D, 0xB1, 0x9C, 0x87, 0x05, 0x00, 0x48, 0xBF, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0x0F, 0x84, 0x00, 0x02, 0x00, 0x00, 0x45, 0x31, 0xF6, 0x48, 0x89, 0xD9,
+        ],
+    },
+    // mov eax, [count]; cmp eax, 0x80; je 0x43c3c05; mov eax, [write];
+    // inc eax; mov [write], eax; cmp eax, 0x80; je 0x43c3bf6;
+    // mov eax, [write]; lea rcx, [ring]; cdqe; mov qword [rcx + rax*8], 0;
+    // mov rcx, rbx; mov eax, [write]; inc dword [count]; call 0x4e9b630
+    ByteCheck {
+        name: "sentinel push",
+        rva: 0x043C_3B46,
+        expected: &[
+            0x8B, 0x05, 0x04, 0x83, 0x87, 0x05, 0x3D, 0x80, 0x00, 0x00, 0x00, 0x0F, 0x84, 0xAE, 0x00, 0x00, 0x00,
+            0x8B, 0x05, 0xEB, 0x82, 0x87, 0x05, 0xFF, 0xC0, 0x89, 0x05, 0xE3, 0x82, 0x87, 0x05, 0x3D, 0x80, 0x00,
+            0x00, 0x00, 0x0F, 0x84, 0x86, 0x00, 0x00, 0x00, 0x8B, 0x05, 0xD2, 0x82, 0x87, 0x05, 0x48, 0x8D, 0x0D,
+            0xB3, 0x7E, 0x87, 0x05, 0x48, 0x98, 0x48, 0xC7, 0x04, 0xC1, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0xD9,
+            0x8B, 0x05, 0xB8, 0x82, 0x87, 0x05, 0xFF, 0x05, 0xBA, 0x82, 0x87, 0x05, 0xE8, 0x95, 0x7A, 0xAD, 0x00,
+        ],
+    },
+    // inc r14d; cmp r14d, [workers]; jb 0x43c3b3e; jmp 0x43c3d3b
+    ByteCheck {
+        name: "sentinel loop end",
+        rva: 0x043C_3BE1,
+        expected: &[
+            0x41, 0xFF, 0xC6, 0x44, 0x3B, 0x35, 0xF1, 0x9B, 0x87, 0x05, 0x0F, 0x82, 0x4D, 0xFF, 0xFF, 0xFF, 0xE9,
+            0x45, 0x01, 0x00, 0x00,
+        ],
+    },
+    // mov rdi, rbp; mov r12d, r12d; lea r14, [tasks + 0x28]; mov rcx, r14;
+    // lea rbp, [r14 - 0x28]; call 0x55acf10; mov rcx, [r14 - 0x10]
+    // (then `SITE_WAVE_WAIT`)
+    ByteCheck {
+        name: "wave completion wait",
+        rva: 0x043C_3D3B,
+        expected: &[
+            0x48, 0x89, 0xEF, 0x45, 0x89, 0xE4, 0x4C, 0x8D, 0x35, 0x40, 0x81, 0x87, 0x05, 0x4C, 0x89, 0xF1, 0x49,
+            0x8D, 0x6E, 0xD8, 0xE8, 0xBC, 0x91, 0x1E, 0x01, 0x49, 0x8B, 0x4E, 0xF0,
+        ],
+    },
+    ByteCheck {
+        name: "wait wrapper",
+        rva: WAVE_WAIT_RVA,
+        expected: &[0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 0x48, 0xFF, 0x25, 0x44, 0xB6, 0x61, 0x06],
+    },
+];
+
 const FREE_PHASE_RVA: usize = 0x04EA_5B20;
 const FREE_PHASE_ENTRY: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20];
 const FREE_PHASE_CHECKS: [ByteCheck; 2] = [
@@ -1826,6 +1989,14 @@ fn dep_hoistable(ready: bool, has_dep_sem: bool, allow_dep: bool) -> bool {
 static LPT_BASE: AtomicUsize = AtomicUsize::new(0);
 static LPT_PENDING_LEN: AtomicUsize = AtomicUsize::new(0);
 static LPT_PENDING_EVENTS: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+/// The first events of `LPT_PENDING_EVENTS` that `lpt_wake_wave` held back
+/// for `lpt_wave_wait`. Not pending any more: the sentinel loop's later
+/// locks find no wave to order.
+static LPT_DEFERRED_LEN: AtomicUsize = AtomicUsize::new(0);
+/// `lpt_wave_wait` is placed, so a held wake is always made before a wait.
+static DEFER_WAKE_READY: AtomicBool = AtomicBool::new(false);
+static DEFERRED_WAVES: AtomicU64 = AtomicU64::new(0);
+static DEFER_WAKE_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
 /// Lock-free EMA duration table (microseconds) for dynamic full-wave LPT.
 /// Slots `0..499` = mixed `(pid, fn_rva)` (or `pid & 0x7F` when `LARP_LPT_DYNAMIC_POP=0`);
@@ -1856,7 +2027,9 @@ const EMA_WRITE_DONE: u64 = 1 << 16;
 fn fast_pop_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     CREDIT_HOOKS_READY.load(Ordering::Relaxed)
-        && *ENABLED.get_or_init(|| std::env::var("LARP_SUBRENDER_FAST_POP").as_deref() == Ok("1"))
+        && *ENABLED.get_or_init(|| {
+            default_on(std::env::var("LARP_SUBRENDER_FAST_POP").ok().as_deref()) && lpt_dynamic_pop_enabled()
+        })
 }
 
 fn a2_first_enabled() -> bool {
@@ -2255,27 +2428,117 @@ fn phase_seed_kind(phase: usize) -> PhaseSeedKind {
     }
 }
 
-#[inline]
-fn lpt_flush_pending_wakes() {
-    let n = LPT_PENDING_LEN.swap(0, Ordering::AcqRel);
-    if n == 0 {
-        return;
-    }
-    let base = LPT_BASE.load(Ordering::Acquire);
-    if base == 0 {
-        return;
-    }
-    // SAFETY: `base + 0x5930` is the title's `SetEvent` wrapper; only written
-    // and flushed on the Render thread inside `run_phases`.
-    unsafe {
-        let set_event: extern "system" fn(usize) -> usize = std::mem::transmute(base + 0x5930);
-        for slot in &LPT_PENDING_EVENTS[..n.min(16)] {
-            let ev = slot.swap(0, Ordering::Relaxed);
-            if ev != 0 {
-                set_event(ev);
-            }
+/// Retires the first `len` buffered wakes and makes each of them, once.
+fn take_wakes(len: &AtomicUsize, events: &[AtomicUsize], mut wake: impl FnMut(usize)) -> usize {
+    // Only Render consumes this prefix. Resetting the length already
+    // retired it, and the next push overwrites the slot.
+    let n = len.swap(0, Ordering::AcqRel).min(events.len());
+    for slot in &events[..n] {
+        let ev = slot.load(Ordering::Relaxed);
+        if ev != 0 {
+            wake(ev);
         }
     }
+    n
+}
+
+/// Holds a wave's buffered wakes back: they are no longer pending, and
+/// stay buffered until `deferred` is taken.
+fn defer_wakes(pending: &AtomicUsize, deferred: &AtomicUsize) -> usize {
+    let n = pending.swap(0, Ordering::AcqRel);
+    deferred.store(n, Ordering::Release);
+    n
+}
+
+/// Whether a wave's wakes can be held until its sentinels are queued: one
+/// buffered wake for each worker the title woke, a consistent ring, and
+/// room in it for a sentinel for every one of them (the workers sleep until
+/// then, so nothing is popped meanwhile and the loop never finds it full).
+fn may_defer_wake(pending: usize, workers: usize, count: usize, read_idx: usize, write_idx: usize) -> bool {
+    pending != 0
+        && pending <= LPT_PENDING_EVENTS.len()
+        && pending == workers
+        && read_idx < QUEUE_RING_LEN
+        && write_idx < QUEUE_RING_LEN
+        && count + workers <= QUEUE_RING_LEN
+        && (read_idx + count) % QUEUE_RING_LEN == write_idx
+}
+
+fn lpt_flush_wakes(len: &AtomicUsize) -> usize {
+    let base = LPT_BASE.load(Ordering::Acquire);
+    take_wakes(len, &LPT_PENDING_EVENTS, |event| {
+        if base != 0 {
+            // SAFETY: `base + 0x5930` is the title's `SetEvent` wrapper; only
+            // written and flushed on the Render thread inside `run_phases`.
+            let set_event: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(base + 0x5930) };
+            set_event(event);
+        }
+    })
+}
+
+#[inline]
+fn lpt_flush_pending_wakes() {
+    lpt_flush_wakes(&LPT_PENDING_LEN);
+}
+
+/// Makes the wakes `lpt_wake_wave` held back, if any.
+#[inline]
+fn lpt_flush_deferred_wakes() {
+    if LPT_DEFERRED_LEN.load(Ordering::Relaxed) == 0 || lpt_flush_wakes(&LPT_DEFERRED_LEN) == 0 {
+        return;
+    }
+    let n = DEFERRED_WAVES.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 1 || (n >= 4096 && n.is_power_of_two()) {
+        tracing::info!(
+            "subrender wake: workers woken after the wave's sentinels (waves={n} fallbacks={})",
+            DEFER_WAKE_FALLBACKS.load(Ordering::Relaxed),
+        );
+    }
+}
+
+/// Wakes the wave's workers. As the title's wave was hooked so far, that is
+/// here, inside the queue mutex the sentinel loop has just taken for its
+/// first sentinel: every worker wakes into that mutex, and the render
+/// thread takes it again against them for each further sentinel. With
+/// `LARP_SUBRENDER_DEFER_WAKE` the wakes are held until the loop has queued
+/// its last sentinel and left the mutex (`lpt_wave_wait`), when the queue
+/// is seen to take them all ([`may_defer_wake`]); any other wave wakes here.
+fn lpt_wake_wave(base: usize, pending: usize) {
+    if DEFER_WAKE_READY.load(Ordering::Relaxed) {
+        // SAFETY: the title's queue words, read under its queue mutex; the
+        // workers' count is the render thread's own.
+        let (workers, count, read_idx, write_idx) = unsafe {
+            (
+                ((base + WAVE_WORKERS_RVA) as *const u32).read_volatile() as usize,
+                ((base + 0x9C3_BE50) as *const u32).read_volatile() as usize,
+                ((base + 0x9C3_BE4C) as *const u32).read_volatile() as usize,
+                ((base + 0x9C3_BE48) as *const u32).read_volatile() as usize,
+            )
+        };
+        if may_defer_wake(pending, workers, count, read_idx, write_idx) {
+            defer_wakes(&LPT_PENDING_LEN, &LPT_DEFERRED_LEN);
+            return;
+        }
+        let n = DEFER_WAKE_FALLBACKS.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || (n >= 64 && n.is_power_of_two()) {
+            tracing::warn!(
+                "subrender wake: not deferred, woken under the queue lock (pending={pending} workers={workers} count={count} read={read_idx} write={write_idx} fallbacks={n})"
+            );
+        }
+    }
+    lpt_flush_pending_wakes();
+}
+
+/// Replaces `0x43c3d58: call 0x1784d0`, the render thread's wait for the
+/// done event of a wave's task: the first thing it waits for after the
+/// sentinel loop, whose every path ends here with the queue mutex left.
+/// Makes the wakes `lpt_wake_wave` held back, then waits as the title does.
+extern "system" fn lpt_wave_wait(event: usize) -> usize {
+    lpt_flush_deferred_wakes();
+    let base = LPT_BASE.load(Ordering::Relaxed);
+    // SAFETY: `base + 0x1784d0` is the byte-verified wait the call named.
+    let wait: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(base + WAVE_WAIT_RVA) };
+    wait(event)
 }
 
 /// Replaces `0x43c407a: call 0x5930` (`SetEvent(worker[i].start_event)` on the
@@ -2288,6 +2551,10 @@ extern "system" fn lpt_defer_wake(event: usize) -> usize {
         let set_event: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(base + 0x5930) };
         return set_event(event);
     }
+    // A held batch is made before its wave's first wait, long before the
+    // next wave's first wake. Were one left, it goes out before its slots
+    // are written again.
+    lpt_flush_deferred_wakes();
     let idx = LPT_PENDING_LEN.load(Ordering::Relaxed);
     if idx < 16 {
         LPT_PENDING_EVENTS[idx].store(event, Ordering::Relaxed);
@@ -2315,9 +2582,13 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     if pending == 0 || base == 0 {
         return res;
     }
-    let previous_pops = LPT_WAVE_POPS.swap(0, Ordering::AcqRel);
+    // Both the reset and every pop run inside the same title queue
+    // mutex. The active-credit counter also has out-of-lock completions
+    // and still requires atomic read-modify-write.
+    let previous_pops = LPT_WAVE_POPS.load(Ordering::Relaxed);
+    LPT_WAVE_POPS.store(0, Ordering::Relaxed);
     let credit_tracking = CREDIT_HOOKS_READY.load(Ordering::Relaxed);
-    let fast = fast_pop_enabled() && lpt_dynamic_pop_enabled();
+    let fast = fast_pop_enabled();
     let workers = wave_workers(pending, LPT_THREADS.load(Ordering::Relaxed));
     let (room, carried) = begin_wave_credits(
         &ACTIVE_DYN_HOISTED,
@@ -2334,6 +2605,14 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     let split_3way = SPLIT_3WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire);
     let split_4way = SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire);
     let order = LightingOrder::current(split_3way, split_4way);
+
+    // Injection already queues the producer before its consumers. Without
+    // any hoist credits the unpinned suffix stays FIFO, so avoid scanning
+    // every semaphore and rewriting the same ring under the queue lock.
+    if room == 0 && order.is_none() {
+        lpt_wake_wave(base, pending);
+        return res;
+    }
     let mode = lpt_mode();
     if mode != LptMode::Off && (room > 0 || order.is_some()) {
         // SAFETY: we exclusively hold `queue_mutex` and workers have not yet been woken.
@@ -2445,7 +2724,7 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
         }
     }
 
-    lpt_flush_pending_wakes();
+    lpt_wake_wave(base, pending);
     res
 }
 
@@ -2626,6 +2905,17 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         }
     }
     res
+}
+
+fn default_on(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
+}
+
+/// `LARP_SUBRENDER_DEFER_WAKE` (on unless `0` / `off`): a wave's workers are woken
+/// after its sentinels are queued, outside the queue mutex (`lpt_wake_wave`).
+fn subrender_defer_wake_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| default_on(std::env::var("LARP_SUBRENDER_DEFER_WAKE").ok().as_deref()))
 }
 
 fn lighting_boost_enabled() -> bool {
@@ -2851,7 +3141,9 @@ fn is_split_source(src: &AtomicUsize, phase: usize) -> bool {
 /// most once per injection, never for another instance of the same function.
 #[inline]
 fn take_split_source(src: &AtomicUsize, phase: usize) -> bool {
-    phase != 0 && src.compare_exchange(phase, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    // Most tasks are unrelated. Avoid two locked compare-exchanges on
+    // every such task. Only the exact source still needs an atomic claim.
+    is_split_source(src, phase) && src.compare_exchange(phase, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
 }
 
 /// Logs (rate-limited) a frame that stayed unsplit because the previous
@@ -4239,6 +4531,23 @@ fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize, threads: 
             }
         }
 
+        // Waking a wave's workers after its sentinels: the wait hook makes
+        // the wakes the wave lock holds back, so without it none is held
+        // (`DEFER_WAKE_READY`).
+        if lpt_wave_ok && subrender_defer_wake_enabled() {
+            let placed = verify_byte_checks(base, &DEFER_WAKE_CHECKS)
+                .and_then(|()| install_sites(base, &[(SITE_WAVE_WAIT, call(lpt_wave_wait as *const () as usize))]));
+            match placed {
+                Ok(()) => {
+                    DEFER_WAKE_READY.store(true, Ordering::Release);
+                    tracing::info!("subrender wake: a wave's workers wake after its sentinels (LARP_SUBRENDER_DEFER_WAKE)");
+                }
+                Err(e) => tracing::warn!("subrender wake: not deferred, workers wake under the queue lock as before: {e}"),
+            }
+        } else if subrender_defer_wake_enabled() {
+            tracing::warn!("subrender wake: wave hooks missing, workers wake as the title wakes them");
+        }
+
         // 3. Phase splitting prerequisites: `run_phases` detour, `lpt_exec_task`
         //    hook, known title TLS index, and byte-verified `safe_free_phase`.
         let splits_eligible = exec_ok && tls_ok && RUN_PHASES.load(Ordering::Acquire) != 0;
@@ -4350,8 +4659,9 @@ fn install_lpt_scheduler(blake3_hex: &str, s: &Subrender, base: usize, threads: 
         }
 
         tracing::info!(
-            "subrender LPT: mode={mode:?} wave_lpt={lpt_wave_ok} dyn_pop={} workers={threads} lighting_boost={want_light_boost} rt_p78_boost={want_rt_boost}",
+            "subrender LPT: mode={mode:?} wave_lpt={lpt_wave_ok} dyn_pop={} workers={threads} lighting_boost={want_light_boost} rt_p78_boost={want_rt_boost} defer_wake={}",
             CREDIT_HOOKS_READY.load(Ordering::Relaxed) && lpt_dynamic_pop_enabled(),
+            DEFER_WAKE_READY.load(Ordering::Relaxed),
         );
     }
 }
@@ -4662,12 +4972,75 @@ fn asked(most: usize) -> Option<usize> {
     resolve_workers(std::env::var("LARP_SUBRENDER_WORKERS").ok().as_deref(), most, logical)
 }
 
+// Frame batch pool expansion and empty-take recovery for the verified title
+// build, adapted from VODKA's batch_contexts and frame_batch_take work.
+const FRAME_BATCH_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+const FRAME_BATCH_CALL_RVA: usize = 0x5ad_a160;
+const FRAME_BATCH_CALL_ORIGINAL: [u8; 5] = [0xe8, 0xdb, 0x4d, 0x5f, 0xff];
+const FRAME_BATCH_POOL_RVA: usize = 0x50c_ef40;
+static FRAME_BATCH_LOOKUP: AtomicUsize = AtomicUsize::new(0);
+
+fn batch_pool_count(count: u32, raw: Option<&str>) -> u32 {
+    // The known title requests three. Preserve the original safety bounds
+    // for unexpected lookup results, including a missing pool (zero).
+    if let Some(size) = raw
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|n| (3..=32).contains(n))
+        && count != 0
+    {
+        return count.max(size);
+    }
+    // About 38.5 KB each. Limit growth to 4096 contexts without ever shrinking the pool.
+    count.saturating_mul(4).min(4096).max(count)
+}
+
+extern "system" fn batch_count(table: usize, buckets: u32, pool: u32, default: u32) -> u32 {
+    // SAFETY: frame_batch_support publishes the original target with this ABI before redirecting the call.
+    let lookup: extern "system" fn(usize, u32, u32, u32) -> u32 =
+        unsafe { std::mem::transmute(FRAME_BATCH_LOOKUP.load(Ordering::Acquire)) };
+    let original = lookup(table, buckets, pool, default);
+    let raw = std::env::var("LARP_FRAME_BATCH_POOL").ok();
+    if let Some(value) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && value.parse::<u32>().ok().filter(|n| (3..=32).contains(n)).is_none()
+    {
+        tracing::warn!(raw = value, "ignoring invalid LARP_FRAME_BATCH_POOL (expected integer 3..=32)");
+    }
+    let contexts = batch_pool_count(original, raw.as_deref());
+    tracing::info!(original, contexts, "frame batch pool size");
+    contexts
+}
+
+/// Enables empty-take recovery and grows the verified title's frame batch pool.
+fn frame_batch_support(blake3_hex: &str, base: usize) {
+    let recovery = std::env::var("LARP_FRAME_BATCH_RECOVERY").ok();
+    let recovery_on = recovery.as_deref().map(str::trim) != Some("0");
+    let take = larp_loader::enable_frame_batch_take(blake3_hex, if recovery_on { base } else { 0 });
+    if !recovery_on {
+        tracing::info!("frame batch take recovery disabled");
+    } else if take.is_some() {
+        tracing::info!("frame batch take recovery enabled");
+    } else if blake3_hex == FRAME_BATCH_BUILD {
+        tracing::warn!("frame batch take recovery unavailable for this title image");
+    }
+    if blake3_hex != FRAME_BATCH_BUILD || base == 0 {
+        return;
+    }
+    FRAME_BATCH_LOOKUP.store(base + FRAME_BATCH_POOL_RVA, Ordering::Release);
+    // SAFETY: the mapped verified build and original call bytes identify the lookup.
+    if let Err(error) = unsafe {
+        larp_loader::call_site(base + FRAME_BATCH_CALL_RVA, &FRAME_BATCH_CALL_ORIGINAL, batch_count as *const () as usize)
+    } {
+        tracing::warn!(%error, "frame batch pool expansion unavailable");
+    }
+}
+
 /// Gives the title in the image at `base` the recording threads
 /// [`asked`] says, if it is a build we have the table
 /// for. Call before any other hook is placed (a detour's moved
 /// instructions would keep an address this aims elsewhere) and before the
 /// title runs.
 pub fn recording_threads(blake3_hex: &str, base: usize) {
+    frame_batch_support(blake3_hex, base);
     let Some(s) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.subrender) else {
         tracing::warn!("hook: none for this build (recording threads); the title keeps its {BUILT}");
         return;

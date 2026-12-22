@@ -2627,7 +2627,7 @@ struct Store {
     tick: u64,
     kept_bytes: u64,
     /// Names selected by the Core World Texture Prewarm Manifest. These
-    /// kept textures are pinned up to `core_cap` bytes (35% of live VRAM).
+    /// kept textures are pinned up to `core_cap` bytes.
     core_names: HashSet<Name>,
     core_cap: u64,
     core_bytes: u64,

@@ -144,9 +144,8 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
 
 #[tauri::command]
 async fn hardware_info(config: Option<Config>) -> Reply<hardware::Hardware> {
-    let paths = config.map(|c| c.paths);
-    async_runtime::spawn_blocking(move || match paths {
-        Some(paths) => hardware::detect_with_paths(Some(&paths.game_dir), Some(&paths.cache_dir)),
+    async_runtime::spawn_blocking(move || match config {
+        Some(config) => hardware::for_config(&config),
         None => hardware::detect(),
     })
     .await
@@ -843,7 +842,9 @@ async fn home_tree(state: State<'_, Launcher>, config: Config) -> Reply<home::Ho
 async fn rescan_home(state: State<'_, Launcher>, config: Config) -> Reply<home::HomeTree> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-        let mut tree = home_tree_for(&state, &config);
+        // rescan() refreshes the counts while it indexes, so start from paths
+        // instead of scanning the whole tree twice.
+        let mut tree = home::tree_paths(&config, &state.base, &home::runtimes_dir(&state.base));
         reply(home::rescan(&mut tree))?;
         Ok(tree)
     })
@@ -858,7 +859,7 @@ fn open_home_folder(
     folder: String,
 ) -> Reply<()> {
     reply((|| {
-        let tree = home_tree_for(&state, &config);
+        let tree = home::tree_paths(&config, &state.base, &home::runtimes_dir(&state.base));
         let path = match folder.as_str() {
             "root" => tree.root,
             "cache" => tree.cache,

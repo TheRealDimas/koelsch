@@ -16,7 +16,11 @@ use crate::object::{
     guid,
 };
 
+mod idle;
 mod texture_at_cache;
+
+#[allow(unused_imports)]
+pub(crate) use idle::{idle_low, residency_tick};
 
 /// The interfaces every device child also answers for.
 pub(crate) const PAGEABLE_IIDS: [Iid; 3] = [
@@ -1120,6 +1124,11 @@ struct Resource {
 /// lists that name it).
 pub(crate) struct HostTexture {
     pub(crate) texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    // Only committed read-only title textures may receive a priority hint.
+    idle_ok: bool,
+    drawn: std::sync::atomic::AtomicU64,
+    noted: std::sync::atomic::AtomicBool,
+    low: std::sync::atomic::AtomicBool,
     /// For a title texture's host copy: the layout the title's barriers in
     /// the lists submitted so far left each subresource in, as the host
     /// has it (`crate::barriers`; applied as each list is submitted,
@@ -1439,6 +1448,11 @@ fn textures() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<usize
     TEXTURES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Streaming cleanup hook called once per frame. KOELSCH keeps placed
+/// textures for the whole run, so there is no fence-pinned eviction queue to
+/// drain here.
+pub(crate) fn reap_evicted_held_tick() {}
+
 /// The title textures the host renders to or writes (targets, depth,
 /// unordered access), by the address of their memory: what a view the
 /// title places in that memory in another format shows ([`alias_of`]). A
@@ -1664,7 +1678,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         Backing::Address(at) if !r.host.placed.load(Relaxed) => at as usize,
         _ => 0,
     };
-    let Some((texture, casts)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None) else {
+    let Some((texture, casts, committed)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None) else {
         r.host.refused.store(true, Relaxed);
         return None;
     };
@@ -1693,6 +1707,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         );
     }
     let mut host = HostTexture::new(texture, layout);
+    host.idle_ok = idle::eligible(committed, host.flags, host.rest);
     host.filled = fills(&r.desc);
     if !casts.is_empty() {
         use crate::formatviews::{N, add};
@@ -1987,6 +2002,10 @@ impl HostTexture {
             texture,
             bytes,
             flags: desc.Flags.0 as u32,
+            idle_ok: false,
+            drawn: std::sync::atomic::AtomicU64::new(0),
+            noted: std::sync::atomic::AtomicBool::new(false),
+            low: std::sync::atomic::AtomicBool::new(false),
             filled: false,
             fed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
@@ -2187,7 +2206,9 @@ pub(crate) fn host_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {
     if this.is_null() {
         return None;
     }
-    hosted(this, true).map(|made| made.0)
+    let made = hosted(this, true)?;
+    made.0.note_drawn();
+    Some(made.0)
 }
 
 /// Keeps a title texture referenced until dropped.
@@ -2226,7 +2247,9 @@ pub(crate) fn host_side(this: This) -> Option<Made> {
     if this.is_null() {
         return None;
     }
-    hosted(this, true)
+    let made = hosted(this, true)?;
+    made.0.note_drawn();
+    Some(made)
 }
 
 /// Whether the host wrote texture `this` by a copy or resolve
@@ -2320,7 +2343,7 @@ fn host_texture(
     title: Option<&[u32]>,
     at: usize,
     placed_bytes: Option<&mut u64>,
-) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Box<[u32]>)> {
+) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Box<[u32]>, bool)> {
     // (The description it is made with: [`host_desc`].)
     use windows::Win32::Graphics::Direct3D12::*;
     if desc.dimension == BUFFER {
@@ -2377,7 +2400,7 @@ fn host_texture(
         if let Some(out) = placed_bytes {
             *out = bytes;
         }
-        return Some((texture, Box::default()));
+        return Some((texture, Box::default(), false));
     };
     let device = host.device10()?;
     let mut casts = crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title);
@@ -2533,12 +2556,15 @@ fn host_texture(
     match made {
         Ok(Some(t)) => {
             // (One placed in the alias pool's heap is counted with the heap.)
-            if !pooled.get() {
+            // Only CreateCommittedResource3 gives this resource its own
+            // pageable allocation. Placed and tiled resources share a heap.
+            let committed = !pooled.get();
+            if committed {
                 crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t);
             }
             name(&t, !casts.is_empty());
             crate::host::note_texture(what, &t);
-            Some((t, casts.into_boxed_slice()))
+            Some((t, casts.into_boxed_slice(), committed))
         }
         made => {
             tracing::warn!(error = ?made.err(), desc = ?d, layout = state, "no host texture");
@@ -3198,7 +3224,7 @@ pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<(windows::Win32::G
     // SAFETY: 56 bytes in the description's layout.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
     let mut bytes = 0;
-    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0, Some(&mut bytes)).map(|(t, _)| (t, bytes))
+    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0, Some(&mut bytes)).map(|(t, _, _)| (t, bytes))
 }
 
 /// Textures the title placed in its own memory and views without a
@@ -3478,10 +3504,34 @@ extern "system" fn map(this: This, _sub: u32, read: *const c_void, out: *mut *mu
 /// A texture's Unmap after a lock that may have written it is the title's
 /// statement that its memory holds new contents (`crate::texevents`); the
 /// written range is not used (the title passes none for textures).
-extern "system" fn unmap(this: This, _sub: u32, _written: *const c_void) {
-    if resource(this).desc.dimension != BUFFER && !matches!(resource(this).backing, Backing::Handle(_)) {
-        crate::texevents::object_unmapped(this);
+/// A buffer's written range is bridged into the 4 KiB dirty tracker, so the
+/// write watch only scans pages without an explicit hook later.
+extern "system" fn unmap(this: This, _sub: u32, written: *const c_void) {
+    let r = resource(this);
+    if r.desc.dimension != BUFFER {
+        if !matches!(r.backing, Backing::Handle(_)) {
+            crate::texevents::object_unmapped(this);
+        }
+        return;
     }
+    if matches!(r.backing, Backing::Handle(_)) || r.desc.width == 0 {
+        return;
+    }
+    let size = r.desc.width as usize;
+    let base = r.data() as usize;
+    let (at, len) = if written.is_null() {
+        (base, size)
+    } else {
+        // SAFETY: the title passes room for a D3D12_RANGE when non-null.
+        let range = unsafe { written.cast::<windows::Win32::Graphics::Direct3D12::D3D12_RANGE>().read() };
+        let begin = range.Begin.min(size);
+        let end = range.End.min(size);
+        if begin >= end {
+            return;
+        }
+        (base.saturating_add(begin), end - begin)
+    };
+    crate::watch::explicit_written(at, len);
 }
 extern "system" fn resource_desc(this: This, out: *mut ResourceDesc) {
     if !out.is_null() {

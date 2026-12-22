@@ -45,6 +45,27 @@ test('System puts failures first, keeps info visible and collapses only successf
   assert.match(s.renderHardware(), /Not reported/)
 })
 
+test('System shows a graphics adapter selector only when more than one adapter has an id', () => {
+  const s = fixture()
+  s.config.preferredGpu = '10de:2786:NVIDIA GeForce RTX 4070'
+  s.hardware.gpu = 'NVIDIA GeForce RTX 4070'
+  s.hardware.vramBytes = 12 * 2 ** 30
+  s.hardware.gpuId = '10de:2786:NVIDIA GeForce RTX 4070'
+  s.hardware.additionalAdapters = [
+    { id: '1002:164e:AMD Radeon(TM) Graphics', gpu: 'AMD Radeon(TM) Graphics', vramBytes: 512 * 2 ** 20 },
+  ]
+  const html = s.renderHardware()
+  assert.match(html, /Graphics adapter[^]*Choose which GPU the game uses[^]*data-preferred-gpu="1"[^]*Automatic[^]*value="10de:2786:NVIDIA GeForce RTX 4070" selected[^]*value="1002:164e:AMD Radeon\(TM\) Graphics"/)
+  s.config.preferredGpu = '0000:0000:Removed GPU'
+  assert.match(s.renderHardware(), /<option value="" selected>Automatic<\/option>/)
+  s.config.preferredGpu = '10de:2786:NVIDIA GeForce RTX 4070'
+  s.hardware.additionalAdapters = []
+  assert.doesNotMatch(s.renderHardware(), /data-preferred-gpu|Graphics adapter/)
+  s.hardware.gpuId = undefined
+  s.hardware.additionalAdapters = [{ id: '1002:164e:AMD Radeon(TM) Graphics', gpu: 'AMD Radeon(TM) Graphics', vramBytes: 0 }]
+  assert.doesNotMatch(s.renderHardware(), /data-preferred-gpu|Graphics adapter/)
+})
+
 test('System shows the preferred adapter driver even without an NVIDIA setup check', () => {
   const s = fixture()
   s.hardware.driverVersion = '32.0.15.7242 (NVIDIA 572.42)'

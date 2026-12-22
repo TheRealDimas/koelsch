@@ -117,6 +117,13 @@ static SUB_JOURNALS: [RwLock<BTreeMap<usize, (u64, u64, u16)>>; JOURNAL_SHARDS] 
 /// `journal_record_and_read_marked()` updating `JOURNALS`, per journal shard.
 static PENDING_JOURNAL_NOTES: [AtomicUsize; JOURNAL_SHARDS] =
     [const { AtomicUsize::new(0) }; JOURNAL_SHARDS];
+/// Pages recorded by explicit hooks (buffer Unmap, title copies) since their
+/// last GPU-use scan: `(write asking, previous asking, mask_4k)` per page,
+/// sharded like [`JOURNALS`]. Explicit pages skip the kernel scan on first
+/// use; untracked pages are scanned lazily then.
+static EXPLICIT_DIRTY: [RwLock<BTreeMap<usize, (u64, u64, u16)>>; JOURNAL_SHARDS] =
+    [const { RwLock::new(BTreeMap::new()) }; JOURNAL_SHARDS];
+static EXPLICIT_PENDING: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether refreshes of stale write-watched pages copy only the 4 KiB sub-pages
 /// reported by `GetWriteWatch` (`LARP_DIRTY_4K=0` disables; on by default).
@@ -427,6 +434,17 @@ fn journal_clear_range(first: usize, last: usize) {
                 sub.remove(&p);
             }
         }
+        let removed = {
+            let mut explicit = EXPLICIT_DIRTY[shard].write().unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<usize> = explicit.range(lo..hi).map(|(&p, _)| p).collect();
+            for &p in &keys {
+                explicit.remove(&p);
+            }
+            keys.len()
+        };
+        if removed > 0 {
+            EXPLICIT_PENDING.fetch_sub(removed, Ordering::AcqRel);
+        }
     }
 }
 
@@ -727,10 +745,141 @@ pub(crate) fn ask_once_end() {
     ahead.ranges.clear();
 }
 
+fn explicit_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::enabled_by_default("LARP_WATCH_HOOKS"))
+}
+
+/// 4 KiB sub-page bits of `[at, end)` inside one 64 KiB `page`.
+fn explicit_page_mask(at: usize, end: usize, page: usize) -> u16 {
+    let base = page * PAGE;
+    let lo = at.max(base);
+    let hi = end.min(base + PAGE);
+    if lo >= hi {
+        return 0;
+    }
+    let first = (lo - base) / KERNEL_PAGE;
+    let last = ((hi - base - 1) / KERNEL_PAGE).min(PAGE / KERNEL_PAGE - 1);
+    let width = last - first + 1;
+    if width >= PAGE / KERNEL_PAGE {
+        u16::MAX
+    } else {
+        (((1u32 << (last + 1)) - 1) ^ ((1u32 << first) - 1)) as u16
+    }
+}
+
+/// Records an explicit CPU-write range from a buffer Unmap or title copy into
+/// the 4 KiB dirty tracker. The journal is updated at once, but the range is
+/// not scanned until the first GPU use (`writes_marked_into`).
+pub(crate) fn explicit_written(at: usize, len: usize) {
+    if len == 0 || !explicit_enabled() {
+        return;
+    }
+    let end = at.saturating_add(len);
+    if end <= at {
+        return;
+    }
+    // Keep manual write notes ordered with kernel resets on the same pages.
+    let _ww = lock_write_watch(at, end);
+    let now = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
+    {
+        let mut ahead = AHEAD.write().unwrap_or_else(|e| e.into_inner());
+        if ahead.kept {
+            ahead.asked = now;
+        }
+    }
+    let (first, last) = (at / PAGE, end.div_ceil(PAGE));
+    let d4k = dirty4k();
+    let s0 = first >> JOURNAL_PAGE_STRIPE_SHIFT;
+    let s1 = (last - 1) >> JOURNAL_PAGE_STRIPE_SHIFT;
+    let mut added = 0usize;
+    for stripe in s0..=s1 {
+        let lo = first.max(stripe << JOURNAL_PAGE_STRIPE_SHIFT);
+        let hi = last.min((stripe + 1) << JOURNAL_PAGE_STRIPE_SHIFT);
+        let shard = stripe & (JOURNAL_SHARDS - 1);
+        let mut prevs: Vec<(usize, u64)> = Vec::with_capacity(hi - lo);
+        {
+            let mut j = journal_shard_write(shard);
+            for page in lo..hi {
+                let before = j.insert(page, now).unwrap_or(0);
+                prevs.push((page, before));
+            }
+        }
+        bump_region_epochs(lo * PAGE, hi * PAGE);
+        let mut explicit = EXPLICIT_DIRTY[shard].write().unwrap_or_else(|e| e.into_inner());
+        let mut sub = d4k.then(|| SUB_JOURNALS[shard].write().unwrap_or_else(|e| e.into_inner()));
+        for (page, before) in prevs {
+            let mask = if d4k { explicit_page_mask(at, end, page) } else { u16::MAX };
+            let (prev, merged, present) = match explicit.get(&page) {
+                Some(&(_, old_prev, old_mask)) => (old_prev.min(before), old_mask | mask, true),
+                None => (before, mask, false),
+            };
+            if !present {
+                added += 1;
+            }
+            explicit.insert(page, (now, prev, merged));
+            if let Some(sub) = sub.as_deref_mut() {
+                let entry = sub.entry(page).or_insert((now, prev, merged));
+                if entry.0 == now {
+                    entry.1 = entry.1.min(prev);
+                    entry.2 |= merged;
+                } else {
+                    *entry = (now, prev, merged);
+                }
+            }
+        }
+    }
+    if added > 0 {
+        EXPLICIT_PENDING.fetch_add(added, Ordering::AcqRel);
+    }
+}
+
+/// Takes explicit page entries in `[first, last)`. Returns only fully covered
+/// pages (mask `u16::MAX`); partial pages are left to the kernel scan so a
+/// direct write outside the explicit 4 KiB range is never missed.
+fn take_explicit_range(first: usize, last: usize) -> Vec<usize> {
+    if first >= last || EXPLICIT_PENDING.load(Ordering::Acquire) == 0 {
+        return Vec::new();
+    }
+    let s0 = first >> JOURNAL_PAGE_STRIPE_SHIFT;
+    let s1 = (last - 1) >> JOURNAL_PAGE_STRIPE_SHIFT;
+    let mut full = Vec::new();
+    for stripe in s0..=s1 {
+        let lo = first.max(stripe << JOURNAL_PAGE_STRIPE_SHIFT);
+        let hi = last.min((stripe + 1) << JOURNAL_PAGE_STRIPE_SHIFT);
+        let shard = stripe & (JOURNAL_SHARDS - 1);
+        let (removed, covered): (usize, Vec<usize>) = {
+            let mut explicit = EXPLICIT_DIRTY[shard].write().unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<(usize, bool)> = explicit
+                .range(lo..hi)
+                .map(|(&p, &(_, _, mask))| (p, mask == u16::MAX))
+                .collect();
+            let mut covered = Vec::new();
+            for &(p, whole) in &keys {
+                explicit.remove(&p);
+                if whole {
+                    covered.push(p);
+                }
+            }
+            (keys.len(), covered)
+        };
+        if removed > 0 {
+            EXPLICIT_PENDING.fetch_sub(removed, Ordering::AcqRel);
+        }
+        full.extend(covered);
+    }
+    full.sort_unstable();
+    full
+}
+
 /// We wrote title memory `[at, at + len)` while a submission's one asking
 /// stands (the title's buffer copies, done at submission): its pages count
 /// as written after that asking, so the refreshes that follow copy them.
 pub(crate) fn wrote(at: usize, len: usize) {
+    if explicit_enabled() {
+        explicit_written(at, len);
+        return;
+    }
     if !kept() || len == 0 {
         return;
     }
@@ -984,15 +1133,16 @@ fn writes_marked_into(
     }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let (bfirst, blast) = (first * PAGE / BLOCK, (last * PAGE).div_ceil(BLOCK));
+    let no_explicit = EXPLICIT_PENDING.load(Ordering::Acquire) == 0;
     // Lock-free fast path for known clean published guarded view spans.
-    if guarded && light_refresh() && PUBLISHED.all(bfirst, blast) {
+    if no_explicit && guarded && light_refresh() && PUBLISHED.all(bfirst, blast) {
         let now = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
         journal_read_range_into(first, last, marks, out);
         return Some(now);
     }
     // Fast read-only path: when asked ahead for the submission, parallel
     // refresh threads share the journal without serializing on write-watch locks.
-    if AHEAD_ACTIVE.load(Ordering::Acquire) && first < last {
+    if no_explicit && AHEAD_ACTIVE.load(Ordering::Acquire) && first < last {
         let ahead = AHEAD.read().unwrap_or_else(|e| e.into_inner());
         if ahead_contains(&ahead.ranges, first, last) {
             let asked = ahead.asked;
@@ -1009,6 +1159,11 @@ fn writes_marked_into(
         return Some(now);
     }
     let ww = lock_write_watch(first * PAGE, last * PAGE);
+    let explicit = if EXPLICIT_PENDING.load(Ordering::Acquire) != 0 {
+        take_explicit_range(first, last)
+    } else {
+        Vec::new()
+    };
     if AHEAD_ACTIVE.load(Ordering::Acquire) && first < last {
         let ahead = AHEAD.read().unwrap_or_else(|e| e.into_inner());
         if ahead_contains(&ahead.ranges, first, last) {
@@ -1018,6 +1173,50 @@ fn writes_marked_into(
             journal_read_range_into(first, last, marks, out);
             return Some(asked);
         }
+    }
+    if !explicit.is_empty() {
+        let mut kernel_pages: Vec<(usize, u16)> = Vec::new();
+        let mut failed = false;
+        let mut next = first;
+        for &page in &explicit {
+            if next < page {
+                match query_write_watch_locked(next, page, 1) {
+                    Some(found) => kernel_pages.extend(found),
+                    None => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            next = page + 1;
+        }
+        if !failed && next < last {
+            match query_write_watch_locked(next, last, 1) {
+                Some(found) => kernel_pages.extend(found),
+                None => failed = true,
+            }
+        }
+        if failed {
+            drop(ww);
+            if !guarded {
+                return None;
+            }
+            let (now, fresh) = writes_guarded_marked(start, end, marks)?;
+            out.extend(fresh);
+            return Some(now);
+        }
+        #[cfg(feature = "diagnostics")]
+        calls::covered(first, last, start, end);
+        let now = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
+        if kernel_pages.is_empty() {
+            drop(ww);
+            journal_read_range_into(first, last, marks, out);
+            return Some(now);
+        }
+        let fresh = journal_record_and_read_marked(&kernel_pages, now, first, last, true, marks);
+        out.extend(fresh);
+        drop(ww);
+        return Some(now);
     }
     let Some(pages) = query_write_watch_locked(first, last, 1) else {
         drop(ww);
@@ -1115,6 +1314,10 @@ pub(crate) fn writes_guarded_marked(
     }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let (bfirst, blast) = (first * PAGE / BLOCK, (last * PAGE).div_ceil(BLOCK));
+    if EXPLICIT_PENDING.load(Ordering::Acquire) != 0 {
+        let _ww = lock_write_watch(start, end);
+        let _ = take_explicit_range(first, last);
+    }
     if light_refresh() && PUBLISHED.all(bfirst, blast) {
         let now = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
         return Some((now, journal_read_range_marked(first, last, marks)));
@@ -4365,5 +4568,82 @@ mod watch_tests {
             AHEAD_ACTIVE.store(prev.3, Ordering::Release);
         }
         journal_clear_range(first, last);
+    }
+
+    #[test]
+    fn explicit_dirty_records_4k_mask_and_keeps_partial_pages_for_kernel_scan() {
+        let _guard = WATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let page = 0x50_0000usize;
+        journal_clear_range(page, page + 1);
+
+        let at = page * PAGE + 4096 + 100;
+        explicit_written(at, 5000);
+        let entries = journal_read_range(page, page + 1);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, page);
+        let subs = subpages(page * PAGE, (page + 1) * PAGE);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].0, page);
+        assert_eq!(subs[0].1, entries[0].1);
+        assert_eq!(subs[0].3, 0b110);
+
+        // A second explicit range in the same page merges its 4 KiB mask.
+        explicit_written(page * PAGE + 8 * 4096 + 17, 64);
+        let subs = subpages(page * PAGE, (page + 1) * PAGE);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].3, 0b110 | (1 << 8));
+
+        // A partial page is not skipped: the kernel scan still runs for it.
+        assert!(take_explicit_range(page, page + 1).is_empty());
+        assert!(take_explicit_range(page, page + 1).is_empty());
+        assert_eq!(EXPLICIT_PENDING.load(Ordering::Acquire), 0);
+
+        // A kernel report for the same page merges the direct-write subpage
+        // with the explicit range instead of keeping a stale partial mask.
+        let now = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = journal_record_and_read_marked(&[(page, 0b1110)], now, page, page + 1, true, None);
+        let entries = journal_read_range(page, page + 1);
+        assert_eq!(entries[0].1, now);
+        let subs = subpages(page * PAGE, (page + 1) * PAGE);
+        assert_eq!(subs[0].1, now);
+        assert_eq!(subs[0].3, 0b1110);
+
+        journal_clear_range(page, page + 1);
+    }
+
+    #[test]
+    fn full_page_explicit_range_is_skipped_once() {
+        let _guard = WATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let page = 0x52_0000usize;
+        journal_clear_range(page, page + 1);
+        explicit_written(page * PAGE, PAGE);
+        let subs = subpages(page * PAGE, (page + 1) * PAGE);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].3, u16::MAX);
+        assert_eq!(take_explicit_range(page, page + 1), vec![page]);
+        assert!(take_explicit_range(page, page + 1).is_empty());
+        assert_eq!(EXPLICIT_PENDING.load(Ordering::Acquire), 0);
+        journal_clear_range(page, page + 1);
+    }
+
+    #[test]
+    fn copy_hook_bridges_the_same_explicit_tracker() {
+        let _guard = WATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let page = 0x51_0000usize;
+        journal_clear_range(page, page + 1);
+        if explicit_enabled() {
+            wrote(page * PAGE + 6 * 4096, 8192);
+            let subs = subpages(page * PAGE, (page + 1) * PAGE);
+            assert_eq!(subs.len(), 1);
+            assert_eq!(subs[0].0, page);
+            assert_eq!(subs[0].3, (1 << 6) | (1 << 7));
+            assert!(take_explicit_range(page, page + 1).is_empty());
+
+            wrote(page * PAGE, PAGE);
+            let subs = subpages(page * PAGE, (page + 1) * PAGE);
+            assert_eq!(subs[0].3, u16::MAX);
+            assert_eq!(take_explicit_range(page, page + 1), vec![page]);
+        }
+        journal_clear_range(page, page + 1);
     }
 }

@@ -109,6 +109,29 @@ fn action(config: &Config, root: &Path, kind: Kind, translate: bool) -> Command 
 }
 
 #[test]
+fn selected_gpu_is_exported_for_play_and_shader_preparation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut config = fixture(root);
+    config.preferred_gpu = Some("10de:2786:NVIDIA GeForce RTX 4070".into());
+    for kind in [Kind::Play, Kind::Shaders] {
+        let child = action(&config, root, kind, false);
+        let value = child
+            .get_envs()
+            .find(|(key, _)| key.eq_ignore_ascii_case("LARP_GPU_ID"))
+            .and_then(|(_, value)| value.map(|value| value.to_str().unwrap().to_owned()));
+        assert_eq!(value.as_deref(), Some("10de:2786:NVIDIA GeForce RTX 4070"));
+    }
+    config.preferred_gpu = None;
+    let child = action(&config, root, Kind::Play, false);
+    assert!(
+        child
+            .get_envs()
+            .all(|(key, _)| !key.eq_ignore_ascii_case("LARP_GPU_ID"))
+    );
+}
+
+#[test]
 fn cpu_policy_env_is_explicit_after_hardware_defaults_apply() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -684,7 +707,7 @@ fn nvidia_switches_change_play_env_and_clear_on_other_vendors() {
 
 // Independent snapshot, including launch settings supplied by the shared title schema.
 const MANAGED: &str = "
-    LOG GAME_DIR CACHE_DIR SHADER_REPLACE DATA_DIR DLSS_PATH FSR_PATH AMD_FIDELITYFX_PATH AMD_ANTILAG2_PATH AMD_AGS_PATH
+    LOG GPU_ID GAME_DIR CACHE_DIR SHADER_REPLACE DATA_DIR DLSS_PATH FSR_PATH AMD_FIDELITYFX_PATH AMD_ANTILAG2_PATH AMD_AGS_PATH
     AMD_FSR_FG AMD_ANTILAG2 AMD_RAY_DENOISER_VRS AMD_AGS_WAVE64 AMD_AGS_DEPTH_BOUNDS_SAM AMD_RGD_DIAGNOSTICS
     INTEL_XESS INTEL_XESS_MFG INTEL_XELL INTEL_IGCL_REBAR INTEL_WAVE_SIMD INTEL_VRS_TIER2 INTEL_DSTORAGE_XE
     AMD_X3D_PINNING AMD_AVX512 INTEL_HYBRID_ISOLATION CPU_BOOST_TIMER_LOCK
@@ -697,7 +720,7 @@ const MANAGED: &str = "
     WEATHER_FIX RAIN_FIX DS_TRIGGERS DS_HAPTICS DS_TRIGGER_STRENGTH DS_LIGHTBAR MIP_BIAS
     KEPT_MIPS_MB DSTORAGE_CACHE_GB RESOLUTION DISPLAY_MODE HDR HDR_PAPER_WHITE FRAME_RATE UPSCALER
     UPSCALER_SCALE SHARPENING SHARPENER RR FRAME_GENERATION FRAME_GENERATOR REFLEX
-    HANDHELD HANDHELD_PROFILE PREWARM_VRAM_PERCENT PREWARM_RAM_STAGING
+    HANDHELD HANDHELD_PROFILE
     FRAME_WARP_MAX_DEG TEXTURE_DETAIL DEPTH_OF_FIELD FIRST_PERSON VIGNETTE AIM_VIGNETTE DARK_EDGES
     HEAT_HAZE DRAW_SCALE CROWD_DENSITY TRAFFIC_DENSITY PANEL_SCALE";
 

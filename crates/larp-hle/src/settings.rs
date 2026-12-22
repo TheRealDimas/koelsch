@@ -64,7 +64,8 @@ struct Opt {
     /// them (read at its first apply for every option).
     title: Option<f64>,
     /// The environment's value, when a variable fixes the option: its text
-    /// and the number.
+    /// and the number. NVIDIA RTX switches and mapped placement leave this
+    /// empty: their variable sets the default, and F10 can change them.
     env: Option<(String, f64)>,
 }
 
@@ -242,18 +243,17 @@ fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
 }
 
 fn parse_frame_rate_env(text: &str) -> Option<f64> {
-    text.trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|r| (1..=1000).contains(r))
-        .map(f64::from)
+    let t = text.trim();
+    if t.eq_ignore_ascii_case("unlimited") {
+        return Some(0.0);
+    }
+    let rate = t.parse::<u32>().ok()?;
+    (rate <= 1000).then_some(f64::from(rate))
 }
 
-/// The environment's value for `s`, if a variable fixes it.
-fn env(s: &Setting) -> Option<(String, f64)> {
-    let var = s.env?;
-    let text = std::env::var(var).ok()?;
-    let value = match s.target {
+/// Parses the environment's text for `s` as one of its values.
+fn env_value(s: &Setting, text: &str) -> Option<f64> {
+    match s.target {
         Target::UpscalerScale => text
             .trim()
             .parse::<f64>()
@@ -318,6 +318,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                 _ => None,
             }
         }
+        // `LARP_PLACE_MOVE` sets the default, with the same words as
+        // `larp_gpu::enabled_by_default`: only `0` and `off` turn it off.
+        Target::MappedPlacement => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" => Some(0.0),
+            "1" | "on" => Some(1.0),
+            _ => None,
+        },
         Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
             "windowed" | "window" | "0" => Some(0.0),
             "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" | "1" => {
@@ -325,10 +332,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
             _ => None,
         },
-        // NVIDIA RTX switches: the launcher's values or a raw override win
-        // over this file. Async Queue Priority is `env: None` and lets the
-        // F10/file choice override `LARP_ASYNC_PRIORITY`. `LARP_AFTERMATH` is
-        // a folder path; any non-empty value asks for it.
+        // NVIDIA RTX switches: the launcher's variable is the default when
+        // the file leaves the switch at default; an explicit F10 or file
+        // choice overrides it. Async Queue Priority is `env: None` and has
+        // its own Default step that follows `LARP_ASYNC_PRIORITY`.
+        // `LARP_AFTERMATH` is a folder path; any non-empty value asks for it.
         Target::NvidiaSwitch(switch) => {
             let t = text.trim();
             if t.is_empty() {
@@ -357,15 +365,29 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "overlay_opacity" => parse_panel_scale_env(&text, 40, 100),
             _ => parse_panel_scale_env(&text, 75, 200),
         },
-        Target::HdrPaperWhite => larp_gpu::hdr::parse_paper_white(&text).map(f64::from),
-    };
-    match value {
-        Some(v) => Some((text.trim().to_owned(), v)),
+        Target::HdrPaperWhite => larp_gpu::hdr::parse_paper_white(text).map(f64::from),
+    }
+}
+
+/// The environment's value for `s`, if a variable fixes it.
+fn env(s: &Setting) -> Option<(String, f64)> {
+    let var = s.env?;
+    let text = std::env::var(var).ok()?;
+    match env_value(s, &text) {
+        Some(value) => Some((text.trim().to_owned(), value)),
         None => {
             tracing::warn!("settings: {var}={text} is not a value this option takes, not used");
             None
         }
     }
+}
+
+/// The launcher's default for an NVIDIA RTX switch, parsed the same way
+/// as the raw variable, without a warning for a value it does not take.
+fn env_default(s: &Setting) -> Option<f64> {
+    let var = s.env?;
+    let text = std::env::var(var).ok()?;
+    env_value(s, &text)
 }
 
 /// The frame cap the title runs at, for the performance advisor's
@@ -437,6 +459,7 @@ fn ours(def: &Setting, value: Option<f64>) {
         )),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::TextureStreamingSpeed => larp_gpu::texture_stream::ask(value),
+        Target::MappedPlacement => larp_gpu::cardmem::ask_place_move(value.map(|v| v != 0.0)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
@@ -554,6 +577,7 @@ fn ours_status(def: &Setting) -> String {
         Target::FirstPerson
         | Target::FirstPersonFov
         | Target::ScreenEffect(_)
+        | Target::MappedPlacement
         | Target::DrawScale
         | Target::PanelScale
         | Target::Field { .. }
@@ -693,7 +717,13 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
             running: None,
             queued: None,
             title: None,
-            env: env(def),
+            env: if def.env_is_default() {
+                // Read once so a bad launcher value still warns; it never pins the row.
+                let _ = env(def);
+                None
+            } else {
+                env(def)
+            },
         })
         .collect();
     for line in file.strays() {
@@ -976,6 +1006,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::TextureStreamingSpeed
+            | Target::MappedPlacement
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -1025,6 +1056,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::TextureStreamingSpeed
+            | Target::MappedPlacement
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -1812,9 +1844,12 @@ mod tests {
     }
 
     #[test]
-    fn frame_rate_override_requires_an_integer_from_1_to_1000() {
-        for text in ["0", "1001", "-1", "60.5", "invalid"] {
+    fn frame_rate_env_takes_1_to_1000_0_or_unlimited() {
+        for text in ["1001", "-1", "60.5", "invalid"] {
             assert_eq!(parse_frame_rate_env(text), None, "{text}");
+        }
+        for text in ["0", "unlimited", " UNLIMITED "] {
+            assert_eq!(parse_frame_rate_env(text), Some(0.0), "{text}");
         }
         assert_eq!(parse_frame_rate_env("1"), Some(1.0));
         assert_eq!(parse_frame_rate_env(" 120 "), Some(120.0));
@@ -1838,6 +1873,28 @@ mod tests {
         rate.running = parse(rate.def, "default").unwrap();
         assert_eq!(rate.written(), None);
         assert_eq!(rate.title, Some(40.0));
+    }
+
+    #[test]
+    fn frame_rate_file_and_env_accept_120_and_unlimited() {
+        let file = file::File::parse("[picture]\nframe_rate = 120\n");
+        let mut opts = options(Path::new("settings.ini"), &file);
+        let rate = opts.iter_mut().find(|o| o.def.key == "frame_rate").unwrap();
+        rate.env = None;
+        assert_eq!(rate.written(), Some(120.0));
+        let at_120 = rate.def.choices.iter().position(|c| c.text == "120").unwrap();
+        let unlimited = rate.def.choices.iter().position(|c| c.text == "unlimited").unwrap();
+        assert_eq!(parse(rate.def, "120"), Some(Some(at_120)));
+        assert_eq!(parse(rate.def, "unlimited"), Some(Some(unlimited)));
+        assert_eq!(parse(rate.def, "0"), Some(Some(unlimited)));
+        assert_eq!(env_value(rate.def, "120"), Some(120.0));
+        assert_eq!(env_value(rate.def, "unlimited"), Some(0.0));
+        let file = file::File::parse("[picture]\nframe_rate = unlimited\n");
+        let mut opts = options(Path::new("settings.ini"), &file);
+        let rate = opts.iter_mut().find(|o| o.def.key == "frame_rate").unwrap();
+        rate.env = None;
+        assert_eq!(rate.written(), Some(0.0));
+        assert_eq!(rate.running, Some(unlimited));
     }
 
     #[test]
@@ -2368,6 +2425,11 @@ mod tests {
         assert!(matches!(rtx_io.when, When::Start(_)));
         assert_eq!(rtx_io.env, Some("LARP_RTX_IO"));
         assert!(ours_status(rtx_io).contains("Guarded hook"));
+        let defaults = options(Path::new("settings.ini"), &file::File::parse(""));
+        for key in ["nvidia_ntc", "nvidia_rtx_io", "nvidia_rebar_heap_tuning", "nvidia_aftermath_diagnostics"] {
+            let opt = defaults.iter().find(|o| o.def.key == key).unwrap();
+            assert!(opt.env.is_none(), "{key} must stay editable in F10");
+        }
 
         let path = std::env::temp_dir().join(format!("larp-nvidia-f10-{}-{case}.ini", std::process::id()));
         let async_line = if case.starts_with("default-") {

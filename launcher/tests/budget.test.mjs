@@ -28,7 +28,7 @@ for (const c of cases) {
   test('Shared GPU case - ' + c.name, () => {
     const hw = { driverVersion: '1.0', gpu: c.gpu, arch: c.arch, vramBytes: c.gb * 2 ** 30 }
     const cfg = config(c.launch)
-    const observation = c.observed && { schema: 1, gpu: c.gpu, driverVersion: '1.0', windows: 3, medianBudgetMb: c.observed }
+    const observation = c.observed && { schema: 2, gpu: c.gpu, driverVersion: '1.0', windows: 3, medianBudgetMb: c.observed }
     const fit = evaluateConfigFit(hw, cfg, c.settings, observation)
     assert.deepEqual(fit, evaluateConfigFit(hw, cfg, c.settings, observation))
     assert.equal(fit.verdict, c.verdict, c.gpu)
@@ -90,7 +90,7 @@ test('Radeon estimates imported DLSS multi-frame settings as FSR 2x and preserve
       const fields = JSON.parse(fitSignature(hw, cfg, saved)).at(-1)
       assert.equal(fields.frameGenerator, 'dlss')
       assert.equal(fields.frameGeneration, multiplier)
-      const observed = { ...fields, schema: 1, gpu, driverVersion: hw.driverVersion, windows: 3 }
+      const observed = { ...fields, schema: 2, gpu, driverVersion: hw.driverVersion, windows: 3 }
       const fit = evaluateConfigFit(hw, cfg, saved, observed)
       assert.equal(fit.observed, observed)
       assert.equal(fit.estimated_gb, fsr.estimated_gb)
@@ -108,7 +108,7 @@ test('manual streaming estimates use pager Auto by physical size, available budg
     [8, 10000, true, 2730, 0], [8, 7201, true, 2405, 1],
   ]) {
     const hw = { ...ampere, gpu: 'RTX', driverVersion: '1', vramBytes: gb * 2 ** 30 }
-    const observation = { schema: 1, windows: 3, gpu: hw.gpu, driverVersion: '1', medianBudgetMb: budget }
+    const observation = { schema: 2, windows: 3, gpu: hw.gpu, driverVersion: '1', medianBudgetMb: budget }
     const cfg = config()
     if (linux) cfg.linux = { pins: {} }
     const auto = evaluateConfigFit(hw, cfg, {}, observation)
@@ -400,7 +400,7 @@ test('only a matching run narrows the range and reports pressure', () => {
   const bar = () => app.renderFitBar(app.currentFit())
   assert.match(bar(), /About 5\.2-5\.8 GB of ~7\.0 GB/)
   const fields = JSON.parse(fitSignature(app.hardware, app.config, {})).at(-1)
-  app.vramObserved = { ...fields, schema: 1, windows: 3, gpu: 'RTX 3070', driverVersion: '1.2',
+  app.vramObserved = { ...fields, schema: 2, windows: 3, gpu: 'RTX 3070', driverVersion: '1.2',
     peakUsedMb: 6144, medianBudgetMb: 6900, maxPressureLevel: 1, overTargetSamples: 1, totalSamples: 100 }
   assert.match(bar(), /About 5\.4-5\.7 GB of ~6\.7 GB/)
   assert.match(bar(), /Last run: 6\.0 GB peak of 6\.7 GB \(no memory slowdowns\)/)
@@ -750,7 +750,7 @@ test('handheld observations never attach to a desktop fit, but attach in Handhel
   const desktop = config()
   const fields = JSON.parse(fitSignature(hw, desktop, {})).at(-1)
   const observed = {
-    ...fields, handheld: true, schema: 1, windows: 3, gpu: 'RTX 3070', driverVersion: '1.2',
+    ...fields, handheld: true, schema: 2, windows: 3, gpu: 'RTX 3070', driverVersion: '1.2',
     peakUsedMb: 5000, medianBudgetMb: 5000, maxPressureLevel: 0, overTargetSamples: 0, totalSamples: 10,
   }
   const fit = evaluateConfigFit(hw, desktop, {}, observed)

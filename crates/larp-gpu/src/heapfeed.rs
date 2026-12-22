@@ -945,6 +945,7 @@ fn uploads_made(arena: bool, bytes: u64) {
 /// the run, so it is read where it is; a fault all the same goes to the
 /// kernel's read, and a range the kernel cannot read either is zeros.
 fn take(src: usize, dst: *mut u8, len: usize) {
+    crate::cardmem::transfers::up(src, len, crate::cardmem::transfers::Origin::FedHeap);
     if crate::safecopy::copy_known(src as *const u8, dst, len) {
         return;
     }

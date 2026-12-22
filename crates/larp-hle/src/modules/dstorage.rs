@@ -666,30 +666,64 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
     parallelism.max(1).min(memory_cap(ram_gib))
 }
 
-// On smaller CPUs a burst of ordinary reads can occupy every logical
-// processor alongside title recording and list translation. Leave dedicated E-core
-// placement and explicit worker overrides alone. Two workers on a 6C/12T
-// host kept the camera transition smooth even on the initial cache miss.
-fn streaming_workers(base: usize, parallelism: usize, ecores: usize) -> usize {
-    if ecores >= 4 {
-        base.min(ecores)
-    } else if parallelism <= 12 {
-        base.min(2)
-    } else {
-        base
+fn storage_opt_in(value: Option<&str>) -> bool {
+    value.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|s| v.trim().eq_ignore_ascii_case(s)))
+}
+
+struct Scheduling {
+    topology_v2: bool,
+}
+
+impl Scheduling {
+    fn from_env(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            topology_v2: storage_opt_in(get("LARP_DSTORAGE_TOPOLOGY_V2").as_deref()),
+        }
     }
 }
 
-/// Low-priority overflow workers on smaller non-hybrid CPUs (<=12 threads,
-/// e.g. 6C/12T) where `streaming_workers` caps primary workers to 2. They stay
-/// asleep during light streaming and only assist during
-/// cold-driving bursts or when High/Realtime lanes wait behind busy primaries.
-fn burst_workers_for(base: usize, primary: usize, ecores: usize) -> usize {
-    if ecores >= 4 {
-        0
-    } else {
-        base.saturating_sub(primary).min(2)
+fn scheduling() -> &'static Scheduling {
+    static POLICY: OnceLock<Scheduling> = OnceLock::new();
+    POLICY.get_or_init(|| Scheduling::from_env(|key| std::env::var(key).ok()))
+}
+
+// Two primaries by default kept camera transitions smooth on 6C/12T
+// even on the first cache miss. Keep up to two below-normal helpers
+// within the same RAM/CPU budget. Dedicated background pools and explicit
+// counts never gain helpers or change placement.
+fn worker_pool(
+    ram_gib: Option<u64>,
+    parallelism: usize,
+    ecores: usize,
+    explicit: Option<usize>,
+    topology_v2: bool,
+) -> (usize, usize) {
+    if let Some(n) = explicit {
+        return (n.clamp(1, 64), 0);
     }
+    let base = dstorage_workers_for(ram_gib, parallelism);
+    if ecores >= 4 {
+        return (base.min(ecores), 0);
+    }
+    let primary = if parallelism <= 12 {
+        base.min(if topology_v2 { 3 } else { 2 })
+    } else if topology_v2 && parallelism <= 16 {
+        base.min(4)
+    } else {
+        base
+    };
+    (primary, base.saturating_sub(primary).min(2))
+}
+
+// Count pending reads, not commands or jobs already running. The earlier
+// admission in #3318 is for <=12 threads only. The 13-16T cap in #4268
+// keeps the original two reads per primary and the urgent-lane escape.
+fn burst_threshold(started: usize, helpers: usize, parallelism: usize, topology_v2: bool) -> Option<usize> {
+    (helpers != 0).then_some(if topology_v2 && parallelism <= 12 {
+        started.max(2)
+    } else {
+        (started * 2).max(4)
+    })
 }
 
 /// Opt in to matching the list translators on busy CPUs (@marquezinii, #1276).
@@ -720,19 +754,23 @@ fn spawn_workers(
     (started != 0).then_some((started.min(primary), started.saturating_sub(primary)))
 }
 
+static SCHEDULER: OnceLock<Scheduler> = OnceLock::new();
+
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
-    static SCHEDULER: OnceLock<Scheduler> = OnceLock::new();
     static STARTED: OnceLock<Option<&'static Scheduler>> = OnceLock::new();
     *STARTED.get_or_init(|| {
+        let ram_gib = total_ram_gib();
+        let policy = scheduling();
+        let topology_v2 = policy.topology_v2;
         let scheduler = SCHEDULER.get_or_init(|| Scheduler {
             lanes: Mutex::new(Lanes {
                 lanes: HashMap::new(),
                 next_id: 0,
                 next_seq: 0,
                 staged: 0,
-                staging: staging_floor(total_ram_gib()),
+                staging: staging_floor(ram_gib),
                 starved: false,
                 clock: [0; 4],
                 now: 0,
@@ -751,14 +789,7 @@ fn scheduler() -> Option<&'static Scheduler> {
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
             .ok()
             .and_then(|n| n.trim().parse::<usize>().ok());
-        let (workers, burst) = match explicit {
-            Some(n) => (n.clamp(1, 64), 0),
-            None => {
-                let base = dstorage_workers_for(total_ram_gib(), parallelism);
-                let primary = streaming_workers(base, parallelism, ecores);
-                (primary, burst_workers_for(base, primary, ecores))
-            }
-        };
+        let (workers, burst) = worker_pool(ram_gib, parallelism, ecores, explicit, topology_v2);
         let mut slot = 0;
         let (started, burst_started) = spawn_workers(workers, burst, |i, helper| {
             let name = if helper { format!("dstorage burst {i}") } else { format!("dstorage {i}") };
@@ -773,10 +804,11 @@ fn scheduler() -> Option<&'static Scheduler> {
             slot += usize::from(started);
             started
         })?;
+        let threshold = burst_threshold(started, burst_started, parallelism, topology_v2);
         {
             let mut lanes = scheduler.lock();
             lanes.primary_workers = started;
-            lanes.burst_threshold = (burst_started > 0).then_some((started * 2).max(4));
+            lanes.burst_threshold = threshold;
         }
         // Console XCRDAPI payloads are zlib or BCPack, which DirectStorage/RTX IO
         // cannot take as GPU work, so compressed requests stay on the urgent
@@ -788,6 +820,8 @@ fn scheduler() -> Option<&'static Scheduler> {
             workers = started,
             requested = workers,
             burst = burst_started,
+            burst_pending_reads = ?threshold,
+            topology_v2,
             hardware_decompression = ?larp_gpu::rtx_runtime::decompression_priority(),
             "dstorage: workers"
         );
@@ -2139,37 +2173,89 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     result.map_err(|(done, hr)| fail_with_read(request, hr, "reading the source", Some(done)))
 }
 
+/// Waits between retries when Windows refuses a read for a transient resource
+/// error, in milliseconds (~1.5 s total).
+const RETRY_WAITS_MS: [u64; 8] = [2, 5, 10, 20, 50, 100, 300, 1000];
+
+/// Transient Windows resource errors where a read may succeed after shedding
+/// cached memory or waiting briefly:
+/// `ERROR_NOT_ENOUGH_MEMORY` (8), `ERROR_OUTOFMEMORY` (14),
+/// `ERROR_NO_SYSTEM_RESOURCES` (1450), `ERROR_NONPAGED_SYSTEM_RESOURCES` (1451),
+/// `ERROR_PAGED_SYSTEM_RESOURCES` (1452), `ERROR_WORKING_SET_QUOTA` (1453),
+/// `ERROR_COMMITMENT_LIMIT` (1455).
+fn is_transient_resource_error(error: &std::io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{
+        ERROR_COMMITMENT_LIMIT, ERROR_NONPAGED_SYSTEM_RESOURCES, ERROR_NOT_ENOUGH_MEMORY,
+        ERROR_NO_SYSTEM_RESOURCES, ERROR_OUTOFMEMORY, ERROR_PAGED_SYSTEM_RESOURCES,
+        ERROR_WORKING_SET_QUOTA,
+    };
+    matches!(
+        error.raw_os_error(),
+        Some(code)
+            if code == ERROR_NOT_ENOUGH_MEMORY as i32
+                || code == ERROR_OUTOFMEMORY as i32
+                || code == ERROR_NO_SYSTEM_RESOURCES as i32
+                || code == ERROR_NONPAGED_SYSTEM_RESOURCES as i32
+                || code == ERROR_PAGED_SYSTEM_RESOURCES as i32
+                || code == ERROR_WORKING_SET_QUOTA as i32
+                || code == ERROR_COMMITMENT_LIMIT as i32
+    )
+}
+
+fn note_transient_retry(error: &std::io::Error) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            %error,
+            "dstorage: Windows refused a read for a transient resource error; retrying after backoff (logged once)"
+        );
+    }
+}
+
 /// The range has already been checked against the file length. Report the
 /// actual prefix read on error, never the size of the allocated buffer.
 #[inline]
 fn read_exact_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> Result<(), (usize, HRESULT)> {
-    read_exact_with(out, offset, |buf, at| file.seek_read(buf, at), inflate_cache::release_decoded)
+    read_exact_with(
+        out,
+        offset,
+        |buf, at| file.seek_read(buf, at),
+        inflate_cache::release_decoded,
+        std::thread::sleep,
+    )
 }
 
-// Recovery and regression cases adapted from Elijah-J, vodka PR #2619.
+// Recovery and regression cases adapted from Elijah-J, vodka PR #2619,
+// extended with bounded backoff for transient Windows resource errors.
 #[inline]
 fn read_exact_with(
     out: &mut [u8],
     offset: u64,
     mut read: impl FnMut(&mut [u8], u64) -> std::io::Result<usize>,
     release: impl FnOnce(),
+    mut wait: impl FnMut(Duration),
 ) -> Result<(), (usize, HRESULT)> {
-    use windows_sys::Win32::Foundation::ERROR_NO_SYSTEM_RESOURCES;
-
     let mut done = 0;
     let mut reclaim = Some(release);
+    let mut waited = 0;
     while done < out.len() {
         match read(&mut out[done..], offset + done as u64) {
             Ok(0) => return Err((done, END_OF_FILE)),
             Ok(n) => done += n,
-            // Even sub-KiB archive reads can fail at the Windows commit
-            // limit. Shed the decoded cache once and resume at the first
-            // unread byte. A second failure still completes the request.
-            Err(error) if error.raw_os_error() == Some(ERROR_NO_SYSTEM_RESOURCES as i32) => {
-                let Some(release) = reclaim.take() else {
+            // Even sub-KiB archive reads can fail at the Windows commit or
+            // kernel-resource limit. First shed the decoded cache once and
+            // retry immediately; if transient resource pressure persists,
+            // back off for ~1.5 s total before failing the request.
+            Err(error) if is_transient_resource_error(&error) => {
+                if let Some(release) = reclaim.take() {
+                    release();
+                } else if waited < RETRY_WAITS_MS.len() {
+                    note_transient_retry(&error);
+                    wait(Duration::from_millis(RETRY_WAITS_MS[waited]));
+                    waited += 1;
+                } else {
                     return Err((done, from_win32(&error)));
-                };
-                release();
+                }
             }
             Err(error) => return Err((done, from_win32(&error))),
         }
@@ -2298,12 +2384,6 @@ mod queue_tests {
 
     #[test]
     fn dstorage_workers_are_capped_by_installed_memory() {
-        assert_eq!(streaming_workers(12, 12, 0), 2);
-        assert_eq!(streaming_workers(4, 8, 0), 2);
-        assert_eq!(streaming_workers(1, 1, 0), 1);
-        assert_eq!(streaming_workers(2, 2, 0), 2);
-        assert_eq!(streaming_workers(12, 12, 6), 6);
-        assert_eq!(streaming_workers(12, 16, 0), 12);
         assert_eq!(dstorage_workers_for(Some(15), 16), 4);
         assert_eq!(dstorage_workers_for(Some(16), 16), 4);
         assert_eq!(dstorage_workers_for(Some(17), 16), 6);
@@ -2323,20 +2403,50 @@ mod queue_tests {
     }
 
     #[test]
-    fn streaming_keeps_the_full_ram_tier_above_twelve_threads() {
-        let pool = |ram, threads, ecores| {
-            let base = dstorage_workers_for(Some(ram), threads);
-            let primary = streaming_workers(base, threads, ecores);
-            (primary, burst_workers_for(base, primary, ecores))
-        };
-        assert_eq!(pool(32, 12, 0), (2, 2));
-        assert_eq!(pool(32, 13, 0), (12, 0));
-        assert_eq!(pool(32, 15, 0), (12, 0));
-        assert_eq!(pool(32, 16, 0), (12, 0));
-        assert_eq!(pool(64, 16, 0), (16, 0));
-        assert_eq!(pool(16, 16, 0), (4, 0));
-        assert_eq!(pool(32, 16, 6), (6, 0));
-        assert_eq!(pool(32, 17, 0), (12, 0));
+    fn streaming_topology_respects_ram_tiers_and_keeps_the_original_default() {
+        // (primaries, helpers, minimum pending reads to admit a helper)
+        for (threads, ram, original, v2) in [
+            (1, 16, (1, 0, None), (1, 0, None)),
+            (2, 32, (2, 0, None), (2, 0, None)),
+            (8, 16, (2, 2, Some(4)), (3, 1, Some(3))),
+            (8, 32, (2, 2, Some(4)), (3, 2, Some(3))),
+            (12, 16, (2, 2, Some(4)), (3, 1, Some(3))),
+            (12, 32, (2, 2, Some(4)), (3, 2, Some(3))),
+            (13, 32, (12, 0, None), (4, 2, Some(8))),
+            (15, 24, (6, 0, None), (4, 2, Some(8))),
+            (16, 16, (4, 0, None), (4, 0, None)),
+            (16, 32, (12, 0, None), (4, 2, Some(8))),
+            (16, 64, (16, 0, None), (4, 2, Some(8))),
+            (17, 32, (12, 0, None), (12, 0, None)),
+            (24, 16, (4, 0, None), (4, 0, None)),
+            (24, 32, (12, 0, None), (12, 0, None)),
+            (24, 64, (16, 0, None), (16, 0, None)),
+            (32, 128, (24, 0, None), (24, 0, None)),
+        ] {
+            for (enabled, expected) in [(false, original), (true, v2)] {
+                let (primary, helpers) = worker_pool(Some(ram), threads, 0, None, enabled);
+                let threshold = burst_threshold(primary, helpers, threads, enabled);
+                assert_eq!((primary, helpers, threshold), expected, "{threads}T, {ram} GiB, {enabled}");
+                assert!(primary + helpers <= dstorage_workers_for(Some(ram), threads));
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_topology_leaves_dedicated_and_explicit_workers_alone() {
+        for v2 in [false, true] {
+            for threads in [8, 12, 16, 24] {
+                assert_eq!(worker_pool(Some(32), threads, 6, None, v2), (6, 0));
+                assert_eq!(worker_pool(Some(16), threads, 6, None, v2), (4, 0));
+                for ecores in [0, 4] {
+                    for (n, clamped) in [(0, 1), (1, 1), (7, 7), (99, 64)] {
+                        assert_eq!(worker_pool(Some(16), threads, ecores, Some(n), v2), (clamped, 0));
+                    }
+                }
+            }
+        }
+        assert_eq!(worker_pool(None, 12, 0, None, true), (3, 2));
+        assert_eq!(worker_pool(None, 16, 0, None, true), (4, 2));
     }
 
     fn test_lanes(staging: u64) -> Lanes {
@@ -2437,10 +2547,10 @@ mod queue_tests {
 
     #[test]
     fn burst_workers_stay_idle_on_light_load_and_wake_on_backlog_or_urgent_lanes() {
-        assert_eq!(burst_workers_for(4, 2, 0), 2);
-        assert_eq!(burst_workers_for(12, 2, 0), 2);
-        assert_eq!(burst_workers_for(12, 12, 0), 0);
-        assert_eq!(burst_workers_for(12, 4, 4), 0);
+        assert_eq!(worker_pool(Some(32), 12, 0, None, false), (2, 2));
+        assert_eq!(worker_pool(Some(32), 12, 0, None, true), (3, 2));
+        assert_eq!(worker_pool(Some(32), 13, 0, None, false), (12, 0));
+        assert_eq!(worker_pool(Some(32), 16, 6, None, false), (6, 0));
 
         let mut lanes = test_lanes(STAGING);
         lanes.lanes.insert(1, Lane::new(0, 16)); // Normal
@@ -3446,6 +3556,7 @@ mod queue_tests {
         let released = std::cell::Cell::new(false);
         let mut out = [0; 4];
         let mut calls = 0;
+        let mut waits = Vec::new();
         let result = read_exact_with(&mut out, 17, |buf, at| {
             calls += 1;
             match calls {
@@ -3463,30 +3574,32 @@ mod queue_tests {
                 }
                 _ => unreachable!(),
             }
-        }, || released.set(true));
+        }, || released.set(true), |d| waits.push(d));
         assert_eq!(result, Ok(()));
         assert_eq!(&out, b"abcd");
+        assert!(waits.is_empty());
     }
 
     #[test]
     fn archive_pressure_is_bounded_and_other_errors_pass_through() {
         let pressure = 0x8007_05aau32 as i32;
         let denied = 0x8007_0005u32 as i32;
-        for (first, last, expected, done, reclaims) in [
-            (5, Ok(0), denied, 2, 0),
-            (1450, Err(1450), pressure, 3, 1),
-            (1450, Err(5), denied, 3, 1),
-            (1450, Ok(0), END_OF_FILE, 3, 1),
+        for (first, last, expected, done, reclaims, expected_waits) in [
+            (5, Ok(0), denied, 2, 0, 0),
+            (1450, Err(1450), pressure, 3, 1, RETRY_WAITS_MS.len()),
+            (1450, Err(5), denied, 3, 1, 0),
+            (1450, Ok(0), END_OF_FILE, 3, 1, 0),
         ] {
             let mut out = [0; 4];
-            let mut steps = [Ok(2), Err(first), Ok(1), last].into_iter();
+            let mut steps = [Ok(2), Err(first), Ok(1)].into_iter();
             let mut releases = 0;
+            let mut waits = Vec::new();
             let result = read_exact_with(
                 &mut out,
                 17,
                 |buf, at| {
                     assert_eq!(at + buf.len() as u64, 21);
-                    match steps.next().unwrap() {
+                    match steps.next().unwrap_or(last) {
                         Ok(n) => {
                             buf[..n].fill(1);
                             Ok(n)
@@ -3495,11 +3608,57 @@ mod queue_tests {
                     }
                 },
                 || releases += 1,
+                |d| waits.push(d),
             );
             assert_eq!(result, Err((done, expected)));
             assert_eq!(releases, reclaims);
+            assert_eq!(waits.len(), expected_waits);
+            if expected_waits > 0 {
+                let expected_schedule: Vec<_> = RETRY_WAITS_MS.into_iter().map(Duration::from_millis).collect();
+                assert_eq!(waits, expected_schedule);
+            }
             assert_eq!(out, if done == 2 { [1, 1, 0, 0] } else { [1, 1, 1, 0] });
         }
+    }
+
+    #[test]
+    fn transient_resource_errors_back_off_and_recover() {
+        for code in [8, 14, 1450, 1451, 1452, 1453, 1455] {
+            assert!(is_transient_resource_error(&std::io::Error::from_raw_os_error(code)));
+        }
+        for code in [2, 5, 38, 1454] {
+            assert!(!is_transient_resource_error(&std::io::Error::from_raw_os_error(code)));
+        }
+        assert!(RETRY_WAITS_MS.iter().sum::<u64>() < 2000);
+
+        let mut out = [0; 4];
+        let mut calls = 0;
+        let mut releases = 0;
+        let mut waits = Vec::new();
+        let result = read_exact_with(
+            &mut out,
+            100,
+            |buf, at| {
+                calls += 1;
+                match calls {
+                    1 => Err(std::io::Error::from_raw_os_error(1455)),
+                    2 => Err(std::io::Error::from_raw_os_error(8)),
+                    3 => Err(std::io::Error::from_raw_os_error(14)),
+                    4 => {
+                        assert_eq!(at, 100);
+                        buf.copy_from_slice(b"wxyz");
+                        Ok(4)
+                    }
+                    _ => unreachable!(),
+                }
+            },
+            || releases += 1,
+            |d| waits.push(d),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(&out, b"wxyz");
+        assert_eq!(releases, 1);
+        assert_eq!(waits, [Duration::from_millis(2), Duration::from_millis(5)]);
     }
 
     #[test]

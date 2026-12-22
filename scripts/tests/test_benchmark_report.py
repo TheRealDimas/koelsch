@@ -73,6 +73,16 @@ class BenchmarkReportTests(unittest.TestCase):
         steady_frames = report["steady_frame_reports"]
         self.assertEqual(steady_frames["reports"], 1)
         self.assertEqual(steady_frames["gpu_ms"]["median"], 11.0)
+        overhead = frames["copy_overhead"]
+        self.assertEqual(overhead["copies_ms"]["median"], 0.4)
+        self.assertEqual(overhead["copy_back_ms"]["median"], 0.2)
+        self.assertEqual(overhead["total_copy_ms"]["median"], 0.6)
+        self.assertEqual(overhead["copy_back_to_copies"], 0.5)
+        self.assertEqual(overhead["copy_back_exceeds_copies_reports"], 0)
+        self.assertEqual(overhead["copies_share_pct"]["mean"], 1.798)
+        self.assertEqual(overhead["copy_back_share_pct"]["mean"], 0.899)
+        steady_overhead = steady_frames["copy_overhead"]
+        self.assertEqual(steady_overhead["copy_back_share_pct"]["median"], 1.198)
         vram = report["vram"]
         self.assertEqual(vram["summaries"], 2)
         self.assertEqual(vram["card_mb_peak"], 5480)
@@ -89,6 +99,10 @@ class BenchmarkReportTests(unittest.TestCase):
         self.assertIn("world entry: 10.5 s", text)
         self.assertIn("steady after world entry", text)
         self.assertIn("VRAM (2 summaries)", text)
+        self.assertIn("copy overhead: copies", text)
+        self.assertIn("copy back/copies 0.50x", text)
+        self.assertIn("frame share mean copies 1.8% vs copy back 0.9%", text)
+        self.assertIn("steady copy overhead:", text)
 
     def test_proxy_world_entry_and_missing_data_warnings(self):
         log = (

@@ -13,7 +13,13 @@ mod legacy_config;
 mod paths;
 mod runner;
 pub(crate) use hardware::detect;
-pub(crate) fn detect_with_paths(_game: Option<&Path>, _cache: Option<&Path>) -> crate::hardware::Hardware { detect() }
+pub(crate) fn detect_with_selection(
+    _game: Option<&Path>,
+    _cache: Option<&Path>,
+    _preferred: Option<&str>,
+) -> crate::hardware::Hardware {
+    detect()
+}
 pub(crate) use legacy_config::{accept, candidate, prior, ready};
 pub(crate) use paths::*;
 pub(crate) use runner::*;
@@ -28,9 +34,8 @@ pub(crate) fn run_nvprofile_elevated(_: &Path, _: &Path) -> bool {
 pub(crate) fn run_nvprofile_elevated_with(_: &Path, _: &Path, _: bool) -> bool {
     false
 }
-#[allow(dead_code)]
-pub(crate) fn ensure_nvprofile(_: &Path, _: &Path, _: &mut crate::process::Output) {}
 pub(crate) fn ensure_nvprofile_with(
+    _: Option<&str>,
     _: &Path,
     _: &Path,
     _: bool,

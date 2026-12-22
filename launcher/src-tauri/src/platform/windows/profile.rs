@@ -68,23 +68,14 @@ pub(crate) fn nvprofile_probe_with(
 /// Silently ensures the NVIDIA driver shader-heap profile is registered for
 /// `koelsch.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
-#[allow(dead_code)]
-pub(crate) fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
-    ensure_nvprofile_with(exe, root, false, output);
-}
-
 pub(crate) fn ensure_nvprofile_with(
+    gpu: Option<&str>,
     exe: &Path,
     root: &Path,
     drs_auto_tune: bool,
     output: &mut Output,
 ) {
-    let Some(mut probe) = nvprofile_probe_with(
-        crate::hardware::detect().gpu.as_deref(),
-        exe,
-        root,
-        drs_auto_tune,
-    ) else {
+    let Some(mut probe) = nvprofile_probe_with(gpu, exe, root, drs_auto_tune) else {
         return;
     };
     let Ok(status) = probe.status() else {

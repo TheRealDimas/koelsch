@@ -133,18 +133,31 @@ fn default_folder() -> PathBuf {
         .map_or_else(|| PathBuf::from("crashes"), |dir| dir.join("crashes"))
 }
 
+/// On NVIDIA the F10/file choice wins over `LARP_AFTERMATH`; elsewhere the
+/// saved NVIDIA choice is ignored and a non-empty variable enables dumps with
+/// its folder. With the file at default, the variable names the folder.
+fn folder_request(env_folder: Option<PathBuf>, configured: Option<bool>, on_nvidia: bool) -> Option<PathBuf> {
+    match configured.filter(|_| on_nvidia) {
+        Some(false) => None,
+        Some(true) => Some(env_folder.unwrap_or_else(default_folder)),
+        None => env_folder,
+    }
+}
+
 /// The dumps' folder, if the switch is set and this is Windows itself.
-fn folder() -> Option<&'static PathBuf> {
+/// `on_nvidia` is true in the pre-device call from an NVIDIA adapter check.
+fn folder(on_nvidia: bool) -> Option<&'static PathBuf> {
     static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOLDER
         .get_or_init(|| {
-            let folder = match std::env::var_os("LARP_AFTERMATH").filter(|v| !v.is_empty()) {
-                Some(folder) => PathBuf::from(folder),
-                None => match crate::nvidia::configured(crate::nvidia::Switch::AftermathDiagnostics) {
-                    Some(true) => default_folder(),
-                    _ => return None,
-                },
-            };
+            let env_folder = std::env::var_os("LARP_AFTERMATH")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let folder = folder_request(
+                env_folder,
+                crate::nvidia::configured(crate::nvidia::Switch::AftermathDiagnostics),
+                on_nvidia,
+            )?;
             if crate::host::on_wine() {
                 tracing::warn!("Aftermath (LARP_AFTERMATH): not under Wine; off");
                 return None;
@@ -157,11 +170,7 @@ fn folder() -> Option<&'static PathBuf> {
 /// Whether Aftermath is asked for: host objects are then named
 /// (`crate::host::names_on`).
 pub(crate) fn wanted() -> bool {
-    let raw = std::env::var_os("LARP_AFTERMATH").is_some_and(|v| !v.is_empty());
-    if !raw && !crate::nvidia::on_nvidia() {
-        return false;
-    }
-    folder().is_some()
+    folder(crate::nvidia::on_nvidia()).is_some()
 }
 
 /// `GFSDK_Aftermath_SUCCEED`.
@@ -191,7 +200,9 @@ fn said(result: u32) -> String {
 /// why not. Before the host device is made: the library takes no device
 /// made earlier.
 pub(crate) fn enable() {
-    let Some(folder) = folder() else { return };
+    // Called from the NVIDIA adapter check before the selected host policy is
+    // published, so the saved choice is trusted here.
+    let Some(folder) = folder(true) else { return };
     if let Err(error) = std::fs::create_dir_all(folder) {
         tracing::warn!(folder = %folder.display(), %error, "Aftermath: the dumps' folder cannot be made; off");
         return;
@@ -496,4 +507,23 @@ unsafe extern "C" fn on_description(add: AddDescription, _user: *mut c_void) {
     // SAFETY: the library's function, called on this thread before the
     // callback returns, as it asks.
     unsafe { add(KEY_APPLICATION, c"larp".as_ptr()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{default_folder, folder_request};
+    use std::path::PathBuf;
+
+    #[test]
+    fn nvidia_choice_overrides_env_only_on_nvidia() {
+        let env = || Some(PathBuf::from("dumps"));
+        assert_eq!(folder_request(env(), Some(false), true), None);
+        assert_eq!(folder_request(None, Some(true), true), Some(default_folder()));
+        assert_eq!(folder_request(env(), Some(true), true), env());
+        assert_eq!(folder_request(env(), Some(false), false), env());
+        assert_eq!(folder_request(env(), Some(true), false), env());
+        assert_eq!(folder_request(env(), None, true), env());
+        assert_eq!(folder_request(None, None, true), None);
+        assert_eq!(folder_request(None, Some(false), true), None);
+    }
 }

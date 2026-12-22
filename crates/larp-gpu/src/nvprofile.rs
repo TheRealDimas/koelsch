@@ -313,11 +313,14 @@ fn auto_tune_from_env() -> bool {
     auto_tune_enabled(std::env::var("LARP_DRS_AUTO_TUNING").ok().as_deref())
 }
 
-/// The environment's setting wins when recognized; else the F10/file choice.
+/// The F10/file choice wins; else the environment's setting when recognized.
+/// Only called for an NVIDIA adapter (before the host device is made).
 fn auto_tune_requested() -> bool {
-    crate::nvidia::env_value("LARP_DRS_AUTO_TUNING", false)
-        .or_else(|| crate::nvidia::configured(crate::nvidia::Switch::DrsAutoTuning))
-        .unwrap_or(false)
+    crate::nvidia::choice(
+        crate::nvidia::configured(crate::nvidia::Switch::DrsAutoTuning),
+        crate::nvidia::env_value("LARP_DRS_AUTO_TUNING", false),
+    )
+    .unwrap_or(false)
 }
 
 fn get_dword(api: &Api, session: &Session<'_>, profile: Handle, id: u32) -> Result<Option<u32>, Refused> {

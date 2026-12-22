@@ -23,7 +23,7 @@ export function prewarmLevelHint(level: PrewarmLevel = prewarmLevel()): string {
     return t('Essential: compute, cull, and previously used graphics shaders and pipelines.')
   }
   if (level === 'complete-core') {
-    return t('Zero Pop-In: Complete plus detailed textures (NPCs, interiors, water, buildings). The runtime picks a 38%, 52% or 62% VRAM cap from the live DXGI budget.')
+    return t('Zero Pop-In: Complete plus detailed textures (NPCs, interiors, water, buildings). The runtime uses the available VRAM with no percentage cap.')
   }
   return t('Complete: all shaders and all dynamic PSOs. Auxiliary containers are skipped cleanly.')
 }

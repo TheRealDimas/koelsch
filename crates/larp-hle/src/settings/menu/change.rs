@@ -20,6 +20,11 @@ pub(super) fn default_value(s: &State, opt: &Opt) -> Option<f64> {
             let on = std::env::var("LARP_RAIN_FIX").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
             Some(if on { 1.0 } else { 0.0 })
         }
+        Target::MappedPlacement => Some(crate::settings::env_default(def).unwrap_or(1.0)),
+        // The launcher variable sets the switch's default; off when unset.
+        Target::NvidiaSwitch(_) if def.env.is_some() => {
+            Some(crate::settings::env_default(def).unwrap_or(0.0))
+        }
         _ => crate::settings::layer_default(def)
             .and_then(|text| def.choices.iter().find(|c| c.text == text))
             .map(|c| c.value)

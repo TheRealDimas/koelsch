@@ -218,6 +218,8 @@ options! {
             .reverse(),
         "texture_streaming_speed" => row("Texture streaming speed",
             "Balanced saves VRAM. Fast loads textures sooner on SSDs. Ultra uses free VRAM on NVMe and ReBAR cards."),
+        "mapped_placement" => row("Mapped placement",
+            "Moves hot read-only buffer copies into CPU-mapped VRAM when the card has room. Applies at the next start."),
         "draw_scale" => row("Draw distance",
             "How far away objects and grass keep their detail. Below 100%, the game also hides more small objects.")
             .slider(),
@@ -521,6 +523,7 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         (_, "on") => "On",
         (_, "boost") => "Boost",
         (_, "full") => "Full",
+        (_, "unlimited") => "Unlimited",
         (_, "native") => "Native",
         (_, "ultra quality") => "Ultra quality",
         (_, "quality") => "Quality",
@@ -562,6 +565,13 @@ pub(super) fn order(def: &Setting) -> Vec<usize> {
     // The game encodes full resolution as zero, before all the fractions.
     if def.key == "scaling_mode" {
         indices.rotate_left(1);
+    }
+    // A zero frame cap means unlimited; list it after the numeric caps.
+    if def.key == "frame_rate"
+        && let Some(at) = indices.iter().position(|&i| def.choices[i].value <= 0.0)
+    {
+        let unlimited = indices.remove(at);
+        indices.push(unlimited);
     }
     indices
 }
@@ -627,6 +637,7 @@ mod tests {
         assert_eq!(choice("upscaler", "off"), "TAAU");
         assert_eq!(choice("hdr_paper_white", "150"), "150 nits");
         assert_eq!(choice("first_person_fov", "90"), "90°");
+        assert_eq!(choice("frame_rate", "unlimited"), "Unlimited");
     }
 
     #[test]
@@ -647,6 +658,7 @@ mod tests {
         assert_eq!(steps("neural_rendering_scale"), ["25%", "50%", "75%", "100%"]);
         assert_eq!(steps("perf_alerts"), ["Off", "Auto", "Always"]);
         assert_eq!(steps("display_mode"), ["Windowed", "Borderless"]);
+        assert_eq!(steps("frame_rate"), ["20", "30", "40", "45", "60", "120", "Unlimited"]);
         let scales = steps("scaling_mode");
         assert_eq!(scales[0], "1/2");
         assert_eq!(scales.last().unwrap(), "1/1");

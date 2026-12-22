@@ -702,6 +702,8 @@ function wireEvents(): void {
       }
     } else if (target.dataset.runnerField) {
       void editRunner(target.dataset.runnerField, target.value).catch(error => setNotice(error, true))
+    } else if (target.dataset.preferredGpu !== undefined) {
+      void changeGpu(target.value).catch(error => setNotice(error, true))
     } else if (target.dataset.mod && target instanceof HTMLInputElement) {
       const action: ModChange = JSON.parse(decodeURIComponent(target.dataset.mod))
       const checked = target.checked
@@ -1110,10 +1112,38 @@ function maybeAutoHandheld(attempt = 0): void {
   updateHandheldPill()
 }
 
+async function changeGpu(value: string): Promise<void> {
+  const previous = state.config.preferredGpu ?? ''
+  if (value === previous) return
+  state.config.preferredGpu = value || undefined
+  const previousFailure = state.lastSaveFailure
+  await saveConfig(t('Graphics adapter'))
+  if (state.lastSaveFailure && state.lastSaveFailure !== previousFailure) {
+    state.config.preferredGpu = previous || undefined
+    if (state.tab === 'System') renderPane()
+    return
+  }
+  clearTrimUndo()
+  state.hardwarePending = true
+  try {
+    await detectHardware()
+  } catch (error) {
+    setNotice(error, true)
+  }
+  void refreshSetup()
+  void refreshRuntimes(false)
+}
+
 async function detectHardware(): Promise<void> {
   try {
     state.hardware = await invoke<Hardware>('hardware_info', { config: state.config })
     const hw = state.hardware
+    const adapterIds = [hw?.gpuId, ...(hw?.additionalAdapters ?? []).map(adapter => adapter.id)]
+      .filter((id): id is string => !!id)
+    if (state.config.preferredGpu && adapterIds.length && !adapterIds.includes(state.config.preferredGpu)) {
+      state.config.preferredGpu = undefined
+      void saveConfig().catch(() => undefined)
+    }
     if (hw?.cpuVendor && !state.config.cpuDefaultsApplied) {
       const launch = state.config.launch
       const defaults = {

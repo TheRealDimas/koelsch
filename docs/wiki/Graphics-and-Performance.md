@@ -79,7 +79,7 @@ Each vendor tab has a **One-Click Master Optimization Switch**. It enables every
 
 ### NVIDIA RTX
 
-The **NVIDIA RTX** tab exposes independent switches for supported RTX cards:
+The **NVIDIA RTX** tab exposes independent switches for supported RTX cards. The same switches are in the in-game **F10** menu under **NVIDIA RTX** and save to `settings.ini`. An explicit F10 choice overrides the launcher's switch on later starts; leave a switch at default to follow the launcher again.
 
 - **RTX Neural Texture Compression (NTC):** AI texture compression to cut VRAM use and reduce pop-in (optional runtime).
 - **NVIDIA RTX IO:** GPU asset decompression through DirectStorage/GDeflate to reduce traversal stutters (optional runtime).
@@ -94,7 +94,7 @@ The **NVIDIA RTX** tab exposes independent switches for supported RTX cards:
 - **NVAPI Async Compute and Copy Queue Priority:** keeps background compute from stalling presentation or causing cloth flicker.
 - **NVAPI Virtual Memory and Tiled Resource Aliasing:** shares VRAM pages across textures and buffers to reduce crashes on 8 GB cards.
 - **NVAPI Variable Rate Shading (VRS) Tier 2:** lowers shading detail in motion blur and at screen edges to raise FPS.
-- **Nsight Aftermath Crash Diagnostics:** saves lightweight `.nv-gpudmp` crash dumps on GPU hangs to locate faulty shaders (optional runtime).
+- **Nsight Aftermath Crash Diagnostics:** saves lightweight `.nv-gpudmp` crash dumps on GPU hangs to locate faulty shaders (optional runtime; turn on **Aftermath Diagnostics** in F10 or set `LARP_AFTERMATH`).
 - **DLSS 5 Neural Rendering** and its resolution control.
 - **NVIDIA DeepDVC Clarity and Vibrance:** evaluates the final SDR back buffer through Streamline when the optional plugin is available; HDR10 output is left unchanged. Intensity ranges from 0 to 100% (default 50%).
 
@@ -126,9 +126,9 @@ The **Intel Arc** tab exposes XeSS, XeLL, IGCL and Xe-Core switches:
 
 The Auto-Optimizer on the Play page scores the detected hardware and offers **Low-End**, **Mid-End**, **High-End**, **Custom** and automatic plans.
 
-- **Hardware scoring** reads DXGI VRAM budget, exact DedicatedVideoMemory, physical CPU cores, system RAM, game-drive type, Resizable BAR or Smart Access Memory state, handheld detection, Intel Arc model class and the Arc ReBAR guard. It applies a safe VRAM cap on 8 GB and entry-level cards and uses a lower tier when the CPU, RAM or storage cannot feed the GPU.
+- **Hardware scoring** reads DXGI VRAM budget, exact DedicatedVideoMemory, physical CPU cores, system RAM, game-drive type, Resizable BAR or Smart Access Memory state, handheld detection, Intel Arc model class and the Arc ReBAR guard. It chooses a lower tier for 8 GB cards and entry-level Intel Arc cards, or when the CPU, RAM or storage cannot feed the GPU.
 - **Each tier** sets vendor-matched upscaling and frame generation (DLSS on RTX, FSR on Radeon, XeSS on Arc, 2× frame generation), console look, world detail, streaming speed, latency features and vendor toggles. Low-End targets Series S detail with Balanced streaming, Mid-End targets Series X detail with stronger vendor features, and High-End targets PS5 Pro detail with Ultra streaming when an NVMe drive and ReBAR or SAM are present.
-- **Texture prewarm VRAM cap and RAM staging** stay on Auto, so the runtime selects the 38%, 52% or 62% tier from the live DXGI budget and free RAM. The safety meter shows estimated VRAM use against the safe budget and exact DedicatedVideoMemory.
+- **Texture prewarm** uses the available DXGI VRAM at startup with no percentage cap and no System RAM staging. The Auto-Optimizer does not apply a video memory limit.
 - **Custom plans** keep all edits and never overwrite them on restart. A tier can be saved as a named profile. **Undo** restores the previous settings and vendor toggles in one step.
 
 ## CPU tuning (AMD Ryzen and Intel Core)
@@ -144,10 +144,10 @@ The **Advanced** tab exposes CPU topology and SIMD controls that the Auto-Optimi
 
 ## Display, HDR, overlay and ultrawide
 
-- **Display:** resolution presets (16:9, 16:10 and 3440×1440), Borderless or Windowed mode with `Alt+Enter` toggle, VSync, Allow Tearing, frame-rate cap (Auto, 20, 30, 40, 45 or 60 FPS), gamma, HDR10, performance overlay options and shader-progress visibility.
+- **Display:** resolution presets (16:9, 16:10 and 3440×1440), Borderless or Windowed mode with `Alt+Enter` toggle, VSync, Allow Tearing, frame-rate cap (Auto, 20, 30, 40, 45, 60 or 120 FPS, or Unlimited), gamma, HDR10, performance overlay options and shader-progress visibility.
 - **HDR10:** peak brightness, black level, overall brightness and HUD/menu/overlay brightness sliders, editable live in **F10 -> HDR & FX**. See the HDR section below.
 - **Performance overlay, advisor and alerts:** `F9` shows FPS, frame time, video memory use, actual render and output sizes, and a live `Limiter:` readout (FPS cap, GPU, CPU, video/system/shared memory pressure or shader compilation wait). The panel scales from 75% to 200%. Perf Alerts can be Auto, Always or Off; alerts warn about full video memory, low RAM/pagefile or shared GPU memory, and a large pipeline backlog. `F11` dismisses alerts or hides the Always bar. Set the F9 panel position, F10 menu size (75% to 115%) and overlay opacity (40% to 100%) in **F10**, or with `LARP_PANEL_POSITION`, `LARP_MENU_SCALE` and `LARP_OVERLAY_OPACITY`. An explicit `LARP_PANEL_SCALE` value such as `125%` overrides the saved size.
-- **Quality and World:** texture detail (Full, −1 Level or −2 Levels), draw distance scale, and crowd and traffic density from 0% to 150%.
+- **Quality and World:** texture detail (Full, −1 Level or −2 Levels), mapped placement (on or off, applies at the next start), draw distance scale, and crowd and traffic density from 0% to 150%.
 - **Ultrawide:** turn on **Ultrawide** in **Settings -> Display** (or set `LARP_ULTRAWIDE=1`) to play at your monitor's own resolution: 21:9, 32:9 or any other shape, with the HUD and menus laid out for it and the loading art fitted. This is built-in VI-Ultrawide by outcome (no `dxgi.dll` needed). Options are in `ultrawide\uw-options.ini` beside `koelsch.exe`, created on first start with it on. Off by default; 16:9 players need nothing.
 - **Ultrawide and 16:10 monitors:** choose **3440×1440** or a 16:10 size under **Resolution**, or set `LARP_RESOLUTION` to a preset such as `3440x1440`. These presets use VI-Ultrawide's resolution, aspect ratio and UI fixes automatically, even with the Ultrawide toggle off. They ignore `uw-options.ini`. To return to a standard mode, turn off Ultrawide and choose Default or a 16:9 resolution.
 
@@ -202,15 +202,15 @@ The **Prewarm** card on the Play page prepares shaders, pipelines and optional d
 #### Stage 3 detailed textures
 
 - **Offline SSD pass:** scans archive texture blocks listed in the DirectStorage request catalog (`cache/dstorage/requests-v1.tsv`, written while the game runs) and optional descriptors in `cache/textures/detailed-textures-source-v1.json`. It pre-decodes console BCPack and Zlib blocks into GPU-ready BC7 or native block cache entries in `cache/textures/detailed-textures-cache.bin` and records offsets, checksums, codecs, categories and residency priority in `cache/textures/detailed-textures-manifest.bin`. Existing GDeflate and NTC payloads declared in source descriptors pass through unchanged. Corrupt or unsupported blocks are counted as failed items and skipped when usable cached textures remain.
-- **Startup residency pass:** reads the live DXGI local budget and free physical RAM, then selects a VRAM tier:
+- **Startup residency pass:** reads the live DXGI local budget, then selects a VRAM tier:
 
-| Tier | DXGI budget | Combined VRAM cap |
+| Tier | DXGI budget | Selection and placement |
 | --- | --- | --- |
-| 8 GB | up to 9 GB | 38%, 64 KiB tile-rounded mip-tail estimates, Mip 0/1 priority for NPCs, vehicles, roads and signs, distant props capped at Mip 1 |
-| 12 GB | above 9 GB through 13 GB | 52%, stages secondary interior and district detail blocks in System RAM when free RAM is at least 6 GiB (capped at the VRAM pool, a quarter of free RAM and 3.5 GiB); staged pages are locked with `VirtualLock` when the working-set quota allows |
-| 12 GB+ | above 13 GB | 62%, locks Mip 0 for selected city, interior, water and NPC textures and pauses LRU eviction until VRAM use passes 90% |
+| 8 GB | up to 9 GB | Uses 64 KiB tile-rounded mip-tail estimates, gives Mip 0/1 priority to NPCs, vehicles, roads and signs, and caps distant props at Mip 1 |
+| 12 GB | above 9 GB through 13 GB | Standard placement and selection |
+| 12 GB+ | above 13 GB | Locks Mip 0 for selected city, interior, water and NPC textures and pauses LRU eviction until VRAM use passes 90% |
 
-`LARP_PREWARM_VRAM_PERCENT` overrides the combined share from 30 to 62. Highest-priority detailed textures are selected first within per-category caps. Legacy entries from `cache/textures/core-textures-v1.json` count against the same cap, and entries from the detailed manifest are counted once rather than twice.
+All detailed texture rows are VRAM candidates and are selected up to the available VRAM without a percentage cap. Highest-priority detailed textures are selected first within per-category shares of the available VRAM. Legacy entries from `cache/textures/core-textures-v1.json` count against the same shares, and entries from the detailed manifest are counted once rather than twice. No System RAM staging buffer is used.
 
 **System -> Cache -> Clear / Rebuild Texture & Shader Cache** clears the generated `shaders`, `pipelines`, `textures`, `dstorage` and `images` cache folders and recreates them, clears local prewarm results for every library copy and starts a fresh prewarm. Rebuild inputs are kept: `created-pipelines.bin`, `warm-manifest-v2-*.bin`, `core-textures-source-v1.json`, `detailed-textures-source-v1.json` and `requests-v1.tsv`. Other files at the cache root are kept.
 

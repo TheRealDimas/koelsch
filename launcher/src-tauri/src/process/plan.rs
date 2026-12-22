@@ -178,7 +178,7 @@ pub(crate) fn export_playtest_plan() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
     ensure!(args.len() == 1, "Expected a launcher settings directory");
     let config = Config::read_saved(Path::new(&args[0]))?.context("No saved settings")?;
-    let hardware = crate::hardware::detect();
+    let hardware = crate::hardware::for_config(&config);
     let vendor = hardware.vendor_id.context("Unknown graphics adapter")?;
     ensure!(matches!(vendor, 0x10de | 0x1002 | 0x8086), "Unsupported vendor");
     let command = |kind| -> Result<_> {

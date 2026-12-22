@@ -54,10 +54,22 @@ use crate::host::{HostList, host};
 
 /// `LARP_OBJECT_DIRECT=1` (opt-in, default off): buffer objects written in place.
 mod objdirect;
+/// Prototype mixed-window tile mapper (`LARP_MIXED_TILES=1`).
+mod tilemap;
 
 /// `LARP_OBJECT_DIRECT`'s line with the frame line, when in use.
 pub(crate) fn object_direct_line(frames: f64) {
     objdirect::line(frames);
+}
+
+/// Prototype tile mapper line with the frame line, when in use.
+pub(crate) fn tilemap_line(frames: f64) {
+    tilemap::line(frames);
+}
+
+/// Submission-safe promotion and fallback for prototype tile-mapped windows.
+pub(crate) fn tilemap_mover() {
+    tilemap::mover();
 }
 
 /// Diagnostics, `LARP_OBJECT_DIRECT`: at a submission, the next copies
@@ -140,8 +152,9 @@ pub(crate) struct Shadow {
     window: bool,
     /// `buffer` is in the card's memory and `data` maps it there
     /// (write-combined, over the bus): the CPU writes it and must not read
-    /// it ([`WINDOW_MAPPED_MOST`]).
-    mapped: bool,
+    /// it ([`MAPPED_MOST`]). The bytes charged in [`MAPPED`]; 0 when not
+    /// mapped.
+    mapped: u64,
     /// The memory is the GPU's
     /// ([`Shadow::owned`]). `buffer` is in the card's memory and the only
     /// holder of the bytes; `data` is null and nothing is copied either way.
@@ -182,6 +195,9 @@ pub(crate) struct Shadow {
     /// Its place in a heap shared with other copies (`crate::ownedslab`).
     slab: Option<crate::ownedslab::Placed>,
     pub(crate) place: crate::cardmem::placeline::Mark,
+    /// Prototype `LARP_MIXED_TILES` state: 64 KiB tile evidence for one
+    /// loose window, or `None` for every other copy and when off.
+    mixed: Option<Box<tilemap::Window>>,
 }
 
 /// The host heap a copy's buffer is placed over, whole, and the buffers
@@ -361,7 +377,8 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
     buffer
 }
 
-/// The most bytes of windows outside buffers whose copies are buffers in
+/// The most bytes of windows outside buffers, and of read-only title
+/// buffers that the placement line moves there, whose copies are buffers in
 /// the card's memory that the CPU maps (a GPU upload heap: write-combined
 /// over the large BAR): 4,096 MB.
 ///
@@ -381,17 +398,18 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
 /// buffers"; counted on the memory line if one does: it works, slowly),
 /// and diagnostics.
 ///
-/// A window is mapped while the bytes are under this number and the card
-/// has room by the layer's budget, as for title buffers (`card_for`).
-const WINDOW_MAPPED_MOST: u64 = 4096 << 20;
+/// A window or read-only title buffer is mapped while the bytes are under
+/// this number and the card has room by the layer's budget, as for title
+/// buffers (`card_for`).
+const MAPPED_MOST: u64 = 4096 << 20;
 
-/// Mapped windows ([`WINDOW_MAPPED_MOST`]): bytes alive, windows made,
-/// windows left in the PC's memory for room, and declarations of shader
+/// Mapped copies ([`MAPPED_MOST`]): bytes alive, copies made, copies left
+/// in the PC's memory or staging copy for room, and declarations of shader
 /// writes to them (each makes the CPU read the copy over the bus).
 pub(crate) static MAPPED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Bytes the CPU read from copies mapped in the card's memory (`data` of a
-/// copy with `mapped`, write-combined over the bus) since the last
+/// copy with `mapped != 0`, write-combined over the bus) since the last
 /// frame-rate line, by caller: a snapshot of a declared range (0), the
 /// compare of the relay's landing and of a waited-for submission (1,
 /// `find_all`), unused (2), the relay's merge (3), diagnostics (4:
@@ -442,26 +460,45 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
     }
 }
 
-/// A buffer of `size` bytes in the card's memory that the CPU maps, for a
-/// window, if it is to be there ([`WINDOW_MAPPED_MOST`]).
-fn window_mapped_for(size: u64, spilled: &mut bool) -> Option<(ID3D12Resource, *mut u8)> {
+fn mapped_alloc(len: u64) -> u64 {
+    len.next_multiple_of(1 << 16).max(1)
+}
+
+fn mapped_fits(live: u64, bytes: u64) -> bool {
+    live.checked_add(bytes).is_some_and(|total| total <= MAPPED_MOST)
+}
+
+/// A buffer of `len` bytes in the card's memory that the CPU maps, for a
+/// window or a promoted read-only title buffer, if it is to be there
+/// ([`MAPPED_MOST`]). Returns the buffer, its mapping, and the bytes charged
+/// in [`MAPPED`].
+fn mapped_buffer_for(len: u64, spilled: &mut bool) -> Option<(ID3D12Resource, *mut u8, u64)> {
     let host = host()?;
-    let room = crate::cardmem::may_place(size);
-    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
-        if room {
-            MAPPED[0].fetch_sub(size, Ordering::Relaxed);
-        }
-        MAPPED[2].fetch_add(1, Ordering::Relaxed);
-        *spilled = size >= CARD_LEAST && crate::cardmem::placeline::enabled() && host.card_mapped_supported();
+    if !host.card_mapped_supported() {
         return None;
     }
-    let made = host.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true);
-    if made.is_none() {
-        MAPPED[0].fetch_sub(size, Ordering::Relaxed);
-    } else {
-        MAPPED[1].fetch_add(1, Ordering::Relaxed);
+    let size = mapped_alloc(len);
+    let room = crate::cardmem::may_place(size);
+    let fits = room && MAPPED[0].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
+        mapped_fits(live, size).then_some(live + size)
+    }).is_ok();
+    if !room || !fits {
+        MAPPED[2].fetch_add(1, Ordering::Relaxed);
+        *spilled = size >= CARD_LEAST
+            && crate::cardmem::placeline::movable(size)
+            && crate::cardmem::placeline::enabled();
+        return None;
     }
-    made
+    match host.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true) {
+        Some((buffer, data)) => {
+            MAPPED[1].fetch_add(1, Ordering::Relaxed);
+            Some((buffer, data, size))
+        }
+        None => {
+            MAPPED[0].fetch_sub(size, Ordering::Relaxed);
+            None
+        }
+    }
 }
 
 /// The copies in the card's memory whose CPU side changed since they were
@@ -809,6 +846,14 @@ fn store_runs(start: usize, bytes: &[u8], runs: &[(usize, usize)], failed: &mut 
     #[cfg(feature = "diagnostics")]
     for (count, v) in STORED.iter().zip([1, runs.len(), last + n - first, stored]) {
         count.fetch_add(v as u64, Ordering::Relaxed);
+    }
+    if stored != 0 {
+        crate::cardmem::transfers::back(
+            start + first,
+            last + n - first,
+            stored as u64,
+            crate::cardmem::transfers::Origin::TitleBack,
+        );
     }
     stored
 }
@@ -1656,8 +1701,13 @@ pub(crate) fn find_all(work: &[(Arc<Shadow>, usize, usize)]) -> Vec<Vec<(usize, 
         .iter()
         .map(|(shadow, address, end)| {
             let (from, to) = shadow.inside(*address, end.saturating_sub(*address));
-            if shadow.mapped {
+            if shadow.mapped != 0 {
                 mapped_read(1, to.saturating_sub(from));
+                let len = to.saturating_sub(from);
+                crate::cardmem::transfers::cpu_read(shadow.start as usize + from, len);
+                if let Some(window) = &shadow.mixed {
+                    window.cpu_read(from as u64, len as u64, crate::frame::current());
+                }
             }
             // The snapshot's memory stays until the range is done with
             // (`copy_back_done`), which comes after this.
@@ -1851,27 +1901,162 @@ pub(crate) fn merged_stats() -> [u64; 3] {
 /// (offset, bytes) in order: every differing byte is in a run and no equal
 /// byte is.
 fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: Runtime feature detection precedes the call.
+        return unsafe { changed_runs_avx2(now, was) };
+    }
+    changed_runs_scalar(now, was)
+}
+
+fn changed_runs_scalar(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
     let n = now.len().min(was.len());
     let mut runs = Vec::new();
-    let mut i = 0;
-    while i < n {
-        // Equal bytes, eight at a time while they last.
-        while i + 8 <= n && now[i..i + 8] == was[i..i + 8] {
-            i += 8;
+    let mut start = None;
+    for j in 0..n {
+        match (start, now[j] != was[j]) {
+            (None, true) => start = Some(j),
+            (Some(begin), false) => {
+                runs.push((begin, j - begin));
+                start = None;
+            }
+            _ => {}
         }
-        while i < n && now[i] == was[i] {
-            i += 1;
-        }
-        if i >= n {
-            break;
-        }
-        let first = i;
-        while i < n && now[i] != was[i] {
-            i += 1;
-        }
-        runs.push((first, i - first));
+    }
+    if let Some(begin) = start {
+        runs.push((begin, n - begin));
     }
     runs
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn changed_runs_avx2(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+    use std::arch::x86_64::*;
+
+    let n = now.len().min(was.len());
+    let mut runs = Vec::new();
+    let mut start = None;
+    let mut i = 0;
+    while n - i >= 32 {
+        // SAFETY: Both loads are within the common length and need no alignment.
+        let (a, b) = unsafe {
+            (
+                _mm256_loadu_si256(now.as_ptr().add(i).cast()),
+                _mm256_loadu_si256(was.as_ptr().add(i).cast()),
+            )
+        };
+        let diff = !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32);
+        // Each bit marks a transition; bit zero uses the previous block's state.
+        let mut edges = diff ^ ((diff << 1) | u32::from(start.is_some()));
+        while edges != 0 {
+            let pos = i + edges.trailing_zeros() as usize;
+            if let Some(begin) = start.take() {
+                runs.push((begin, pos - begin));
+            } else {
+                start = Some(pos);
+            }
+            edges &= edges - 1;
+        }
+        i += 32;
+    }
+    for j in i..n {
+        match (start, now[j] != was[j]) {
+            (None, true) => start = Some(j),
+            (Some(begin), false) => {
+                runs.push((begin, j - begin));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(begin) = start {
+        runs.push((begin, n - begin));
+    }
+    runs
+}
+
+#[cfg(test)]
+mod changed_run_avx2_tests {
+    use super::changed_runs;
+
+    #[test]
+    fn changed_runs_preserve_boundaries_and_unequal_lengths() {
+        for len in [0, 1, 31, 32, 33, 63, 64, 65, 95, 96, 97, 130] {
+            let old = vec![42; len + 1];
+            for offset in [0, 23, 29, 31, 32, 59, 63, 65, 95] {
+                for bits in 0u32..256 {
+                    let mut now = old[..len].to_vec();
+                    let mut expected = Vec::new();
+                    for bit in 0..8 {
+                        let pos = offset + bit;
+                        if pos < len && bits & (1 << bit) != 0 {
+                            now[pos] ^= 17;
+                            if let Some((begin, count)) = expected.last_mut()
+                                && *begin + *count == pos
+                            {
+                                *count += 1;
+                            } else {
+                                expected.push((pos, 1));
+                            }
+                        }
+                    }
+                    assert_eq!(changed_runs(&now, &old), expected);
+                    assert_eq!(changed_runs(&old, &now), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changed_runs_handle_whole_blocks_and_dense_transitions() {
+        let old = vec![0; 65_536];
+        let mut now = vec![1; old.len()];
+        assert_eq!(changed_runs(&now, &old), [(0, old.len())]);
+        for byte in now.iter_mut().skip(1).step_by(2) {
+            *byte = 0;
+        }
+        let expected: Vec<_> = (0..old.len()).step_by(2).map(|offset| (offset, 1)).collect();
+        assert_eq!(changed_runs(&now, &old), expected);
+        assert!(changed_runs(&old, &old).is_empty());
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn changed_runs_avx2_matches_scalar_on_random_buffers() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+
+        // Fixed seed for reproducible failures. Vary the density of changes so
+        // that equal bytes and runs spanning multiple blocks are both common.
+        let mut seed = 0x4683_abcd_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        };
+        for len in (0..=129).chain([255, 256, 257, 65_535, 65_536]) {
+            for density in [0, 8, 128, 248] {
+                let longer = len + 1 + usize::from(next() % 32);
+                let was: Vec<_> = (0..longer).map(|_| next()).collect();
+                let mut now = was.clone();
+                for byte in &mut now {
+                    if next() < density {
+                        *byte ^= next() | 1;
+                    }
+                }
+                for (n, m) in [(len, len), (len, longer), (longer, len)] {
+                    let (now, was) = (&now[..n], &was[..m]);
+                    let expected = super::changed_runs_scalar(now, was);
+                    // SAFETY: The runtime check above guarantees AVX2 support.
+                    let actual = unsafe { super::changed_runs_avx2(now, was) };
+                    assert_eq!(actual, expected, "now={n}, was={m}, density={density}");
+                }
+            }
+        }
+    }
 }
 
 /// Host copies alive (also those only a list, a descriptor pass or a
@@ -1944,8 +2129,8 @@ impl Drop for Shadow {
         LIVE[0].fetch_sub(1, Ordering::Relaxed);
         LIVE[1].fetch_sub(self.len, Ordering::Relaxed);
         let window = self.window;
-        if self.mapped {
-            MAPPED[0].fetch_sub(self.len, Ordering::Relaxed);
+        if self.mapped != 0 {
+            MAPPED[0].fetch_sub(self.mapped, Ordering::Relaxed);
         }
         if self.uploaded.is_some() {
             UPLOADED_LIVE[0].fetch_sub(1, Ordering::Relaxed);
@@ -1962,7 +2147,7 @@ impl Drop for Shadow {
                 TAKEN_LIVE[0].fetch_sub(1, Ordering::Relaxed);
                 TAKEN_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
             }
-        } else if self.card.is_none() && !window && !self.mapped && self.len.next_multiple_of(1 << 16) < CARD_LEAST {
+        } else if self.card.is_none() && !window && self.mapped == 0 && self.len.next_multiple_of(1 << 16) < CARD_LEAST {
             SMALL[0].fetch_sub(1, Ordering::Relaxed);
         }
         if let Some(card) = &mut self.card {
@@ -2297,6 +2482,7 @@ impl Shadow {
     pub(crate) fn used_by(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         self.place.asked(ask.who());
         self.used_again();
+        self.note_tile_gpu_read_at(address, len);
         if let Some(object) = &self.uploaded
             && object.lock_open()
             && list.note_open_use(object)
@@ -2331,6 +2517,7 @@ impl Shadow {
             return;
         }
         let len = len.min(self.start + self.len - address);
+        self.note_tile_gpu_read_at(address, len);
         list.defer_refresh(self, address as usize, len as usize, ask);
     }
 
@@ -2418,6 +2605,7 @@ impl Shadow {
             return;
         }
         let len = len.min(self.start + self.len - address);
+        self.note_tile_gpu_read_at(address, len);
         list.defer_exact(self, address as usize, len as usize, ask);
     }
 
@@ -2430,6 +2618,47 @@ impl Shadow {
             let d = unsafe { self.buffer.GetDesc() };
             (d.Width, d.Flags)
         })
+    }
+
+    fn note_tile_gpu_read_at(&self, address: u64, len: u64) {
+        if let Some(window) = &self.mixed {
+            if let Some(offset) = address.checked_sub(self.start) {
+                window.gpu_read(offset, len, crate::frame::current());
+            }
+        }
+    }
+
+    fn note_tile_gpu_write_at(&self, address: u64, len: u64) {
+        if let Some(window) = &self.mixed {
+            if let Some(offset) = address.checked_sub(self.start) {
+                window.gpu_write(offset, len, crate::frame::current());
+            }
+        }
+    }
+
+    /// A CPU read of a mapped copy's `[offset, offset + len)`: transfer
+    /// profile evidence and tilemapper mixed evidence.
+    fn note_cpu_read_range(&self, offset: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        crate::cardmem::transfers::cpu_read(self.start as usize + offset, len);
+        if let Some(window) = &self.mixed {
+            window.cpu_read(offset as u64, len as u64, crate::frame::current());
+        }
+    }
+
+    fn transfer_origin(&self) -> crate::cardmem::transfers::Origin {
+        use crate::cardmem::transfers::Origin;
+        if self.window {
+            if self.mapped != 0 { Origin::WindowMapped } else { Origin::WindowPc }
+        } else if self.card.is_some() {
+            Origin::CardStaging
+        } else if self.fed {
+            Origin::FedHeap
+        } else {
+            Origin::TitleBuffer
+        }
     }
 
     fn new(buffer: ID3D12Resource, data: *mut u8, gpu: u64, start: u64, len: u64) -> Shadow {
@@ -2478,7 +2707,7 @@ impl Shadow {
             card: None,
             seen: AtomicU64::new(u64::MAX),
             window: false,
-            mapped: false,
+            mapped: 0,
             owned: false,
             taken: false,
             pieces: false,
@@ -2490,6 +2719,7 @@ impl Shadow {
             held: Default::default(),
             slab: None,
             place: crate::cardmem::placeline::Mark::new(),
+            mixed: None,
         }
     }
 
@@ -2840,7 +3070,7 @@ impl Shadow {
     /// copy would write over them).
     ///
     /// Five runs: these ranges were declared with `writing`, and in
-    /// windows mapped in the card's memory ([`WINDOW_MAPPED_MOST`]) its
+    /// windows mapped in the card's memory ([`MAPPED_MOST`]) its
     /// snapshot read them over the bus, write-combined:
     /// under 1 MB a frame took the snapshots from 2.3 ms (a run that had no
     /// such ranges) to 26-120 ms, 62% of the submitting thread (a run's
@@ -2872,7 +3102,8 @@ impl Shadow {
         if self.owned {
             return;
         }
-        if self.mapped {
+        self.note_tile_gpu_write_at(address as u64, len as u64);
+        if self.mapped != 0 {
             MAPPED[3].fetch_add(1, Ordering::Relaxed);
         }
         let range = (address, address + len);
@@ -2940,8 +3171,11 @@ impl Shadow {
         self.has_pending.store(true, Ordering::Release);
         let taken: usize = parts.iter().map(|&(from, to)| to.saturating_sub(from)).sum();
         BACK_CLASS[usize::from(!self.window)].fetch_add(taken as u64, Ordering::Relaxed);
-        if self.mapped {
+        if self.mapped != 0 {
             mapped_read(0, taken);
+            for &(from, to) in &parts {
+                self.note_cpu_read_range(from, to.saturating_sub(from));
+            }
         }
         let total = self.len as usize;
         let mut before = locked(&self.before, 4);
@@ -3016,6 +3250,9 @@ impl Shadow {
             // work for small ranges.
             let (mut title, mut runs) = (Vec::new(), Vec::new());
             for (at, n) in differing {
+                if self.mapped != 0 {
+                    self.note_cpu_read_range(at, n);
+                }
                 // SAFETY: inside the mapping; only the submitting thread
                 // writes it.
                 let host = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), n) };
@@ -3086,8 +3323,9 @@ impl Shadow {
             race(4, || format!("copy {id}: merge of {:#x}+{n:#x} found no snapshot", start + at));
             return 0;
         };
-        if self.mapped {
+        if self.mapped != 0 {
             mapped_read(3, n);
+            self.note_cpu_read_range(at, n);
         }
         now.clear();
         now.reserve(n);
@@ -3827,6 +4065,10 @@ impl Shadow {
         let at = unsafe { self.data.add(from - start) };
         crate::host::copy_mapped(at, from as *const u8, to - from, false);
         self.card_changed(from - start, to - start);
+        crate::cardmem::transfers::up(from, to - from, self.transfer_origin());
+        if let Some(window) = &self.mixed {
+            window.copy_up((from - start) as u64, (to - from) as u64, crate::frame::current());
+        }
         to - from
     }
 
@@ -4116,7 +4358,7 @@ impl Shadow {
             "owned"
         } else if self.card.is_some() {
             "card"
-        } else if self.mapped {
+        } else if self.mapped != 0 {
             "mapped"
         } else if self.window {
             "pcw"
@@ -4804,6 +5046,14 @@ fn owned_upload_held(
             }
         }
     }
+    let origin = if shadow.uploaded.is_some() {
+        crate::cardmem::transfers::Origin::ObjectQueued
+    } else if shadow.readback.is_some() {
+        crate::cardmem::transfers::Origin::ReadbackUpload
+    } else {
+        crate::cardmem::transfers::Origin::TakenUpload
+    };
+    crate::cardmem::transfers::up(shadow.start as usize, len as usize, origin);
     sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, len, arena });
     objdirect::queued(shadow);
     OWNED_WAITING.store(true, Ordering::Release);
@@ -5356,7 +5606,7 @@ fn windows_in_heaps() -> (u64, u64) {
 
 /// Small copies asked for this frame, by placement ([`SMALL`]).
 fn note_small(shadow: &Shadow) {
-    if !shadow.owned && !shadow.mapped && shadow.len.next_multiple_of(1 << 16) < CARD_LEAST {
+    if !shadow.owned && shadow.mapped == 0 && shadow.len.next_multiple_of(1 << 16) < CARD_LEAST {
         // Read first: most asks find it noted (a store each time made
         // every binding thread write the copy's line).
         let frame = crate::frame::current();
@@ -5716,14 +5966,37 @@ fn host_ram_floor_preserves_promotion_rollback_and_card_budget_fallback() {
     assert_eq!(spilled, Some((42, None)));
 }
 
+#[test]
+fn mapped_copies_charge_their_rounded_size_within_the_shared_cap() {
+    assert_eq!(mapped_alloc(1), 1 << 16);
+    assert_eq!(mapped_alloc(1 << 20), 1 << 20);
+    assert_eq!(mapped_alloc((1 << 20) + 1), (1 << 20) + (1 << 16));
+    assert!(mapped_fits(MAPPED_MOST - 1, 1));
+    assert!(!mapped_fits(MAPPED_MOST, 1));
+    assert!(!mapped_fits(u64::MAX, 2));
+}
+
+#[test]
+fn promotion_plan_selects_mapped_memory_or_keeps_the_card_copy() {
+    assert_eq!(promotion_plan(true, false, true), Promotion::WindowMapped);
+    assert_eq!(promotion_plan(true, false, false), Promotion::Keep);
+    assert_eq!(promotion_plan(false, true, true), Promotion::Mapped);
+    assert_eq!(promotion_plan(false, true, false), Promotion::Keep);
+    assert_eq!(promotion_plan(false, false, true), Promotion::Mapped);
+    assert_eq!(promotion_plan(false, false, false), Promotion::CardCopy);
+}
+
 /// A mirrored copy of the title buffer `[start, start + len)`: a buffer in
 /// the PC's memory of its size on 64 KiB (views ending in the buffer's last
-/// 256 bytes fit; shaders write some buffers, so not upload memory), and,
+/// 256 bytes fit; shaders write some buffers, so it starts there), and,
 /// for a big one with `cards`, a buffer in the card's memory that shaders
 /// see, the one in the PC's memory then the CPU's side ([`card_for`]).
+/// Large copies are candidates for [`place_move`] to replace with one
+/// CPU-mapped card buffer once they stay read-only and hot.
 fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
     let host = host()?;
+    let mapped_ok = host.card_mapped_supported();
     let mut spilled = false;
     let mut slab = None;
     let make_host = || {
@@ -5781,8 +6054,9 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
     }
     shadow.slab = slab;
     shadow.card = card;
-    if spilled {
-        shadow.place.spilled();
+    let can_move = crate::cardmem::placeline::movable(size);
+    if can_move && size >= CARD_LEAST && (spilled || (!card_only && mapped_ok)) {
+        shadow.place.track();
     }
     Some(shadow)
 }
@@ -6182,18 +6456,40 @@ fn heap_window_buffer(start: u64, len: u64) -> Option<(ID3D12Resource, *mut u8, 
 }
 
 fn window_mirror(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
-    // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`).
+    if !card_only && tilemap::selected(start, len) {
+        let mixed = Box::new(tilemap::Window::new(len));
+        if let Some(shadow) = window_mirror_with(start, len, false, Some(mixed)) {
+            return Some(shadow);
+        }
+        // The PC heap could not be made: use the regular path so a window
+        // is still created (mapped, or a committed buffer) when possible.
+    }
+    window_mirror_with(start, len, card_only, None)
+}
+
+fn window_mirror_with(
+    start: u64,
+    len: u64,
+    card_only: bool,
+    mixed: Option<Box<tilemap::Window>>,
+) -> Option<Shadow> {
+    // Mapped in the card's memory, with room (`MAPPED_MOST`). Prototype
+    // mixed windows start and fall back in PC memory; only their tile mover
+    // promotes them to mapped memory.
     let mut spilled = false;
-    let mapped = window_mapped_for(len, &mut spilled);
-    let is_mapped = mapped.is_some();
-    let (buffer, data, grid) = match mapped {
-        Some((buffer, data)) => (buffer, data, None),
+    let mapped = if mixed.is_some() && !card_only {
+        None
+    } else {
+        mapped_buffer_for(len, &mut spilled)
+    };
+    let (buffer, data, grid, mapped_bytes) = match mapped {
+        Some((buffer, data, bytes)) => (buffer, data, None, bytes),
         None if card_only => return None,
         // A heap of its own for the 64 KiB-shifted alias buffers of
         // stride-12 views (or a committed buffer as before).
         None => {
             let (buffer, data, grid) = heap_window_buffer(start, len)?;
-            (buffer, data, grid)
+            (buffer, data, grid, 0)
         }
     };
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
@@ -6206,28 +6502,88 @@ fn window_mirror(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
     );
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
-    shadow.mapped = is_mapped;
+    shadow.mapped = mapped_bytes;
     shadow.lines = grid;
-    if spilled {
-        shadow.place.spilled();
+    if spilled && mixed.is_none() {
+        shadow.place.track();
     }
+    shadow.mixed = mixed;
     Some(shadow)
+}
+
+/// A read-only title buffer's copy in a single buffer in the card's memory
+/// that the CPU maps, made when [`place_move`] promotes it.
+fn mapped_title_mirror(start: u64, len: u64) -> Option<Shadow> {
+    let mut spilled = false;
+    let (buffer, data, bytes) = mapped_buffer_for(len, &mut spilled)?;
+    crate::host::name(&buffer, || format!("title buffer {start:#x}+{len:#x} mapped"));
+    // SAFETY: a live buffer.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    tracing::debug!(
+        start = format_args!("{start:#x}"),
+        len,
+        "host copy: a buffer's is mapped in the card's memory"
+    );
+    let mut shadow = Shadow::new(buffer, data, gpu, start, len);
+    shadow.mapped = bytes;
+    Some(shadow)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Promotion {
+    WindowMapped,
+    Mapped,
+    CardCopy,
+    Keep,
+}
+
+fn promotion_plan(window: bool, has_card: bool, mapped_fits: bool) -> Promotion {
+    if window {
+        if mapped_fits {
+            Promotion::WindowMapped
+        } else {
+            Promotion::Keep
+        }
+    } else if mapped_fits {
+        Promotion::Mapped
+    } else if has_card {
+        Promotion::Keep
+    } else {
+        Promotion::CardCopy
+    }
+}
+
+fn card_copy(start: u64, len: u64, bytes: u64) -> Option<Shadow> {
+    if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > CARD_MOST {
+        return None;
+    }
+    mirrored(start, len, true)
 }
 
 /// Build the replacement before swapping the table entry. New bindings
 /// refresh it normally; recorded lists retain the copy they bound.
 pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
     let (start, len) = copy.span();
-    let replacement = if copy.window {
-        if MAPPED[0].load(Ordering::Relaxed) + bytes > WINDOW_MAPPED_MOST {
-            return false;
+    if !crate::cardmem::placeline::movable(bytes) {
+        return false;
+    }
+    let fits_mapped = mapped_fits(MAPPED[0].load(Ordering::Relaxed), mapped_alloc(len));
+    let replacement = match promotion_plan(copy.window, copy.card.is_some(), fits_mapped) {
+        Promotion::Keep => return false,
+        Promotion::WindowMapped => window_mirror(start, len, true),
+        Promotion::Mapped => {
+            // A read-only title buffer: one mapped buffer in the card's memory
+            // in place of the RAM copy, or of the RAM staging copy and the
+            // card's copy beside it. If the allocation fails, a buffer with
+            // no card copy falls back to a card copy; one already in card
+            // memory keeps it.
+            match mapped_title_mirror(start, len) {
+                Some(mapped) => Some(mapped),
+                None if copy.card.is_none() => card_copy(start, len, bytes),
+                None => None,
+            }
         }
-        window_mirror(start, len, true)
-    } else {
-        if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > CARD_MOST {
-            return false;
-        }
-        mirrored(start, len, true)
+        Promotion::CardCopy => card_copy(start, len, bytes),
     };
     let Some(replacement) = replacement else { return false };
     let replacement = Arc::new(replacement);
@@ -6256,7 +6612,9 @@ pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
         let old = entry.shadow.replace(replacement.clone()).expect("matched the old shadow");
         crate::descriptor::stage::changed(start, entry.end);
         drop(map);
-        CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&replacement));
+        if replacement.card.is_some() {
+            CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&replacement));
+        }
         old
     };
     old.place.promoted();

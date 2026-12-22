@@ -188,7 +188,7 @@ pub(crate) async fn build_diagnostics(
             &base,
             &history,
             lines_per_source.unwrap_or(40),
-            &hardware::for_diagnostics(),
+            &hardware::for_config(&config),
         )
     })
     .await

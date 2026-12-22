@@ -4,7 +4,7 @@
 //!
 //! The offline pass has no VRAM limit. Every successfully decoded block stays
 //! on disk. `texture_prewarm::startup_preload` chooses the subset that fits
-//! the live combined Core + Detailed VRAM guardrail at game startup.
+//! the available live VRAM at game startup.
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -104,36 +104,6 @@ impl TextureCategory {
     }
 }
 
-/// Where a detailed texture is placed at game startup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ResidencyPriority {
-    /// Highest-priority detailed textures: NPCs, water, shared interiors and
-    /// building detail maps. Selected into the combined VRAM pool first.
-    Vram,
-    /// Secondary interior/district detail textures. Staged into the pinned
-    /// System RAM cache when free RAM is at least 6 GiB on 12 GB and 12 GB+
-    /// tiers (up to 3.5 GiB pinned).
-    RamStage,
-}
-
-impl ResidencyPriority {
-    pub fn code(self) -> u8 {
-        match self {
-            Self::Vram => 0,
-            Self::RamStage => 1,
-        }
-    }
-
-    pub fn from_code(code: u8) -> Option<Self> {
-        match code {
-            0 => Some(Self::Vram),
-            1 => Some(Self::RamStage),
-            _ => None,
-        }
-    }
-}
-
 /// GPU-ready cache block format stored in `detailed-textures-cache.bin`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -186,7 +156,6 @@ pub struct DetailedManifestEntry {
     pub source_hash: [u8; 24],
     pub codec: CacheCodec,
     pub category: TextureCategory,
-    pub priority: ResidencyPriority,
     pub bc: u8,
     /// Shared interior material or building detail map.
     pub shared_interior: bool,
@@ -207,7 +176,6 @@ impl DetailedManifestEntry {
         out[44..68].copy_from_slice(&self.source_hash);
         out[68] = self.codec.code();
         out[69] = self.category.index() as u8;
-        out[70] = self.priority.code();
         out[71] = self.bc;
         out[72] = u8::from(self.shared_interior);
     }
@@ -239,7 +207,6 @@ impl DetailedManifestEntry {
             source_hash,
             codec: CacheCodec::from_code(bytes[68])?,
             category,
-            priority: ResidencyPriority::from_code(bytes[70])?,
             bc: bytes[71],
             shared_interior: bytes[72] & 1 != 0,
         })
@@ -440,7 +407,6 @@ pub struct DetailedSourceEntry {
     /// Optional explicit BCPack format (1..7), overriding the option bits.
     pub bc: Option<u8>,
     pub category: Option<TextureCategory>,
-    pub priority: Option<ResidencyPriority>,
     pub content_path: u32,
     pub content_index: u32,
     pub first: u32,
@@ -536,7 +502,6 @@ fn dstorage_manifest_entry(
     record: &[u8; DSTORAGE_RECORD],
     archive: &str,
     category: TextureCategory,
-    priority: ResidencyPriority,
     shared_interior: bool,
     payload_offset: u64,
     len: u32,
@@ -595,7 +560,6 @@ fn dstorage_manifest_entry(
         source_hash: source_hash(archive, &source),
         codec,
         category,
-        priority,
         bc,
         shared_interior,
     })
@@ -664,7 +628,7 @@ fn scan_dstorage(cache_dir: &Path) -> ExistingDstorage {
             continue;
         }
         let archive = String::from_utf8_lossy(&path);
-        let (category, priority, shared_interior) = classify(&archive, None, None);
+        let (category, shared_interior) = classify(&archive, None);
         let Some(payload_offset) = offset
             .checked_add(DSTORAGE_DATA_HEAD as u64)
             .and_then(|value| value.checked_add(path_len as u64))
@@ -677,7 +641,6 @@ fn scan_dstorage(cache_dir: &Path) -> ExistingDstorage {
             &record,
             &archive,
             category,
-            priority,
             shared_interior,
             payload_offset,
             len,
@@ -728,12 +691,9 @@ fn has_any(tokens: &[String], needles: &[&str]) -> bool {
 }
 
 /// Classifies an asset by its request name/path keywords. Explicit metadata
-/// from the source list always wins.
-pub fn classify(
-    name: &str,
-    explicit: Option<TextureCategory>,
-    explicit_priority: Option<ResidencyPriority>,
-) -> (TextureCategory, ResidencyPriority, bool) {
+/// from the source list always wins. The boolean marks a shared interior
+/// material or building detail map.
+pub fn classify(name: &str, explicit: Option<TextureCategory>) -> (TextureCategory, bool) {
     let lower = name.to_ascii_lowercase();
     let parts = tokens(&lower);
     let category = explicit.unwrap_or_else(|| {
@@ -783,14 +743,7 @@ pub fn classify(
                 "roughness", "facade", "molding", "brick", "concrete",
             ],
         );
-    let priority = explicit_priority.unwrap_or_else(|| {
-        if category == TextureCategory::InteriorsBuildings && !shared_interior {
-            ResidencyPriority::RamStage
-        } else {
-            ResidencyPriority::Vram
-        }
-    });
-    (category, priority, shared_interior)
+    (category, shared_interior)
 }
 
 /// Parses the tab-separated request catalog written by the DirectStorage cache.
@@ -1154,10 +1107,9 @@ pub fn prewarm_detailed(
 
     let mut totals = [0u32; 5];
     for (_, entry) in &descriptors {
-        let (category, _, _) = classify(
+        let (category, _) = classify(
             if entry.name.is_empty() { &entry.archive } else { &entry.name },
             entry.category,
-            entry.priority,
         );
         totals[category.index()] = totals[category.index()].saturating_add(1);
     }
@@ -1187,10 +1139,9 @@ pub fn prewarm_detailed(
     let mut archives_seen = HashSet::new();
 
     for (archive, source) in descriptors {
-        let (category, priority, shared_interior) = classify(
+        let (category, shared_interior) = classify(
             if source.name.is_empty() { &source.archive } else { &source.name },
             source.category,
-            source.priority,
         );
         let category_index = category.index();
         progress_state.categories[category_index].processed += 1;
@@ -1230,7 +1181,6 @@ pub fn prewarm_detailed(
                     source_hash: source_hash(&source.archive, &source),
                     codec,
                     category,
-                    priority,
                     bc: source.bc(),
                     shared_interior,
                 });
@@ -1323,10 +1273,9 @@ pub fn category_totals(
         if !seen.insert(key) {
             continue;
         }
-        let (category, _, _) = classify(
+        let (category, _) = classify(
             if entry.name.is_empty() { &entry.archive } else { &entry.name },
             entry.category,
-            entry.priority,
         );
         totals[category.index()] = totals[category.index()].saturating_add(1);
     }
@@ -1373,42 +1322,40 @@ mod tests {
     }
 
     #[test]
-    fn classification_covers_all_five_categories_and_residency_tiers() {
+    fn classification_covers_all_five_categories_and_shared_interiors() {
         let cases = [
-            ("npc_ped_face_normal", TextureCategory::NpcsCharacters, ResidencyPriority::Vram),
-            ("ped_clothing_diffuse", TextureCategory::NpcsCharacters, ResidencyPriority::Vram),
-            ("water_ocean_caustic_foam", TextureCategory::WaterFx, ResidencyPriority::Vram),
-            ("water_normals", TextureCategory::WaterFx, ResidencyPriority::Vram),
-            ("building_trim_decal_roughness", TextureCategory::InteriorsBuildings, ResidencyPriority::Vram),
-            ("shared_interior_material", TextureCategory::InteriorsBuildings, ResidencyPriority::Vram),
-            ("apartment_room_secondary", TextureCategory::InteriorsBuildings, ResidencyPriority::RamStage),
-            ("district_shop_prop", TextureCategory::InteriorsBuildings, ResidencyPriority::RamStage),
-            ("vehicle_car_wheel", TextureCategory::Vehicles, ResidencyPriority::Vram),
-            ("vehicle_detail_normal", TextureCategory::Vehicles, ResidencyPriority::Vram),
-            ("pedestrian_face_cloth", TextureCategory::NpcsCharacters, ResidencyPriority::Vram),
-            ("road_surface", TextureCategory::RoadsWorld, ResidencyPriority::Vram),
-            ("season_weather", TextureCategory::RoadsWorld, ResidencyPriority::Vram),
-            ("carpet_shop_floor", TextureCategory::InteriorsBuildings, ResidencyPriority::RamStage),
-            ("roads_asphalt_sidewalk", TextureCategory::RoadsWorld, ResidencyPriority::Vram),
+            ("npc_ped_face_normal", TextureCategory::NpcsCharacters),
+            ("ped_clothing_diffuse", TextureCategory::NpcsCharacters),
+            ("water_ocean_caustic_foam", TextureCategory::WaterFx),
+            ("water_normals", TextureCategory::WaterFx),
+            ("building_trim_decal_roughness", TextureCategory::InteriorsBuildings),
+            ("shared_interior_material", TextureCategory::InteriorsBuildings),
+            ("apartment_room_secondary", TextureCategory::InteriorsBuildings),
+            ("district_shop_prop", TextureCategory::InteriorsBuildings),
+            ("vehicle_car_wheel", TextureCategory::Vehicles),
+            ("vehicle_detail_normal", TextureCategory::Vehicles),
+            ("pedestrian_face_cloth", TextureCategory::NpcsCharacters),
+            ("road_surface", TextureCategory::RoadsWorld),
+            ("season_weather", TextureCategory::RoadsWorld),
+            ("carpet_shop_floor", TextureCategory::InteriorsBuildings),
+            ("roads_asphalt_sidewalk", TextureCategory::RoadsWorld),
         ];
-        for (name, category, priority) in cases {
-            let (got, got_priority, _) = classify(name, None, None);
+        for (name, category) in cases {
+            let (got, _) = classify(name, None);
             assert_eq!(got, category, "{name}");
-            assert_eq!(got_priority, priority, "{name}");
         }
-        let (_, priority, shared) = classify(
+        let (category, shared) = classify(
             "shared_interior_wall_detail",
             Some(TextureCategory::InteriorsBuildings),
-            None,
         );
-        assert_eq!(priority, ResidencyPriority::Vram);
+        assert_eq!(category, TextureCategory::InteriorsBuildings);
         assert!(shared);
-        let (_, priority, _) = classify(
-            "interior_detail",
+        let (category, shared) = classify(
+            "apartment_room_secondary",
             Some(TextureCategory::InteriorsBuildings),
-            Some(ResidencyPriority::RamStage),
         );
-        assert_eq!(priority, ResidencyPriority::RamStage);
+        assert_eq!(category, TextureCategory::InteriorsBuildings);
+        assert!(!shared);
     }
 
     #[test]
@@ -1427,7 +1374,6 @@ mod tests {
             source_hash: [7; 24],
             codec: CacheCodec::Bc7,
             category: TextureCategory::NpcsCharacters,
-            priority: ResidencyPriority::Vram,
             bc: 7,
             shared_interior: false,
         };
@@ -1780,7 +1726,6 @@ mod tests {
             vram_budget: 8 << 30,
             vram_used: 0,
             dedicated_vram: 0,
-            free_ram: 16 << 30,
         };
         let core = super::super::write_manifest(&dir, sample)?;
         assert_eq!(core.entries.len(), 5, "core entries derive from all detailed rows");

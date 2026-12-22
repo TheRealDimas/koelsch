@@ -24,6 +24,7 @@ fn startup_and_report_stamp_each_adapter_with_its_own_driver() {
     hw.driver = Some("572.42".into());
     hw.driver_version = Some("32.0.15.7242 (NVIDIA 572.42)".into());
     hw.additional_adapters.push(hardware::AdditionalAdapter {
+        id: None,
         gpu: "AMD Radeon RX 6750 XT".into(),
         vram_bytes: 12 << 30,
         driver_version: Some("32.0.21001.9024".into()),

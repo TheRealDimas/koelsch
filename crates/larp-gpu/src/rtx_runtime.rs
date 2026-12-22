@@ -678,7 +678,7 @@ pub fn probe() {
     } else {
         handheld
             || intel_dstorage
-            || std::env::var_os("LARP_RTX_IO").is_some_and(|value| !value.is_empty())
+            || crate::nvidia::env_or_active("LARP_RTX_IO", false, crate::nvidia::Switch::RtxIo)
     };
     if !should_probe(nvidia, handheld && !intel, intel_dstorage) && !rtx_io_requested {
         return;

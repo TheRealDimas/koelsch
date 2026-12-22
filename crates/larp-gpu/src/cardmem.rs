@@ -49,10 +49,16 @@ use std::time::{Duration, Instant};
 use crate::hostmem::Pool;
 
 pub(crate) mod placeline;
+pub(crate) mod transfers;
 mod observed;
 pub use observed::observe_settings;
 #[allow(unused_imports)]
 pub(crate) use observed::{observe_adapter, observed_vendor, vram_settings};
+
+/// Diagnostics: logs the top copy-up and copy-back ranges of the frame line.
+pub(crate) fn transfer_line(frames: f64) {
+    transfers::line(frames);
+}
 
 /// What may be done with a pool's memory when the use nears the target
 /// (module comment), in the order it is done.
@@ -109,6 +115,17 @@ pub fn ask(budget: Option<u64>) {
     if let Some(b) = budget {
         tracing::info!("card memory: budget {} MB (--card-budget); the lower of it and the system's holds", b >> 20);
     }
+}
+
+/// Whether mapped placement of hot read-only buffer copies is on.
+pub fn place_move_enabled() -> bool {
+    placeline::enabled()
+}
+
+/// Gives mapped placement the value this run uses: `None` follows
+/// `LARP_PLACE_MOVE`, `Some` overrides it.
+pub fn ask_place_move(on: Option<bool>) {
+    placeline::ask(on);
 }
 
 /// The card's memory as the layer goes by it, in bytes.
@@ -698,7 +715,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         pipelines = { let [made, loaded, ..] = crate::pipeline::host_counts(); made + loaded },
         // Logical copies overlap their physical heaps. Never add these gauges.
         copies_owned_mb = mb(crate::shadow::owned_copies()[1] + crate::shadow::uploaded_copies()[1]),
-        copies_mapped_win_mb = mb(crate::shadow::MAPPED[0].load(Relaxed)),
+        copies_mapped_mb = mb(crate::shadow::MAPPED[0].load(Relaxed)),
         copies_slab_live_mb = mb(slab_live),
         copies_slab_kept_mb = mb(slab_kept),
         rt_slabs = mb(rt.slabs),
@@ -885,10 +902,14 @@ fn placement_room() -> u64 {
 /// title's resources share pages (`crate::poolheap`): on a card whose
 /// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
 /// so a card with room keeps a host copy of its own for each resource.
-/// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
+/// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card; on an
+/// NVIDIA host the F10/file `nvidia_virtual_memory_aliasing` choice wins
+/// over it.
 pub(crate) fn share_pool() -> bool {
-    let explicit = crate::nvidia::env_value("LARP_ALIAS_SHARE", false)
-        .or_else(|| crate::nvidia::active(crate::nvidia::Switch::VirtualMemoryAliasing));
+    let explicit = crate::nvidia::choice(
+        crate::nvidia::active(crate::nvidia::Switch::VirtualMemoryAliasing),
+        crate::nvidia::env_value("LARP_ALIAS_SHARE", false),
+    );
     // By the first figures there are, and then for the run: the budget
     // moves while the title runs, and a pool laid out is not taken apart.
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

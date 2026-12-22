@@ -438,8 +438,30 @@ function renderHardware(): string {
     [t('CPU'), hw?.logicalCores ? t('{0} threads', hw.logicalCores) : unknown],
     [t('OS'), hw?.os || unknown],
   ]
+  const adapters: { id: string, gpu: string, vramBytes: number }[] = []
+  if (hw?.gpuId && hw.gpu) adapters.push({ id: hw.gpuId, gpu: hw.gpu, vramBytes: hw.vramBytes ?? 0 })
+  for (const adapter of hw?.additionalAdapters ?? []) {
+    if (adapter.id) adapters.push({ id: adapter.id, gpu: adapter.gpu, vramBytes: adapter.vramBytes })
+  }
+  const selected = state.config?.preferredGpu ?? ''
+  const adapterSelect = adapters.length > 1 ? `
+    <div class="system-gpu-row">
+      <div class="setting-info">
+        <label class="setting-label" for="preferred-gpu">${tx('Graphics adapter')}</label>
+        <p class="setting-desc">${tx('Choose which GPU the game uses. Automatic picks the fastest GPU.')}</p>
+      </div>
+      <div class="setting-control-cell">
+        <div class="select-wrap">
+          <select id="preferred-gpu" class="select-native" data-preferred-gpu="1">
+            <option value=""${selected && adapters.some(adapter => adapter.id === selected) ? '' : ' selected'}>${tx('Automatic')}</option>
+            ${adapters.map(adapter => `<option value="${esc(adapter.id)}"${selected === adapter.id ? ' selected' : ''}>${esc(compactGpuName(adapter.gpu))}${adapter.vramBytes ? ` (${esc(formatBytes(adapter.vramBytes))})` : ''}</option>`).join('')}
+          </select>
+          <span class="select-chevron">${icons.chevron}</span>
+        </div>
+      </div>
+    </div>` : ''
   return `<dl class="system-hardware">${facts.map(([label, value]) =>
-    `<div><dt>${esc(label)}</dt><dd><bdi>${esc(value)}</bdi></dd></div>`).join('')}</dl>`
+    `<div><dt>${esc(label)}</dt><dd><bdi>${esc(value)}</bdi></dd></div>`).join('')}</dl>${adapterSelect}`
 }
 
 function renderSetupRow(check: SetupCheck): string {

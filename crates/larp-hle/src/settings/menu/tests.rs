@@ -1099,6 +1099,124 @@ fn async_priority_f10_toggle_cycles_launcher_default_off_on_and_overrides_env() 
 }
 
 #[test]
+fn mapped_placement_f10_toggle_saves_and_applies_at_next_start() {
+    if !isolated(&[("LARP_PLACE_MOVE", "0")]) { return }
+    let mut s = menu_with_options();
+    s.path = std::env::temp_dir().join(format!("larp-place-move-menu-{}.ini", std::process::id()));
+    let text = "[picture]\nmapped_placement = default\n";
+    std::fs::write(&s.path, text).unwrap();
+    s.file = file::File::parse(text);
+    s.opts = crate::settings::options(&s.path, &s.file);
+    let i = s.opts.iter().position(|o| o.def.key == "mapped_placement").unwrap();
+    assert_eq!(s.opts[i].env, None, "LARP_PLACE_MOVE is a default, not a lock");
+    assert!(file::default_text().contains("LARP_PLACE_MOVE sets the default; an explicit choice wins over it."));
+    crate::settings::load(s.path.clone());
+    assert!(!larp_gpu::cardmem::place_move_enabled(), "default follows LARP_PLACE_MOVE=0");
+
+    select(&mut s, Tab::Graphics, Item::Option("mapped_placement"));
+    let v = view::build(&mut s);
+    let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
+    assert_eq!(row.control, Control::Switch(false));
+    assert_eq!(row.tag, None);
+    assert!(!row.changed);
+    assert_eq!(
+        v.info.facts.iter().find(|(key, _)| key == "Default").map(|(_, value)| value.as_str()),
+        Some("Off"),
+    );
+    let press_flush = |s: &mut State, key: u32| {
+        press(s, key);
+        assert!(change::flush(s));
+    };
+    press_flush(&mut s, CONFIRM);
+    assert!(std::fs::read_to_string(&s.path).unwrap().contains("mapped_placement = on"));
+    assert!(!larp_gpu::cardmem::place_move_enabled(), "the current run keeps its choice");
+    select(&mut s, Tab::Graphics, Item::Option("mapped_placement"));
+    let v = view::build(&mut s);
+    let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
+    assert_eq!(row.control, Control::Switch(true));
+    assert_eq!(row.tag, Some("Next start".into()));
+    assert!(row.changed);
+    crate::settings::load(s.path.clone());
+    assert!(larp_gpu::cardmem::place_move_enabled(), "on overrides LARP_PLACE_MOVE=0 at the next start");
+
+    select(&mut s, Tab::Graphics, Item::Option("mapped_placement"));
+    press_flush(&mut s, RESET);
+    assert!(std::fs::read_to_string(&s.path).unwrap().contains("mapped_placement = default"));
+    crate::settings::load(s.path.clone());
+    assert!(!larp_gpu::cardmem::place_move_enabled(), "default follows LARP_PLACE_MOVE=0 again");
+    std::fs::remove_file(s.path).unwrap();
+}
+
+#[test]
+fn nvidia_switches_toggle_in_f10_and_override_launcher_env() {
+    use std::fs;
+    use larp_gpu::nvidia::{configured, Switch};
+    if !isolated(&[("LARP_NTC", "1"), ("LARP_MEGA_GEOMETRY", "1")]) { return }
+    for key in [
+        "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT", "LARP_DRS_AUTO_TUNING", "LARP_ASYNC_PRIORITY",
+        "LARP_ALIAS_SHARE", "LARP_ALIAS_TILED", "LARP_AFTERMATH", "LARP_RTX_IO",
+        "LARP_WORK_GRAPHS", "LARP_OMM_DMM", "LARP_SER", "LARP_DIRECT_QUEUE_PSO",
+        "LARP_FAST_CLEAR_DEPTH_BOUNDS", "LARP_VRS_TIER2",
+    ] {
+        // SAFETY: this test runs in its own child process before threads start.
+        unsafe { std::env::remove_var(key) };
+    }
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("larp-nvidia-toggle-{}-{unique}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("settings.ini");
+    let text = file::default_text();
+    fs::write(&path, &text).unwrap();
+    let mut s = open_menu();
+    s.path = path.clone();
+    s.file = file::File::parse(&text);
+    s.opts = crate::settings::options(&path, &s.file);
+    let ntc = s.opts.iter().position(|o| o.def.key == "nvidia_ntc").unwrap();
+    assert_eq!(s.opts[ntc].env, None, "the launcher variable is a default, not a lock");
+    select(&mut s, Tab::Nvidia, Item::Option("nvidia_ntc"));
+    let v = view::build(&mut s);
+    let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
+    assert_eq!(row.control, Control::Switch(true), "the row follows LARP_NTC=1");
+    assert_eq!(row.tag, None);
+    assert!(!v.info.reset);
+    assert_eq!(
+        v.info.facts.iter().find(|(key, _)| key == "Default").map(|(_, value)| value.as_str()),
+        Some("On"),
+    );
+    assert!(!v.info.about.contains("environment variable"), "no environment lock copy");
+    let press_flush = |s: &mut State, key: u32| {
+        press(s, key);
+        assert!(change::flush(s));
+    };
+    press_flush(&mut s, CONFIRM);
+    assert!(fs::read_to_string(&path).unwrap().contains("nvidia_ntc = off"));
+    crate::settings::load(path.clone());
+    assert_eq!(configured(Switch::Ntc), Some(false), "F10 off overrides LARP_NTC=1");
+    select(&mut s, Tab::Nvidia, Item::Option("nvidia_ntc"));
+    let v = view::build(&mut s);
+    let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
+    assert_eq!(row.control, Control::Switch(false));
+    assert_eq!(row.tag, Some("Next start".into()));
+    press_flush(&mut s, CONFIRM);
+    assert!(fs::read_to_string(&path).unwrap().contains("nvidia_ntc = on"));
+    crate::settings::load(path.clone());
+    assert_eq!(configured(Switch::Ntc), Some(true), "F10 on is explicit");
+    select(&mut s, Tab::Nvidia, Item::Option("nvidia_ntc"));
+    press_flush(&mut s, RESET);
+    assert!(fs::read_to_string(&path).unwrap().contains("nvidia_ntc = default"));
+    crate::settings::load(path.clone());
+    assert_eq!(configured(Switch::Ntc), None, "default follows LARP_NTC=1 again");
+    select(&mut s, Tab::Nvidia, Item::Option("nvidia_ntc"));
+    let v = view::build(&mut s);
+    let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
+    assert_eq!(row.control, Control::Switch(true));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn nvidia_rtx_page_edits_save_and_show_guarded_status() {
     use std::fs;
     if !isolated(&[]) { return }
@@ -1115,9 +1233,9 @@ fn nvidia_rtx_page_edits_save_and_show_guarded_status() {
     s.path = path.clone();
     s.file = file::File::parse(&text);
     s.opts = crate::settings::options(&path, &s.file);
-    for o in &mut s.opts {
+    for o in &s.opts {
         if matches!(o.def.target, OptionTarget::NvidiaSwitch(_)) {
-            o.env = None;
+            assert!(o.env.is_none(), "{} must stay editable in F10", o.def.key);
         }
     }
     let keys: Vec<_> = catalog::groups(Tab::Nvidia)

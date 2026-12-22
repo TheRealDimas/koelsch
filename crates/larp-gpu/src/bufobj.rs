@@ -65,9 +65,10 @@ pub(crate) mod seen;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod rings;
 
-/// `LARP_OBJECT_DIRECT=1` (opt-in, default off; LarpCity #5707): an
-/// object's copy in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`),
-/// written in place at first use and a write lock's close where safe
+/// `LARP_OBJECT_DIRECT=1` (opt-in, default off; LarpCity #5707) or the
+/// F10/file `nvidia_rebar_heap_tuning` switch: an object's copy in
+/// CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`), written in place
+/// at first use and a write lock's close where safe
 /// (`crate::shadow::objdirect`). Also enabled by the Intel Arc IGCL ReBAR
 /// switch when the card reports Resizable BAR active. Read once.
 pub(crate) fn direct_wanted() -> bool {
@@ -81,10 +82,11 @@ pub(crate) fn direct_wanted() -> bool {
     })
 }
 
-/// Raw environment wins; else NVIDIA's ReBAR switch; else Intel's IGCL
-/// ReBAR heap switch writes buffer objects in place.
+/// NVIDIA's ReBAR switch (F10/file choice, else the raw `LARP_OBJECT_DIRECT`
+/// default) wins; else Intel's IGCL ReBAR heap switch writes buffer objects
+/// in place.
 fn direct_requested(env: Option<bool>, nvidia_active: Option<bool>, intel_rebar: bool) -> bool {
-    env.or(nvidia_active).unwrap_or(intel_rebar)
+    crate::nvidia::choice(nvidia_active, env).unwrap_or(intel_rebar)
 }
 
 /// The heap an object of the class lies in.
@@ -1123,5 +1125,7 @@ mod tests {
         assert!(direct_requested(Some(true), None, false));
         assert!(direct_requested(None, Some(true), false));
         assert!(!direct_requested(None, Some(false), true));
+        assert!(!direct_requested(Some(true), Some(false), false));
+        assert!(direct_requested(Some(false), Some(true), false));
     }
 }

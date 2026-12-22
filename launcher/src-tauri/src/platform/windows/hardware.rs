@@ -7,7 +7,10 @@ mod linux_tests;
 
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub(super) struct Adapter {
     pub(super) luid: windows::Win32::Foundation::LUID,
     pub gpu: String,
@@ -20,6 +23,7 @@ pub(super) struct Adapter {
 
 #[derive(Clone, Default)]
 pub(super) struct AdapterProbe {
+    pub integrated: Option<bool>,
     pub ray_tracing_tier: Option<u32>,
     pub enhanced_barriers: Option<bool>,
     pub cpu_visible_vidmem: Option<u64>,
@@ -35,7 +39,7 @@ pub(super) struct AdapterProbe {
 }
 
 // Keep setup, launch and diagnostics in the same DXGI preference order.
-pub(super) fn adapters() -> Vec<Adapter> {
+fn query_adapters() -> Vec<Adapter> {
     use windows::{
         Win32::Graphics::Dxgi::{
             CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
@@ -105,8 +109,65 @@ pub(super) fn adapters() -> Vec<Adapter> {
                 probe,
             });
         }
+        // Older DXGI exposes display order only. Match the runtime fallback,
+        // which prefers the adapter with the most dedicated memory there.
+        if preferred.is_none() {
+            seen.sort_by_key(|card| std::cmp::Reverse(card.vram));
+        }
         seen
     }
+}
+
+/// Probing each adapter with D3D12, NVAPI, AGS and IGCL is the slowest part of
+/// hardware detection. Cache the result briefly so startup, setup checks and
+/// Play do not probe every adapter again, while a driver install or GPU
+/// hot-plug becomes visible without a restart. Leave an empty result uncached
+/// so a transient failure can be retried.
+pub(super) fn adapter_key(card: &Adapter) -> String {
+    format!(
+        "{:04x}:{:04x}:{}",
+        card.vendor,
+        card.device_id,
+        card.gpu.trim_end_matches('\0')
+    )
+}
+
+/// Automatic selection puts a discrete GPU before an integrated or unknown one
+/// while keeping DXGI order within each class. A valid explicit selection goes first.
+fn order_adapters(mut adapters: Vec<Adapter>, preferred: Option<&str>) -> Vec<Adapter> {
+    if let Some(preferred) = preferred {
+        if let Some(index) = adapters.iter().position(|card| adapter_key(card) == preferred) {
+            let selected = adapters.remove(index);
+            adapters.insert(0, selected);
+            return adapters;
+        }
+    }
+    adapters.sort_by_key(|card| match card.probe.integrated {
+        Some(false) => 0u8,
+        None => 1,
+        Some(true) => 2,
+    });
+    adapters
+}
+
+pub(super) fn adapters_for(preferred: Option<&str>) -> Vec<Adapter> {
+    order_adapters(adapters(), preferred)
+}
+
+pub(super) fn adapters() -> Vec<Adapter> {
+    const TTL: Duration = Duration::from_secs(30);
+    static CACHE: Mutex<Option<(Instant, Vec<Adapter>)>> = Mutex::new(None);
+    if let Some((at, cached)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && at.elapsed() < TTL
+    {
+        return cached.clone();
+    }
+    let fresh = query_adapters();
+    if fresh.is_empty() {
+        return fresh;
+    }
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), fresh.clone()));
+    fresh
 }
 
 fn probe_d3d12(
@@ -116,6 +177,7 @@ fn probe_d3d12(
 ) -> AdapterProbe {
     use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_0};
     use windows::Win32::Graphics::Direct3D12::{
+        D3D12_FEATURE_ARCHITECTURE1, D3D12_FEATURE_DATA_ARCHITECTURE1,
         D3D12_FEATURE_DATA_D3D12_OPTIONS12, D3D12_FEATURE_DATA_D3D12_OPTIONS5,
         D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_D3D12_OPTIONS5, D3D12CreateDevice,
         ID3D12Device,
@@ -140,6 +202,17 @@ fn probe_d3d12(
         let Some(dev) = device.as_ref() else {
             return probe;
         };
+        let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+        if dev
+            .CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE1,
+                (&raw mut arch).cast(),
+                std::mem::size_of::<D3D12_FEATURE_DATA_ARCHITECTURE1>() as u32,
+            )
+            .is_ok()
+        {
+            probe.integrated = Some(arch.UMA.as_bool());
+        }
         let mut options5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
         if dev
             .CheckFeatureSupport(
@@ -588,6 +661,7 @@ fn igcl_rebar_status(device_id: u32, luid: windows::Win32::Foundation::LUID) -> 
 
 /// Windows processor topology from `GetLogicalProcessorInformationEx`.
 #[derive(Default)]
+#[derive(Clone)]
 struct ProcessorTopology {
     physical: Option<usize>,
     p_cores: Option<usize>,
@@ -651,7 +725,7 @@ fn logical_processor_entries(relation: windows::Win32::System::SystemInformation
     (!entries.is_empty()).then_some(entries)
 }
 
-fn processor_topology() -> ProcessorTopology {
+fn query_processor_topology() -> ProcessorTopology {
     use windows::Win32::System::SystemInformation::{RelationCache, RelationProcessorCore};
     let mut topology = ProcessorTopology::default();
 
@@ -722,6 +796,11 @@ fn processor_topology() -> ProcessorTopology {
         }
     }
     topology
+}
+
+fn processor_topology() -> ProcessorTopology {
+    static CACHE: OnceLock<ProcessorTopology> = OnceLock::new();
+    CACHE.get_or_init(query_processor_topology).clone()
 }
 
 fn volume_device_path(path: &Path) -> Option<Vec<u16>> {
@@ -824,10 +903,14 @@ fn storage_type(path: &Path) -> Option<String> {
 }
 
 pub fn detect() -> Hardware {
-    detect_with_paths(None, None)
+    detect_with_selection(None, None, None)
 }
 
-pub fn detect_with_paths(game: Option<&Path>, cache: Option<&Path>) -> Hardware {
+pub fn detect_with_selection(
+    game: Option<&Path>,
+    cache: Option<&Path>,
+    preferred_gpu: Option<&str>,
+) -> Hardware {
     use windows::{
         Wdk::System::SystemServices::RtlGetVersion,
         Win32::System::SystemInformation::OSVERSIONINFOW,
@@ -854,7 +937,7 @@ pub fn detect_with_paths(game: Option<&Path>, cache: Option<&Path>) -> Hardware 
     let fallback = Path::new(&system_root);
     let game = game.filter(|p| !p.as_os_str().is_empty()).unwrap_or(fallback);
     let cache = cache.filter(|p| !p.as_os_str().is_empty()).unwrap_or(game);
-    let mut hardware = describe(adapters(), os);
+    let mut hardware = describe(adapters_for(preferred_gpu), os);
     let topology = processor_topology();
     hardware.physical_cores = topology.physical;
     crate::hardware::apply_cpu_facts(&mut hardware);
@@ -1030,6 +1113,7 @@ fn describe(adapters: Vec<Adapter>, os: String) -> Hardware {
         .unwrap_or_default();
     let additional_adapters = cards
         .map(|card| AdditionalAdapter {
+            id: Some(adapter_key(&card)),
             driver_version: driver_versions(&card).1,
             gpu: card.gpu,
             vram_bytes: card.vram,
@@ -1061,6 +1145,7 @@ fn describe(adapters: Vec<Adapter>, os: String) -> Hardware {
     let hardware = Hardware {
         driver,
         driver_version,
+        gpu_id: primary.as_ref().map(adapter_key),
         additional_adapters,
         arch: reported_arch
             .map(str::to_owned)
@@ -1164,6 +1249,48 @@ mod tests {
             assert_eq!(full.unwrap(), format!("32.1.{c}.{d}"));
             assert_eq!(label.unwrap(), format!("UMD 32.1.{c}.{d}"));
         }
+    }
+
+    #[test]
+    fn automatic_order_prefers_discrete_and_explicit_selection_goes_first() {
+        let mut igpu = card(0x1002, None);
+        igpu.gpu = "AMD Radeon(TM) Graphics".into();
+        igpu.probe.integrated = Some(true);
+        let mut dgpu = card(0x10de, None);
+        dgpu.gpu = "NVIDIA GeForce RTX 4070".into();
+        dgpu.probe.integrated = Some(false);
+        let automatic = order_adapters(vec![igpu.clone(), dgpu.clone()], None);
+        assert_eq!(automatic[0].gpu, "NVIDIA GeForce RTX 4070");
+        assert_eq!(automatic[1].gpu, "AMD Radeon(TM) Graphics");
+        let key = adapter_key(&igpu);
+        assert_eq!(key, "1002:0000:AMD Radeon(TM) Graphics");
+        let selected = order_adapters(vec![igpu.clone(), dgpu.clone()], Some(&key));
+        assert_eq!(selected[0].gpu, "AMD Radeon(TM) Graphics");
+        assert_eq!(selected[1].gpu, "NVIDIA GeForce RTX 4070");
+        let missing = order_adapters(vec![igpu, dgpu], Some("0000:0000:Missing GPU"));
+        assert_eq!(missing[0].gpu, "NVIDIA GeForce RTX 4070");
+    }
+
+    #[test]
+    fn describe_reports_stable_adapter_ids() {
+        let mut igpu = card(0x1002, None);
+        igpu.gpu = "AMD Radeon(TM) Graphics".into();
+        igpu.probe.integrated = Some(true);
+        let mut dgpu = card(0x10de, None);
+        dgpu.gpu = "NVIDIA GeForce RTX 4070".into();
+        dgpu.probe.integrated = Some(false);
+        let hw = describe(
+            order_adapters(vec![igpu, dgpu], None),
+            "Windows".into(),
+        );
+        assert_eq!(
+            hw.gpu_id.as_deref(),
+            Some("10de:0000:NVIDIA GeForce RTX 4070")
+        );
+        assert_eq!(
+            hw.additional_adapters[0].id.as_deref(),
+            Some("1002:0000:AMD Radeon(TM) Graphics")
+        );
     }
 
     #[test]

@@ -27,8 +27,8 @@ The launcher needs Microsoft Edge WebView2. If it reports a missing WebView2 Run
 
 - Use **System -> PC recommendations** (PC Setup) to check pagefile size, RAM, disk space and VRAM settings.
 - Enable **Settings -> Advanced -> GPU crash details** before the next launch to collect GPU crash details (hardware DRED where supported). Turn it off afterwards; it adds diagnostic overhead. Command-line users can set `LARP_D3D12_DRED=hw`.
-- For NVIDIA, install Nsight Aftermath from **System -> Runtimes** and set `LARP_AFTERMATH` to a dump folder before launch to save `.nv-gpudmp` dumps. AMD Radeon can use Radeon GPU Detective (RGD) markers from the AMD runtime package.
-- On 8 GB cards, the Auto-Optimizer applies a safe VRAM cap. Prewarm VRAM and RAM staging stay on Auto. Lower texture detail, draw distance or crowd/traffic density if VRAM is full.
+- For NVIDIA, install Nsight Aftermath from **System -> Runtimes** and turn on **Aftermath Diagnostics** in the F10 NVIDIA RTX tab (or set `LARP_AFTERMATH` to a dump folder before launch) to save `.nv-gpudmp` dumps. AMD Radeon can use Radeon GPU Detective (RGD) markers from the AMD runtime package.
+- The Auto-Optimizer chooses a lower tier for 8 GB cards without applying a VRAM cap. Texture prewarm uses the available VRAM with no percentage cap or System RAM staging. Lower texture detail, draw distance or crowd/traffic density if VRAM is full.
 - Lower the selected profile or preset, or choose **Undo** to return to the previous settings.
 
 ### The picture starts dim with HDR

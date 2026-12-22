@@ -57,6 +57,11 @@ impl Observed {
         self.0.store(if rate < 2 { 0 } else { (backend as u32) << 8 | rate }, Relaxed);
     }
 
+    /// Generated frames are being shown at a rate above one.
+    pub(crate) fn generating(&self) -> bool {
+        self.0.load(Relaxed) != 0
+    }
+
     /// Nothing is generated: off, paused, failed, or about to be resized.
     pub(crate) fn clear(&self) {
         self.0.store(0, Relaxed);

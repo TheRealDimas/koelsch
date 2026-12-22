@@ -2,11 +2,10 @@
 //!
 //! The options are read once at startup by `larp-hle::settings::load`,
 //! where each supported option asks [`ask`] for the value of this run.
-//! Raw `LARP_*` environment overrides keep their place: the consumers read
-//! them first, then these values. Async Queue Priority is the exception: the
-//! F10/file choice overrides the launcher's `LARP_ASYNC_PRIORITY`, which is
-//! used only when the setting is left at default. A switch left at default is
-//! `None` and leaves the adapter's normal path alone.
+//! An explicit F10/file choice overrides the launcher's raw `LARP_*`
+//! environment variable; the variable is the default when the setting is
+//! left at default. A switch left at default is `None` and leaves the
+//! adapter's normal path alone.
 
 use std::sync::atomic::{AtomicI8, Ordering};
 
@@ -124,7 +123,9 @@ pub fn ask(switch: Switch, on: Option<bool>) {
     VALUES[switch.slot()].store(value, Ordering::Relaxed);
 }
 
-/// The switch's chosen value, or `None` when it is at default.
+/// The switch's chosen value, or `None` when it is at default. This is the
+/// F10/file choice alone; pre-init callers must already know the adapter is
+/// an NVIDIA card (the post-init path uses [`active`]).
 pub fn configured(switch: Switch) -> Option<bool> {
     match VALUES[switch.slot()].load(Ordering::Relaxed) {
         OFF => Some(false),
@@ -144,9 +145,15 @@ pub fn active(switch: Switch) -> Option<bool> {
     configured(switch).filter(|_| on_nvidia())
 }
 
-/// Raw environment override first, then F10/file on an NVIDIA host.
+/// The F10/file choice wins over the environment; the environment is the default.
+/// `None` means neither one asks for the switch.
+pub(crate) fn choice(configured: Option<bool>, env: Option<bool>) -> Option<bool> {
+    configured.or(env)
+}
+
+/// F10/file choice on an NVIDIA host first, then the raw environment variable.
 pub(crate) fn env_or_active(var: &str, auto: bool, switch: Switch) -> bool {
-    env_value(var, auto).or_else(|| active(switch)).unwrap_or(false)
+    choice(active(switch), env_value(var, auto)).unwrap_or(false)
 }
 
 /// The launcher's `LARP_ASYNC_PRIORITY` value, if set and valid.
@@ -165,6 +172,15 @@ pub fn async_priority_requested() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_switch_choice_overrides_the_environment_default() {
+        assert_eq!(choice(Some(false), Some(true)), Some(false), "an explicit Off beats the launcher");
+        assert_eq!(choice(Some(true), Some(false)), Some(true), "an explicit On beats the launcher");
+        assert_eq!(choice(None, Some(true)), Some(true), "the environment is the default");
+        assert_eq!(choice(None, Some(false)), Some(false));
+        assert_eq!(choice(None, None), None);
+    }
 
     #[test]
     fn switch_text_parses_known_values_only() {

@@ -1,12 +1,22 @@
 use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::platform::detect;
-pub(crate) use crate::platform::detect_with_paths;
-pub(crate) use detect as for_diagnostics;
+pub(crate) use crate::platform::detect_with_selection;
+
+/// Detect hardware and make the selected adapter the primary one when it exists.
+pub(crate) fn for_config(config: &crate::config::Config) -> Hardware {
+    detect_with_selection(
+        Some(&config.paths.game_dir),
+        Some(&config.paths.cache_dir),
+        config.preferred_gpu.as_deref(),
+    )
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AdditionalAdapter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub gpu: String,
     pub vram_bytes: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,6 +35,9 @@ pub struct Hardware {
     pub driver: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver_version: Option<String>,
+    /// Stable key (`vendor:device:description`) of the primary adapter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) additional_adapters: Vec<AdditionalAdapter>,
     /// True when the system looks like a Windows/Linux handheld or a battery-powered APU.
@@ -75,8 +88,6 @@ pub struct Hardware {
     pub tier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vram_safe_limit_bytes: Option<usize>,
     /// CPU facts for the dedicated AMD Ryzen / Intel Core optimizations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_vendor: Option<String>,
@@ -129,28 +140,26 @@ pub(crate) fn apply_cpu_facts(hardware: &mut Hardware) {
 }
 
 /// Bottleneck-aware tier classification shared by the Windows and Linux probes.
-/// The safe VRAM limit protects fast 4-8 GB cards from high-end texture budgets.
 pub(crate) fn classify(
     vram_bytes: Option<usize>,
     physical_cores: usize,
     memory_bytes: Option<usize>,
     handheld: bool,
     drive_type: Option<&str>,
-) -> (&'static str, String, Option<usize>) {
+) -> (&'static str, String) {
     const GIB: usize = 1 << 30;
-    let safe_cap = vram_bytes.filter(|v| *v > 0 && *v <= 8_590_000_000).map(|v| v / 4 * 3);
-    let low = |reason: &str, cap: Option<usize>| ("low", reason.to_string(), cap);
+    let low = |reason: &str| ("low", reason.to_string());
     if handheld {
-        return low("Handheld or battery-powered APU", safe_cap);
+        return low("Handheld or battery-powered APU");
     }
-    if let Some(cap) = safe_cap {
-        return low("8 GB VRAM bottleneck: safe memory limit applied", Some(cap));
+    if vram_bytes.is_some_and(|v| v > 0 && v <= 8_590_000_000) {
+        return low("8 GB VRAM card: Low-End profile");
     }
     if physical_cores < 6 {
-        return low("CPU has fewer than 6 physical cores", None);
+        return low("CPU has fewer than 6 physical cores");
     }
     if memory_bytes.is_some_and(|ram| ram < 14 * GIB) {
-        return low("System RAM is below 16 GB", None);
+        return low("System RAM is below 16 GB");
     }
     let hdd = drive_type.is_some_and(|d| d == "hdd");
     if vram_bytes.is_some_and(|v| v >= 15_500_000_000)
@@ -161,17 +170,15 @@ pub(crate) fn classify(
         return (
             "high",
             "16 GB+ VRAM, 8+ physical cores, 32 GB+ RAM and solid-state storage".into(),
-            None,
         );
     }
-    ("mid", "Balanced GPU, CPU and memory profile".into(), None)
+    ("mid", "Balanced GPU, CPU and memory profile".into())
 }
 
 pub(crate) fn apply_tier(hardware: &mut Hardware) {
-    let (tier, reason, safe_limit) = classify_hardware(hardware);
+    let (tier, reason) = classify_hardware(hardware);
     hardware.tier = Some(tier.to_string());
     hardware.tier_reason = Some(reason);
-    hardware.vram_safe_limit_bytes = safe_limit;
 }
 
 const INTEL_ARC_BATTLEMAGE: &[u32] = &[
@@ -197,7 +204,7 @@ pub(crate) fn is_intel_arc(device_id: Option<u32>, name: &str) -> bool {
 
 /// Intel Arc models are classified by exact VRAM size, named tier class and
 /// Resizable BAR state instead of the generic 8 GB rule.
-pub(crate) fn classify_hardware(hardware: &Hardware) -> (&'static str, String, Option<usize>) {
+pub(crate) fn classify_hardware(hardware: &Hardware) -> (&'static str, String) {
     let cores = hardware
         .physical_cores
         .unwrap_or(hardware.logical_cores.max(1));
@@ -237,18 +244,17 @@ fn classify_intel_arc(
     handheld: bool,
     drive_type: Option<&str>,
     rebar: Option<bool>,
-) -> (&'static str, String, Option<usize>) {
+) -> (&'static str, String) {
     const GIB: usize = 1 << 30;
-    let safe_cap = vram_bytes.filter(|v| *v > 0 && *v <= 8_590_000_000).map(|v| v / 4 * 3);
-    let low = |reason: &str, cap: Option<usize>| ("low", reason.to_string(), cap);
+    let low = |reason: &str| ("low", reason.to_string());
     if handheld {
-        return low("Handheld or battery-powered APU", safe_cap);
+        return low("Handheld or battery-powered APU");
     }
     if physical_cores < 6 {
-        return low("CPU has fewer than 6 physical cores", safe_cap);
+        return low("CPU has fewer than 6 physical cores");
     }
     if memory_bytes.is_some_and(|ram| ram < 14 * GIB) {
-        return low("System RAM is below 16 GB", safe_cap);
+        return low("System RAM is below 16 GB");
     }
     let name = gpu.unwrap_or_default().to_ascii_lowercase();
     let named_low = ["a310", "a380", "a580"].iter().any(|model| name.contains(model));
@@ -257,13 +263,12 @@ fn classify_intel_arc(
         .any(|model| name.contains(model));
     let vram = vram_bytes.unwrap_or(0);
     if named_low || (name.contains("arc") && vram > 0 && vram < 10_000_000_000 && !named_mid) {
-        return low("Intel Arc entry-level GPU: safe memory limit applied", safe_cap);
+        return low("Intel Arc entry-level GPU");
     }
     if named_mid {
         return (
             "mid",
             "Intel Arc Mid-End GPU: balanced XeSS, XeLL and Resizable BAR profile".into(),
-            safe_cap,
         );
     }
     if vram >= 15_500_000_000 {
@@ -271,7 +276,6 @@ fn classify_intel_arc(
             return (
                 "mid",
                 "Intel Arc Resizable BAR is off: using Mid-End profile".into(),
-                None,
             );
         }
         let hdd = drive_type.is_some_and(|d| d == "hdd");
@@ -282,23 +286,20 @@ fn classify_intel_arc(
             return (
                 "high",
                 "Intel Arc 16 GB+ VRAM with Resizable BAR, 8+ physical cores, 32 GB+ RAM and solid-state storage".into(),
-                None,
             );
         }
         return (
             "mid",
             "Intel Arc enthusiast GPU limited by CPU, RAM or storage".into(),
-            None,
         );
     }
     if vram >= 10_000_000_000 {
         return (
             "mid",
             "Intel Arc GPU with 10 GB+ VRAM: balanced profile".into(),
-            safe_cap,
         );
     }
-    low("Intel Arc GPU with less than 10 GB VRAM: safe memory limit applied", safe_cap)
+    low("Intel Arc GPU with less than 10 GB VRAM")
 }
 
 /// Identify a handheld from SMBIOS product names first, then from the
@@ -475,16 +476,14 @@ mod tests {
     }
 
     #[test]
-    fn tier_classifier_uses_numeric_specs_and_protects_8gb_cards() {
+    fn tier_classifier_uses_numeric_specs_and_8gb_cards_use_the_low_tier() {
         const GIB: usize = 1 << 30;
-        // Fast 8 GB card: Low tier with a 75% safe VRAM limit.
-        let (tier, _, cap) = classify(Some(8 * GIB), 8, Some(32 * GIB), false, Some("nvme-ssd"));
+        // 8 GB cards use Low tier without a VRAM cap.
+        let (tier, _) = classify(Some(8 * GIB), 8, Some(32 * GIB), false, Some("nvme-ssd"));
         assert_eq!(tier, "low");
-        assert_eq!(cap, Some(6 * GIB));
         // Full high-end desktop.
-        let (tier, _, cap) = classify(Some(16 * GIB), 8, Some(32 * GIB), false, Some("nvme-ssd"));
+        let (tier, _) = classify(Some(16 * GIB), 8, Some(32 * GIB), false, Some("nvme-ssd"));
         assert_eq!(tier, "high");
-        assert_eq!(cap, None);
         // Bottlenecks drop a fast GPU to the lower tier.
         assert_eq!(classify(Some(16 * GIB), 4, Some(64 * GIB), false, Some("nvme-ssd")).0, "low");
         assert_eq!(classify(Some(16 * GIB), 8, Some(8 * GIB), false, Some("nvme-ssd")).0, "low");

@@ -29,12 +29,110 @@ pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The data of value `name` under `key` as `reg query` prints it.
+/// The data of value `name` under `HKLM\\<key>` in the same form `reg query`
+/// prints it: string values as text and multi-string values joined with `\0`.
+/// Reads through the registry API so checks do not spawn `reg.exe`.
 pub(crate) fn reg_value(key: &str, name: &str) -> Option<String> {
-    let text = run("reg.exe", &["query", key, "/v", name])?;
-    parse_reg_value(&text, name)
+    use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY, REG_VALUE_TYPE,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    let subkey = key
+        .strip_prefix("HKLM\\")
+        .or_else(|| key.strip_prefix("HKEY_LOCAL_MACHINE\\"))?;
+    let subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    struct Key(HKEY);
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: this closes the key opened below.
+            let _ = unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    let mut handle = HKEY::default();
+    // SAFETY: both strings are NUL-terminated and handle is a valid out pointer.
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+            &mut handle,
+        )
+    };
+    if opened != ERROR_SUCCESS {
+        return None;
+    }
+    let _key = Key(handle);
+    for _ in 0..4 {
+        let mut kind = REG_VALUE_TYPE(0);
+        let mut size = 0u32;
+        // SAFETY: a size query without a data buffer.
+        let status = unsafe {
+            RegQueryValueExW(
+                handle,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&mut kind),
+                None,
+                Some(&mut size),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let mut bytes = vec![0u8; size as usize];
+        let mut len = size;
+        // SAFETY: len is the writable byte capacity of bytes.
+        let status = unsafe {
+            RegQueryValueExW(
+                handle,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&mut kind),
+                Some(bytes.as_mut_ptr()),
+                Some(&mut len),
+            )
+        };
+        if status == ERROR_MORE_DATA {
+            continue;
+        }
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        bytes.truncate(len as usize);
+        return decode_reg_value(kind.0, &bytes);
+    }
+    None
 }
 
+fn decode_reg_value(kind: u32, bytes: &[u8]) -> Option<String> {
+    use windows::Win32::System::Registry::{REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ};
+
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    if kind == REG_SZ.0 || kind == REG_EXPAND_SZ.0 {
+        let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+        return Some(String::from_utf16_lossy(&units[..end]));
+    }
+    if kind == REG_MULTI_SZ.0 {
+        let entries: Vec<String> = units
+            .split(|&unit| unit == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect();
+        return Some(entries.join("\\0"));
+    }
+    None
+}
+
+#[cfg(test)]
 pub(crate) fn parse_reg_value(text: &str, name: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let line = line.trim();
@@ -104,6 +202,7 @@ fn adapter_facts(
     if let Some(card) = adapters.into_iter().next() {
         let intel_arc = card.vendor == 0x8086
             && crate::hardware::is_intel_arc(Some(card.device_id), &card.gpu);
+        facts.gpu_id = super::hardware::adapter_key(&card);
         facts.gpu = card.gpu;
         facts.vendor = card.vendor;
         facts.vram_gb = card.vram as f64 / (1u64 << 30) as f64;
@@ -119,9 +218,9 @@ fn adapter_facts(
 }
 
 #[cfg(windows)]
-pub(crate) fn facts() -> Facts {
+pub(crate) fn facts(preferred_gpu: Option<&str>) -> Facts {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut facts = adapter_facts(super::hardware::adapters(), live_hags);
+    let mut facts = adapter_facts(super::hardware::adapters_for(preferred_gpu), live_hags);
     // SAFETY: GlobalMemoryStatusEx fills the sized memory structure.
     unsafe {
         let mut memory = MEMORYSTATUSEX {
@@ -609,7 +708,10 @@ pub(crate) fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
 
 /// Every check, for the launcher's config and the settings it read.
 pub(crate) fn run_checks(config: &Config, root: &Path, home_root: &Path, console: &str, texture: &str) -> Vec<Check> {
-    let facts = facts();
+    let requested_gpu = config.preferred_gpu.as_deref().map(str::trim).filter(|gpu| !gpu.is_empty());
+    let facts = facts(requested_gpu);
+    // A saved adapter that is no longer present falls back to automatic selection.
+    let selected_gpu = requested_gpu.filter(|gpu| facts.gpu_id.as_str() == *gpu);
     let procs = processes();
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_intel_rebar(&facts));
@@ -622,7 +724,9 @@ pub(crate) fn run_checks(config: &Config, root: &Path, home_root: &Path, console
         } else {
             checks.extend(check_nvprofile(&facts, exe, root));
         }
-        checks.extend(check_gpu_preference(&facts, exe));
+        if selected_gpu.is_none() {
+            checks.extend(check_gpu_preference(&facts, exe));
+        }
     }
     checks.extend(check_hags(&facts));
     checks.push(check_game_files(&config.paths.game_dir));
@@ -1218,5 +1322,21 @@ mod tests {
         let check = defender_check(&DefenderLookup::Hidden, &dirs, &record).unwrap();
         assert_eq!(check.status, Status::Warn);
         assert!(apply_defender_fix(failed.path(), &[], |_| panic!("ran with no dirs")).is_err());
+    }
+
+    #[test]
+    fn registry_multi_strings_decode_like_reg_query() {
+        use windows::Win32::System::Registry::REG_MULTI_SZ;
+        let mut bytes = Vec::new();
+        for entry in [r"C:\pagefile.sys 0 0", r"D:\pagefile.sys 16 4096"] {
+            bytes.extend(entry.encode_utf16().flat_map(u16::to_le_bytes));
+            bytes.extend(0u16.to_le_bytes());
+        }
+        bytes.extend(0u16.to_le_bytes());
+        assert_eq!(
+            decode_reg_value(REG_MULTI_SZ.0, &bytes).as_deref(),
+            Some(r"C:\pagefile.sys 0 0\0D:\pagefile.sys 16 4096")
+        );
+        assert_eq!(decode_reg_value(REG_MULTI_SZ.0, &[0, 0]).as_deref(), Some(""));
     }
 }

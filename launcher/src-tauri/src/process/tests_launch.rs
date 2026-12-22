@@ -585,8 +585,12 @@ fn every_key_prepare_command_sets_is_managed() {
             "{key} is set by prepare_command but not managed"
         );
     }
+    assert!(
+        !is_managed_larp_env("LARP_PLACE_MOVE"),
+        "a default-following variable must pass through"
+    );
     for def in SETTINGS {
-        if def.f10_only() {
+        if def.f10_only() || def.env_is_default() {
             continue;
         }
         if let Some(key) = def.env {

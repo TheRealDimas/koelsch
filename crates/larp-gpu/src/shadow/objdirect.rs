@@ -131,6 +131,11 @@ impl Write<'_> {
         // The per-copy lock excludes any overlapping writes.
         let into = unsafe { std::slice::from_raw_parts_mut(self.direct.map as *mut u8, self.shadow.len as usize) };
         super::write_object(self.object, self.why, into);
+        crate::cardmem::transfers::up(
+            self.shadow.start as usize,
+            self.shadow.len as usize,
+            crate::cardmem::transfers::Origin::ObjectDirect,
+        );
         if matches!(self.why, crate::bufobj::Sent::Close) {
             COUNTS[0].fetch_add(1, Relaxed);
             COUNTS[1].fetch_add(self.shadow.len, Relaxed);

@@ -2135,7 +2135,9 @@ pub(crate) const HITCH_REFLEX: usize = 6;
 pub(crate) const HITCH_FRAME_WAIT: usize = 7;
 pub(crate) const HITCH_HEAPFEED: usize = 8;
 pub(crate) const HITCH_PSO_WAIT: usize = 9;
-static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+/// Adaptive flip pacing delay, kept separate from the native frame cap wait.
+pub(crate) const HITCH_ADAPTIVE_WAIT: usize = 10;
+static HITCH_US: [std::sync::atomic::AtomicU64; 11] = [const { std::sync::atomic::AtomicU64::new(0) }; 11];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[inline]
@@ -2267,6 +2269,21 @@ pub(crate) fn shadow_od() -> bool {
 
 fn adapter_luid(desc: &DXGI_ADAPTER_DESC1) -> String {
     format!("{:08x}:{:08x}", desc.AdapterLuid.HighPart as u32, desc.AdapterLuid.LowPart)
+}
+
+/// Stable adapter identity shared with the launcher (vendor:device:description).
+fn adapter_key(desc: &DXGI_ADAPTER_DESC1) -> String {
+    let description = String::from_utf16_lossy(&desc.Description);
+    let name = description.trim_end_matches('\0');
+    format!("{:04x}:{:04x}:{}", desc.VendorId, desc.DeviceId, name)
+}
+
+fn requested_gpu(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn requested_adapter_index<T>(adapters: &[(T, DXGI_ADAPTER_DESC1)], requested: &str) -> Option<usize> {
+    adapters.iter().position(|(_, desc)| adapter_key(desc) == requested)
 }
 
 fn driver_labels(vendor: u32, version: Option<u64>) -> (String, Option<String>) {
@@ -2507,6 +2524,23 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
     }
 
     let mut last_error = None;
+    let requested = std::env::var("LARP_GPU_ID").ok();
+    let requested = requested_gpu(requested.as_deref());
+    if let Some(requested) = requested {
+        if let Some(index) = requested_adapter_index(&adapters, requested) {
+            let (adapter, desc) = adapters.remove(index);
+            match checked_device(&adapter, desc.VendorId, usage) {
+                Ok((device, _integrated)) => return Ok((device, adapter, desc)),
+                Err(error) => {
+                    tracing::warn!(vendor = desc.VendorId, device = desc.DeviceId, attempted_luid = %adapter_luid(&desc),
+                        ?usage, error = %error.error, requested, "host device: selected GPU failed validation; using automatic selection");
+                    last_error = Some(error);
+                }
+            }
+        } else {
+            tracing::warn!(requested, "host device: selected GPU was not found; using automatic selection");
+        }
+    }
     let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
         match checked_device(&adapter, desc.VendorId, usage) {
             Ok((device, integrated)) => Some(((device, adapter, desc), integrated)),
@@ -2546,6 +2580,53 @@ fn hybrid_adapter_selection_prefers_discrete_and_preserves_dxgi_order() {
     assert_eq!(prefer_discrete([nvidia, radeon]), Some(crate::vendor::NVIDIA));
     assert_eq!(prefer_discrete([amd_igpu]), Some(crate::vendor::AMD));
     assert_eq!(prefer_discrete::<u32>([]), None);
+}
+
+#[test]
+fn adapter_key_matches_the_launcher_vendor_device_and_description() {
+    let mut desc = DXGI_ADAPTER_DESC1::default();
+    desc.VendorId = 0x10de;
+    desc.DeviceId = 0x2786;
+    let name: Vec<u16> = "NVIDIA GeForce RTX 4070\0".encode_utf16().collect();
+    desc.Description[..name.len()].copy_from_slice(&name);
+    assert_eq!(adapter_key(&desc), "10de:2786:NVIDIA GeForce RTX 4070");
+    desc.VendorId = 0x1002;
+    desc.DeviceId = 0x164e;
+    assert_eq!(adapter_key(&desc), "1002:164e:NVIDIA GeForce RTX 4070");
+}
+
+#[test]
+fn requested_gpu_matches_by_key_and_ignores_missing_or_blank_values() {
+    fn desc(vendor: u32, device: u32, name: &str) -> DXGI_ADAPTER_DESC1 {
+        let mut value = DXGI_ADAPTER_DESC1::default();
+        value.VendorId = vendor;
+        value.DeviceId = device;
+        let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0u16)).collect();
+        value.Description[..name.len()].copy_from_slice(&name);
+        value
+    }
+    let adapters = vec![
+        (0u8, desc(0x10de, 0x2786, "NVIDIA GeForce RTX 4070")),
+        (1u8, desc(0x1002, 0x164e, "AMD Radeon(TM) Graphics")),
+    ];
+    assert_eq!(
+        requested_adapter_index(&adapters, "10de:2786:NVIDIA GeForce RTX 4070"),
+        Some(0)
+    );
+    assert_eq!(
+        requested_adapter_index(&adapters, "1002:164e:AMD Radeon(TM) Graphics"),
+        Some(1)
+    );
+    assert_eq!(
+        requested_adapter_index(&adapters, "0000:0000:Missing GPU"),
+        None
+    );
+    assert_eq!(
+        requested_gpu(Some(" 10de:2786:NVIDIA GeForce RTX 4070 ")),
+        Some("10de:2786:NVIDIA GeForce RTX 4070")
+    );
+    assert_eq!(requested_gpu(Some("   ")), None);
+    assert_eq!(requested_gpu(None), None);
 }
 
 fn checked_device(
@@ -2851,6 +2932,11 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             }
         };
         let policy = crate::vendor::init(desc.VendorId, desc.DeviceId, name, wave, || umd);
+        if crate::vendor::on_nvidia() {
+            // The pre-device probe runs before the selected adapter is known;
+            // probe again now so F10/file choices are visible.
+            crate::rtx_runtime::probe();
+        }
         if crate::vendor::on_intel() {
             crate::intel::prepare_host(&device, desc.DeviceId, name, umd, desc.AdapterLuid);
             crate::rtx_runtime::probe();
@@ -4663,8 +4749,8 @@ fn zeros_copy_source(host: &Host) -> Option<&'static ID3D12Resource> {
 /// Upload memory is where vkd3d-proton chooses: in the card's memory
 /// through the large BAR, within a budget of a sixteenth of the card, as
 /// long as nothing was ever made in a GPU upload heap; from the first such
-/// buffer on (the walks' page directory, `crate::memory`, or windows with
-/// [`crate::shadow`]'s mapped windows) every upload buffer made is in the
+/// buffer on (the walks' page directory, `crate::memory`, or mapped copies
+/// from [`crate::shadow`]) every upload buffer made is in the
 /// PC's memory ("UPLOAD_HEAP memory will not use ReBar memory because the
 /// game has allocated memory from the GPU_UPLOAD_HEAP in the past",
 /// `libs/vkd3d/memory.c`), and every draw's constants are read over the
@@ -11786,9 +11872,15 @@ impl Host {
                     })?;
                     crate::cardzones::layer(list, true, "layer: card copies brought up to date");
                     let record_uploads = |shadow: &crate::shadow::Shadow, staging: &ID3D12Resource, ranges: &[(usize, usize)]| {
+                        let (start, _) = shadow.span();
                         for &(a, b) in ranges {
                             list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
                             crate::shadow::CARD_STATS[0].fetch_add((b - a) as u64, Ordering::Relaxed);
+                            crate::cardmem::transfers::up(
+                                start as usize + a,
+                                b - a,
+                                crate::cardmem::transfers::Origin::CardStaging,
+                            );
                         }
                         crate::shadow::CARD_STATS[1].fetch_add(ranges.len() as u64, Ordering::Relaxed);
                     };
@@ -12351,6 +12443,13 @@ impl Host {
         let mut title = Vec::new();
         let mut written = 0;
         for (shadow, lo, hi, at) in &pieces {
+            let (start, _) = shadow.span();
+            crate::cardmem::transfers::back(
+                start as usize + *lo,
+                *hi - *lo,
+                (*hi - *lo) as u64,
+                crate::cardmem::transfers::Origin::CardFetch,
+            );
             // SAFETY: the mapping of the fetched bytes, `total` of them;
             // the copy into it has run.
             let gpu = unsafe { std::slice::from_raw_parts((data + *at as usize) as *const u8, hi - lo) };
@@ -12495,6 +12594,13 @@ impl Host {
         let mut title = Vec::new();
         let (mut written, mut bytes) = (0, 0u64);
         for (shadow, lo, hi, at, after) in &pieces {
+            let (start, _) = shadow.span();
+            crate::cardmem::transfers::back(
+                start as usize + *lo,
+                *hi - *lo,
+                (*hi - *lo) as u64,
+                crate::cardmem::transfers::Origin::CardFetch,
+            );
             // SAFETY: inside the mapping of the slots (checked above); the
             // copy into it ran in the plan's flight, which the card has run.
             let gpu = unsafe { std::slice::from_raw_parts(*at as *const u8, hi - lo) };
@@ -12768,10 +12874,18 @@ impl Host {
             }
             let mut title = Vec::new();
             for &(i, lo, hi, at) in &pieces {
+                let shadow = &plan.ranges[i].shadow;
+                let (start, _) = shadow.span();
+                crate::cardmem::transfers::back(
+                    start as usize + lo,
+                    hi - lo,
+                    (hi - lo) as u64,
+                    crate::cardmem::transfers::Origin::CardFetch,
+                );
                 // SAFETY: the mapping of the fetched bytes, `total` of
                 // them; the copy into it has run.
                 let gpu = unsafe { std::slice::from_raw_parts((*data + at as usize) as *const u8, hi - lo) };
-                let merged = plan.ranges[i].shadow.card_merge(lo, gpu, &mut title);
+                let merged = shadow.card_merge(lo, gpu, &mut title);
                 written[i] += merged;
             }
         }
@@ -13455,6 +13569,7 @@ impl Host {
         let mut submitted = submitted.unwrap_or_else(|| self.submitted.lock().unwrap_or_else(|e| e.into_inner()));
         let locked = std::time::Instant::now();
         crate::cardmem::placeline::mover();
+        crate::shadow::tilemap_mover();
         crate::submitzones::to(crate::submitzones::Place::Plan);
         let was_working = working(true);
         submitting(1, runs.len());
@@ -17605,7 +17720,10 @@ impl Host {
     /// uploaded texels need no extra system-RAM staging copy; otherwise a
     /// normal CPU-visible upload buffer.
     pub(crate) fn texture_upload_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
-        if crate::texture_stream::mode().zero_copy() && self.card_mapped_supported() {
+        if crate::texture_stream::mode().zero_copy()
+            && self.placement_decision(crate::placement::Access::CpuWriteGpuRead, size)
+                == crate::placement::Where::GpuUploadHeap
+        {
             if let Some(buffer) = self.card_mapped_buffer(pool, size) {
                 return Some(buffer);
             }
@@ -17999,6 +18117,7 @@ impl Meter {
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
         let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+        let _ = crate::frame::take_paced_us(h_us[HITCH_FRAME_WAIT]);
         #[cfg(feature = "diagnostics")]
         let fence_waits = crate::fence::waits::drain();
         let drawn_now = crate::draw::drawn();
@@ -18028,6 +18147,7 @@ impl Meter {
                     thin_wait_ms = format_args!("{:.1}", h_us[HITCH_THIN_WAIT] as f64 / 1e3),
                     reflex_ms = format_args!("{:.1}", h_us[HITCH_REFLEX] as f64 / 1e3),
                     frame_wait_ms = format_args!("{:.1}", h_us[HITCH_FRAME_WAIT] as f64 / 1e3),
+                    pace_wait_ms = (h_us[HITCH_ADAPTIVE_WAIT] != 0).then_some(h_us[HITCH_ADAPTIVE_WAIT] as f64 / 1e3),
                     heapfeed_ms = format_args!("{:.1}", h_us[HITCH_HEAPFEED] as f64 / 1e3),
                     pso_wait_ms = format_args!("{:.1}", h_us[HITCH_PSO_WAIT] as f64 / 1e3),
                     copies_ms = format_args!("{:.1}", copies[0] as f64 / 1e3),
@@ -18138,8 +18258,8 @@ impl Meter {
             let c = |i: usize| SCRATCH_ON_CARD[i].load(Ordering::Relaxed);
             tracing::debug!(
                 "buffers in the card's memory that the CPU maps (GPU upload heaps), since the start: windows outside buffers \
-                 {} MB alive ({} made, {} left in the PC's memory for room), {} declarations of \
-                 shader writes to them (the CPU reads those over the bus); list scratch {} chunks {} MB",
+                 and promoted read-only title buffers {} MB alive ({} made, {} left in the PC's memory or staging copy for room), \
+                 {} declarations of shader writes to them (the CPU reads those over the bus); list scratch {} chunks {} MB",
                 m(0) >> 20,
                 m(1),
                 m(2),
@@ -18202,6 +18322,8 @@ impl Meter {
         crate::heaps::second();
         crate::heapfeed::line(frames);
         crate::shadow::object_direct_line(frames);
+        crate::shadow::tilemap_line(frames);
+        crate::cardmem::transfer_line(frames);
         copy_line(frames);
         presents_ahead_line();
         crate::shadow::back_line(frames);
@@ -19307,8 +19429,18 @@ impl Host {
 
     /// A buffer in system memory the CPU maps and shaders read and write,
     /// counted in `pool` (`crate::hostmem`); committed, so zeroed.
+    ///
+    /// GPU-write / CPU-read ranges go through the placement classifier. A
+    /// fresh allocation has no existing range to open, so it stays in
+    /// write-back system RAM instead of card memory, and CPU reads do not
+    /// stall over the PCIe BAR.
     #[track_caller]
     pub(crate) fn shared_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if self.placement_decision(crate::placement::Access::GpuWriteCpuRead, size)
+            == crate::placement::Where::OpenExistingHeap
+        {
+            tracing::trace!(size, "placement: GPU-write/CPU-read range has no existing range; keeping write-back RAM");
+        }
         crate::made::at("shared buffer", size);
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
@@ -19389,6 +19521,60 @@ impl Host {
         })
     }
 
+    /// Host capabilities for the unified placement classifier.
+    pub(crate) fn placement_caps(&self) -> crate::placement::Caps {
+        let gpu_upload_heap = self.card_mapped_supported();
+        crate::placement::Caps {
+            gpu_upload_heap,
+            // D3D12 reports GPUUploadHeapSupported only with a large BAR
+            // (ReBAR / Smart Access Memory) on the adapter.
+            rebar_active: gpu_upload_heap,
+            open_existing_heap: self.open_existing_heap_supported(),
+        }
+    }
+
+    /// Placement decision for a page/range of `bytes`.
+    pub(crate) fn placement_decision(
+        &self,
+        access: crate::placement::Access,
+        bytes: u64,
+    ) -> crate::placement::Where {
+        crate::placement::classify_range(bytes, access, self.placement_caps())
+    }
+
+    /// Whether the device exposes `ID3D12Device13::OpenExistingHeapFromAddress1`.
+    fn open_existing_heap_supported(&self) -> bool {
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(|| self.device.cast::<ID3D12Device13>().is_ok())
+    }
+
+    /// Attempts `OpenExistingHeapFromAddress1` over `[address, address + size)`.
+    /// Returns `None` when the interface is absent or the host refuses the range.
+    #[allow(dead_code)]
+    pub(crate) fn open_existing_heap_from_address(
+        &self,
+        address: *const std::ffi::c_void,
+        size: u64,
+    ) -> Option<ID3D12Heap> {
+        if address.is_null() || size == 0 {
+            return None;
+        }
+        let device = self.device.cast::<ID3D12Device13>().ok()?;
+        let size = usize::try_from(size.next_multiple_of(64 << 10)).ok()?;
+        // SAFETY: the caller guarantees the address range is valid system memory.
+        match unsafe { device.OpenExistingHeapFromAddress1::<ID3D12Heap>(address, size) } {
+            Ok(heap) => {
+                tracing::debug!(size, "placement: existing system-memory range opened as a D3D12 heap");
+                Some(heap)
+            }
+            Err(error) => {
+                tracing::debug!(%error, size, "placement: host refused an existing range as a D3D12 heap");
+                None
+            }
+        }
+    }
+
+
     /// [`Host::card_mapped_buffer`], with `uav` one shaders may also write
     /// (unordered access).
     pub(crate) fn card_mapped_buffer_as(
@@ -19397,7 +19583,9 @@ impl Host {
         size: u64,
         uav: bool,
     ) -> Option<(ID3D12Resource, *mut u8)> {
-        if !self.card_mapped_supported() {
+        if self.placement_decision(crate::placement::Access::CpuWriteGpuRead, size)
+            != crate::placement::Where::GpuUploadHeap
+        {
             return None;
         }
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };

@@ -59,7 +59,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Relaxed, Orderin
 /// size from address 0.
 const SPAN: usize = 64 << 10;
 
-/// Opt-in CPU-mapped card memory (`LARP_HEAP_DIRECT=1|on|true|auto`;
+/// Opt-in CPU-mapped card memory (`LARP_HEAP_DIRECT=1|on|true|auto`, and
+/// the F10/file `nvidia_rebar_heap_tuning` switch;
 /// adapted from VGLALALA/vodka-rdna#79, @ddxsuperman). Defaults off because
 /// the parallel `written_sharded` path measured higher mean/1%-low FPS and
 /// lower P95/P99 latency on 6C/12T CPU-bound city runs. Read once.
@@ -75,11 +76,12 @@ pub(crate) fn wanted() -> bool {
     })
 }
 
-/// Raw environment wins; else NVIDIA's ReBAR switch; else AMD's launcher SAM
-/// switch or Intel's IGCL ReBAR heap switch asks for CPU-mapped card memory
-/// (only used where the device reports `GPUUploadHeapSupported`).
+/// NVIDIA's ReBAR switch (F10/file choice, else the raw `LARP_HEAP_DIRECT`
+/// default) wins; else AMD's launcher SAM switch or Intel's IGCL ReBAR heap
+/// switch asks for CPU-mapped card memory (only used where the device reports
+/// `GPUUploadHeapSupported`).
 fn direct_requested(env: Option<bool>, nvidia_active: Option<bool>, amd_sam: bool, intel_rebar: bool) -> bool {
-    env.or(nvidia_active).unwrap_or(amd_sam || intel_rebar)
+    crate::nvidia::choice(nvidia_active, env).unwrap_or(amd_sam || intel_rebar)
 }
 
 #[cfg(test)]
@@ -566,6 +568,8 @@ mod tests {
         assert!(super::direct_requested(None, Some(true), false, false));
         assert!(!super::direct_requested(None, Some(false), true, false));
         assert!(!super::direct_requested(None, Some(false), false, true));
+        assert!(!super::direct_requested(Some(true), Some(false), false, false));
+        assert!(super::direct_requested(Some(false), Some(true), false, false));
     }
 
     #[test]

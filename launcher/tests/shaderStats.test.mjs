@@ -138,11 +138,10 @@ test('three-stage prewarm protocol tracks shaders, pipelines and core textures',
   assert.ok(stats.ingest('PREWARM_STAGE 3/3 textures'))
   assert.ok(stats.ingest('PREWARM_STAGE_CATEGORY 3/3 npcs-characters 5 5 268435456 failed=0 ready=1'))
   assert.ok(stats.ingest('PREWARM_STAGE_CATEGORY 3/3 water-fx 2 2 1048576 failed=0 ready=1'))
-  assert.ok(stats.ingest('PREWARM_STAGE_PROGRESS 3/3 7 7 failed=0 cache_bytes=1048576 cap_bytes=2147483648 ram_cache=1 ram_cache_bytes=524288'))
+  assert.ok(stats.ingest('PREWARM_STAGE_PROGRESS 3/3 7 7 failed=0 cache_bytes=1048576'))
   assert.ok(stats.ingest('PREWARM_STAGE_DONE 3/3 7 7 failed=0'))
   assert.ok(stats.ingest('WARM_STATE finished'))
   assert.ok(stats.ingest('PREWARM_STATE finished'))
-  assert.equal(stats.stages[2].fields.cap_bytes, 2147483648)
   assert.equal(stats.stages[2].fields.cache_bytes, 1048576)
   assert.equal(stats.stages[2].categories.length, 5)
   const npcs = stats.stages[2].categories.find(category => category.key === 'npcs-characters')
@@ -218,7 +217,7 @@ test('complete-core with zero detailed textures is not reported as ready', () =>
     'PREWARM_STAGE_DONE 1/3 1 1 failed=0', 'PREWARM_STAGE 2/3 pipelines',
     'warm         1/1 pipelines (1 cached, 0 compiled, 0 failed, 0 skipped)',
     'PREWARM_STAGE_DONE 2/3 1 1 failed=0', 'PREWARM_STAGE 3/3 textures',
-    'PREWARM_STAGE_PROGRESS 3/3 0 0 failed=0 cache_bytes=0 cap_bytes=2147483648 ram_cache=0 ram_cache_bytes=0',
+    'PREWARM_STAGE_PROGRESS 3/3 0 0 failed=0 cache_bytes=0',
     'PREWARM_STAGE_DONE 3/3 0 0 failed=0', 'WARM_STATE finished', 'PREWARM_STATE finished']) {
     stats.ingest(line)
   }
@@ -311,7 +310,7 @@ test('completed texture failures warn when other textures are cached', () => {
     'PREWARM_STAGE 3/3 textures',
     'PREWARM_STAGE_CATEGORY 3/3 roads-world 2 2 4096 failed=1 ready=0',
     'PREWARM_STAGE_CATEGORY 3/3 vehicles 1 1 2048 failed=0 ready=1',
-    'PREWARM_STAGE_PROGRESS 3/3 3 3 failed=1 cache_bytes=6144 cap_bytes=2147483648 ram_cache=0 ram_cache_bytes=0',
+    'PREWARM_STAGE_PROGRESS 3/3 3 3 failed=1 cache_bytes=6144',
     'PREWARM_STAGE_DONE 3/3 3 3 failed=1',
     'PREWARM_STATE finished',
   ]) assert.ok(stats.ingest(line), line)
@@ -332,7 +331,7 @@ test('completed texture failures warn when other textures are cached', () => {
     'PREWARM_STAGE_DONE 2/3 10 10 failed=0',
     'PREWARM_STAGE 3/3 textures',
     'PREWARM_STAGE_CATEGORY 3/3 vehicles 1 1 2048 failed=1 ready=0',
-    'PREWARM_STAGE_PROGRESS 3/3 1 1 failed=1 cache_bytes=0 cap_bytes=2147483648 ram_cache=0 ram_cache_bytes=0',
+    'PREWARM_STAGE_PROGRESS 3/3 1 1 failed=1 cache_bytes=0',
     'PREWARM_STAGE_DONE 3/3 1 1 failed=1',
     'PREWARM_STATE finished',
   ]) allFailed.ingest(line)
@@ -514,7 +513,7 @@ test('reported complete-core log lines finish ready with nine unsupported skips'
     'PREWARM_STAGE_CATEGORY 3/3 npcs-characters 2788 2788 153128960 failed=0 ready=1',
     'PREWARM_STAGE_CATEGORY 3/3 interiors-buildings 11967 11967 1530961920 failed=0 ready=1',
     'PREWARM_STAGE_CATEGORY 3/3 water-fx 777 777 142888960 failed=0 ready=1',
-    'PREWARM_STAGE_PROGRESS 3/3 89617 89617 failed=0 cache_bytes=12989930997 cap_bytes=6119620116 ram_cache=1 ram_cache_bytes=3758096384',
+    'PREWARM_STAGE_PROGRESS 3/3 89617 89617 failed=0 cache_bytes=12989930997',
     'PREWARM_STAGE_DONE 3/3 89617 89617 failed=0',
     'WARM_STATE finished',
     'PREWARM_STATE finished',

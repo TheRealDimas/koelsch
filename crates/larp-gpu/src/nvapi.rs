@@ -302,9 +302,10 @@ pub(crate) fn create_reserved_resource(
 }
 
 /// Sets depth-bounds values through `NvAPI_D3D12_SetDepthBoundsTestValues`
-/// for every depth-bounded deferred lighting pass on an NVIDIA host. The
-/// standard `OMSetDepthBounds` call still runs; a missing export or refused
-/// call falls back to it once.
+/// for every depth-bounded deferred lighting pass on an NVIDIA host when
+/// `nvidia_fast_clear_depth_bounds` or `LARP_FAST_CLEAR_DEPTH_BOUNDS` asks for
+/// it. The standard `OMSetDepthBounds` call still runs; a missing export or
+/// refused call falls back to it once.
 pub(crate) fn set_depth_bounds_test_values(
     list: &ID3D12GraphicsCommandList,
     min: f32,
@@ -312,6 +313,13 @@ pub(crate) fn set_depth_bounds_test_values(
 ) -> bool {
     static FAILED: AtomicBool = AtomicBool::new(false);
     if FAILED.load(Ordering::Acquire) {
+        return false;
+    }
+    if !crate::nvidia::env_or_active(
+        "LARP_FAST_CLEAR_DEPTH_BOUNDS",
+        false,
+        crate::nvidia::Switch::FastClearDepthBounds,
+    ) {
         return false;
     }
     let Some(set) = api().and_then(|api| api.set_depth_bounds) else {

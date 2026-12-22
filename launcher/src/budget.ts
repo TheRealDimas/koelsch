@@ -181,7 +181,7 @@ function measure(hw: Hardware | undefined, launch: LaunchOptions, values: Values
 export function evaluateConfigFit(hw: Hardware | undefined, config: Config, settings: Values, last?: VramObserved): ConfigFit {
   const launch = { ...config.launch }
   const values: Values = { ...settings, ...config.linux?.pins }
-  const observed = last?.schema === 1 && last.windows >= 3 && last.gpu && last.gpu === hw?.gpu
+  const observed = last?.schema === 2 && last.windows >= 3 && last.gpu && last.gpu === hw?.gpu
     && last.driverVersion && last.driverVersion === hw.driverVersion
     && !!last.handheld === !!launch.handheldMode ? last : undefined
   const measureCurrent = () => measure(hw, launch, values, !!config.linux, observed?.medianBudgetMb ?? 0)

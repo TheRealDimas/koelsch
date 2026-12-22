@@ -63,6 +63,7 @@ pub(super) fn overlay_theme_env(theme: &config::Theme) -> String {
 #[cfg(windows)]
 pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_LOG",
+    "LARP_GPU_ID",
     "LARP_GAME_DIR",
     "LARP_CACHE_DIR",
     "LARP_SHADER_REPLACE",
@@ -134,8 +135,6 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DSTORAGE_CACHE_GB",
     "LARP_HANDHELD",
     "LARP_HANDHELD_PROFILE",
-    "LARP_PREWARM_VRAM_PERCENT",
-    "LARP_PREWARM_RAM_STAGING",
 ];
 
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
@@ -146,7 +145,7 @@ pub(crate) fn is_managed_larp_env(upper_name: &str) -> bool {
     MANAGED_LARP_ENV_KEYS.contains(&upper_name)
         || SETTINGS
             .iter()
-            .filter(|def| !def.f10_only())
+            .filter(|def| !def.f10_only() && !def.env_is_default())
             .filter_map(|def| def.env)
             .any(|key| key.eq_ignore_ascii_case(upper_name))
 }
@@ -171,7 +170,8 @@ pub(super) fn prepare_command_for_adapter(
 pub(crate) fn dry_check(mut config: Config) -> Result<String> {
     config.validate()?;
     let ctx = LaunchContext::new(&mut config, Kind::Play)?;
-    configure_for_vendor(&mut config, Kind::Play, crate::hardware::detect().vendor_id)?;
+    let vendor = crate::hardware::for_config(&config).vendor_id;
+    configure_for_vendor(&mut config, Kind::Play, vendor)?;
     let root = config.paths.larp_exe.parent().unwrap();
     let child = build(
         &ctx,
@@ -203,6 +203,14 @@ pub(super) fn build(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     child.env("LARP_LOG", "info").env("NO_COLOR", "1");
+    if let Some(gpu) = config
+        .preferred_gpu
+        .as_deref()
+        .map(str::trim)
+        .filter(|gpu| !gpu.is_empty())
+    {
+        child.env("LARP_GPU_ID", gpu);
+    }
     if kind == Kind::Profile {
         return Ok(child);
     }
@@ -342,12 +350,6 @@ pub(super) fn build(
     }
     if launch.intel_dstorage_xe_decompression {
         child.env("LARP_INTEL_DSTORAGE_XE", "1");
-    }
-    if let Some(percent) = config.optimizer.prewarm_vram_percent {
-        child.env("LARP_PREWARM_VRAM_PERCENT", percent.to_string());
-    }
-    if let Some(staging) = config.optimizer.ram_texture_staging {
-        child.env("LARP_PREWARM_RAM_STAGING", if staging { "1" } else { "0" });
     }
     if launch.handheld_mode {
         // Handheld profiles cap pipeline and prewarm workers so APU thermals and

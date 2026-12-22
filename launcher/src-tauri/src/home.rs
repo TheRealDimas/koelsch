@@ -220,14 +220,29 @@ const DSTORAGE_KEY: usize = 48;
 const DSTORAGE_DATA_HEAD: usize = 4 + 4 + DSTORAGE_KEY;
 
 fn crc32(bytes: &[u8]) -> u32 {
+    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut table = [0u32; 256];
+        for (i, slot) in table.iter_mut().enumerate() {
+            let mut crc = i as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+            *slot = crc;
+        }
+        table
+    });
     let mut crc = 0xffff_ffffu32;
     for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
-        }
+        crc = table[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8);
     }
     !crc
+}
+
+#[cfg(test)]
+#[test]
+fn crc32_matches_known_vector() {
+    assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
 }
 
 fn ascii_hex(value: &str, len: usize) -> bool {
@@ -454,46 +469,64 @@ fn category_key_index(key: &str) -> usize {
     }
 }
 
-/// Valid unique decoded records in `cache/dstorage`. Reads only the fixed
-/// index and one metadata call: it never seeks through the multi-gigabyte
-/// `data.bin` file, so startup stays fast.
+/// Valid unique decoded records in `cache/dstorage`. Reads only index files and
+/// their data-file sizes: it never seeks through the multi-gigabyte data files,
+/// so startup stays fast. Plain-zlib segment pairs (`zlib-*.idx` / `.dat`)
+/// count beside the base pair.
 fn dstorage_counts(cache: &Path) -> (u64, u64) {
     let dstorage = cache.join("dstorage");
-    let Ok(index) = fs::read(dstorage.join("index.bin")) else {
-        return (0, 0);
-    };
-    if index.len() < 48 || &index[..16] != DSTORAGE_MAGIC {
-        return (0, 0);
+    let mut pairs = vec![(dstorage.join("index.bin"), dstorage.join("data.bin"))];
+    if let Ok(dir) = fs::read_dir(&dstorage) {
+        for entry in dir.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some(stem) = name.strip_suffix(".idx")
+                && stem.starts_with("zlib-")
+            {
+                pairs.push((
+                    dstorage.join(format!("{stem}.idx")),
+                    dstorage.join(format!("{stem}.dat")),
+                ));
+            }
+        }
     }
-    let data_len = fs::metadata(dstorage.join("data.bin"))
-        .ok()
-        .map(|metadata| metadata.len());
     let mut seen = HashSet::<[u8; DSTORAGE_KEY]>::new();
     let mut entries = 0u64;
     let mut decoded_bytes = 0u64;
-    for record in index[48..].chunks_exact(DSTORAGE_RECORD) {
-        let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap_or_default());
-        let own = word(DSTORAGE_RECORD - 4);
-        if crc32(&record[..DSTORAGE_RECORD - 4]) != own {
+    for (index_path, data_path) in pairs {
+        let Ok(index) = fs::read(index_path) else {
+            continue;
+        };
+        if index.len() < 48 || &index[..16] != DSTORAGE_MAGIC {
             continue;
         }
-        let key: [u8; DSTORAGE_KEY] = record[..DSTORAGE_KEY].try_into().unwrap_or([0u8; DSTORAGE_KEY]);
-        let offset = u64::from_le_bytes(record[DSTORAGE_KEY..DSTORAGE_KEY + 8].try_into().unwrap_or_default());
-        let path_len = word(DSTORAGE_KEY + 8) as u64;
-        let len = word(DSTORAGE_KEY + 12);
-        if let Some(data_len) = data_len {
-            let record_len = (DSTORAGE_DATA_HEAD as u64)
-                .saturating_add(path_len)
-                .saturating_add(u64::from(len));
-            if offset < 48 || offset.saturating_add(record_len) > data_len {
+        let data_len = fs::metadata(data_path)
+            .ok()
+            .map(|metadata| metadata.len());
+        for record in index[48..].chunks_exact(DSTORAGE_RECORD) {
+            let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap_or_default());
+            let own = word(DSTORAGE_RECORD - 4);
+            if crc32(&record[..DSTORAGE_RECORD - 4]) != own {
                 continue;
             }
+            let key: [u8; DSTORAGE_KEY] = record[..DSTORAGE_KEY].try_into().unwrap_or([0u8; DSTORAGE_KEY]);
+            let offset = u64::from_le_bytes(record[DSTORAGE_KEY..DSTORAGE_KEY + 8].try_into().unwrap_or_default());
+            let path_len = word(DSTORAGE_KEY + 8) as u64;
+            let len = word(DSTORAGE_KEY + 12);
+            if let Some(data_len) = data_len {
+                let record_len = (DSTORAGE_DATA_HEAD as u64)
+                    .saturating_add(path_len)
+                    .saturating_add(u64::from(len));
+                if offset < 48 || offset.saturating_add(record_len) > data_len {
+                    continue;
+                }
+            }
+            if !seen.insert(key) {
+                continue;
+            }
+            entries = entries.saturating_add(1);
+            decoded_bytes = decoded_bytes.saturating_add(u64::from(len));
         }
-        if !seen.insert(key) {
-            continue;
-        }
-        entries = entries.saturating_add(1);
-        decoded_bytes = decoded_bytes.saturating_add(u64::from(len));
     }
     (entries, decoded_bytes)
 }
@@ -695,7 +728,9 @@ pub(crate) fn scan_counts(tree: &HomeTree) -> ScanCounts {
     counts
 }
 
-pub(crate) fn tree_from(config: &Config, root: &Path, runtime_root: &Path) -> HomeTree {
+/// Home folders and paths without walking their files. Callers that only open
+/// a folder use this instead of paying for a full recursive scan.
+pub(crate) fn tree_paths(config: &Config, root: &Path, runtime_root: &Path) -> HomeTree {
     let cache = if config.paths.cache_dir.as_os_str().is_empty() {
         root.join("cache")
     } else {
@@ -717,7 +752,7 @@ pub(crate) fn tree_from(config: &Config, root: &Path, runtime_root: &Path) -> Ho
     } else {
         config.paths.mods_dir.clone()
     };
-    let mut tree = HomeTree {
+    HomeTree {
         root: root.to_owned(),
         portable: is_portable(root),
         shaders: cache.join("shaders"),
@@ -732,7 +767,11 @@ pub(crate) fn tree_from(config: &Config, root: &Path, runtime_root: &Path) -> Ho
         crashes: root.join("crashes"),
         benchmarks: root.join("benchmarks"),
         counts: ScanCounts::default(),
-    };
+    }
+}
+
+pub(crate) fn tree_from(config: &Config, root: &Path, runtime_root: &Path) -> HomeTree {
+    let mut tree = tree_paths(config, root, runtime_root);
     tree.counts = scan_counts(&tree);
     tree
 }
@@ -1129,8 +1168,16 @@ mod tests {
     }
 
     fn write_test_dstorage(cache: &Path, entries: &[(&str, &[u8], [u8; 48])]) {
-        let dstorage = cache.join("dstorage");
-        fs::create_dir_all(&dstorage).unwrap();
+        write_test_dstorage_pair(&cache.join("dstorage"), "data.bin", "index.bin", entries);
+    }
+
+    fn write_test_dstorage_pair(
+        dstorage: &Path,
+        data_name: &str,
+        index_name: &str,
+        entries: &[(&str, &[u8], [u8; 48])],
+    ) {
+        fs::create_dir_all(dstorage).unwrap();
         let mut data = vec![0u8; 48];
         data[..16].copy_from_slice(DSTORAGE_MAGIC);
         let mut index = vec![0u8; 48];
@@ -1156,8 +1203,23 @@ mod tests {
             record[DSTORAGE_RECORD - 4..].copy_from_slice(&own.to_le_bytes());
             index.extend_from_slice(&record);
         }
-        fs::write(dstorage.join("data.bin"), data).unwrap();
-        fs::write(dstorage.join("index.bin"), index).unwrap();
+        fs::write(dstorage.join(data_name), data).unwrap();
+        fs::write(dstorage.join(index_name), index).unwrap();
+    }
+
+    #[test]
+    fn counts_dstorage_zlib_segment_pairs_without_duplicate_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let dstorage = cache.join("dstorage");
+        write_test_dstorage(&cache, &[("base", b"one", [1; 48])]);
+        write_test_dstorage_pair(
+            &dstorage,
+            "zlib-0000000000000001.dat",
+            "zlib-0000000000000001.idx",
+            &[("seg", b"three", [2; 48]), ("dup", b"dup", [1; 48])],
+        );
+        assert_eq!(dstorage_counts(&cache), (2, 8));
     }
 
     #[test]

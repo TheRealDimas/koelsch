@@ -379,8 +379,6 @@ pub struct OptimizerState {
     pub mode: String,
     /// Tier the active settings came from: `low`, `mid`, `high`, or empty.
     pub base_tier: String,
-    pub prewarm_vram_percent: Option<u8>,
-    pub ram_texture_staging: Option<bool>,
     pub custom_name: Option<String>,
 }
 
@@ -415,6 +413,9 @@ pub struct Config {
     pub theme: Theme,
     #[serde(default = "default_language")]
     pub language: String,
+    /// Selected graphics adapter key (`vendor:device:description`). Absent means automatic.
+    #[serde(rename = "preferredGpu", default, skip_serializing_if = "Option::is_none")]
+    pub preferred_gpu: Option<String>,
     #[serde(rename = "rememberWindowState")]
     pub remember_window_state: bool,
     /// Optional parent folders scanned for valid Xbox Series game folders.
@@ -461,6 +462,7 @@ impl Default for Config {
             optimizer: OptimizerState::default(),
             theme: Theme::default(),
             language: default_language(),
+            preferred_gpu: None,
             remember_window_state: true,
             library_roots: Vec::new(),
             library: Vec::new(),
@@ -684,6 +686,17 @@ impl Config {
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),
             "Choose a supported launcher language"
         );
+        if let Some(gpu) = self
+            .preferred_gpu
+            .as_deref()
+            .map(str::trim)
+            .filter(|gpu| !gpu.is_empty())
+        {
+            ensure!(
+                gpu.len() <= 512 && !gpu.chars().any(char::is_control),
+                "Choose a supported graphics adapter"
+            );
+        }
         ensure!(
             SUPPORTED_GAME_LANGUAGES.contains(&options.game_language.as_str()),
             "Choose a supported game language"
@@ -741,12 +754,6 @@ impl Config {
         ensure!(
             matches!(optimizer.base_tier.as_str(), "" | "low" | "mid" | "high"),
             "Choose a supported optimizer base tier"
-        );
-        ensure!(
-            optimizer
-                .prewarm_vram_percent
-                .is_none_or(|percent| (30..=45).contains(&percent)),
-            "Prewarm VRAM cap must be between 30% and 45%"
         );
         ensure!(
             optimizer

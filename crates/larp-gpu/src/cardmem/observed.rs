@@ -154,7 +154,7 @@ impl Session {
             return None;
         }
         Some(VramObserved {
-            schema: 1,
+            schema: 2,
             gpu: gpu.into(),
             driver_version: driver.into(),
             settings: self.settings.clone(),
@@ -232,6 +232,7 @@ mod tests {
         }
         let r = s.record(w, settings.clone(), "card", "driver").unwrap();
         let r = serde_json::to_value(r).unwrap();
+        assert_eq!(r["schema"], 2);
         assert_eq!(r["medianUsedMb"], 5100);
         assert_eq!(r["medianBudgetMb"], 7200);
         assert_eq!(r["peakUsedMb"], 6900);
