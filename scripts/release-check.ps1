@@ -108,152 +108,16 @@ def preparation(path, pkg):
     require(telemetry.records(path.parent, logs)[0]["profileHit"] is True, "Full profile hit absent")
     return p
 
-def msi_tables(path):
-    # Read the Windows Installer database without executing the package.
-    import ctypes
-    from ctypes import wintypes
-    dll = ctypes.WinDLL("msi")
-    UINT = wintypes.UINT
-    dll.MsiOpenDatabaseW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(wintypes.HANDLE)]
-    dll.MsiOpenDatabaseW.restype = UINT
-    dll.MsiDatabaseOpenViewW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, ctypes.POINTER(wintypes.HANDLE)]
-    dll.MsiDatabaseOpenViewW.restype = UINT
-    dll.MsiViewExecute.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    dll.MsiViewExecute.restype = UINT
-    dll.MsiViewFetch.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.HANDLE)]
-    dll.MsiViewFetch.restype = UINT
-    dll.MsiRecordGetStringW.argtypes = [wintypes.HANDLE, UINT, wintypes.LPWSTR, ctypes.POINTER(UINT)]
-    dll.MsiRecordGetStringW.restype = UINT
-    dll.MsiCloseHandle.argtypes = [wintypes.HANDLE]
-    dll.MsiCloseHandle.restype = UINT
-    database = wintypes.HANDLE()
-    require(dll.MsiOpenDatabaseW(str(path), None, ctypes.byref(database)) == 0, "installer database")
-    def rows(sql):
-        view = wintypes.HANDLE()
-        require(dll.MsiDatabaseOpenViewW(database, sql, ctypes.byref(view)) == 0, "installer query")
-        try:
-            require(dll.MsiViewExecute(view, None) == 0, "installer query")
-            result = []
-            while True:
-                record = wintypes.HANDLE()
-                error = dll.MsiViewFetch(view, ctypes.byref(record))
-                if error == 259:
-                    break
-                require(error == 0, "installer query")
-                try:
-                    values = []
-                    for field in range(1, 17):
-                        size = UINT(2048)
-                        buffer = ctypes.create_unicode_buffer(2048)
-                        error = dll.MsiRecordGetStringW(record, field, buffer, ctypes.byref(size))
-                        if error == 1627:
-                            break
-                        require(error == 0, "installer record")
-                        values.append(buffer.value)
-                    result.append(values)
-                finally:
-                    dll.MsiCloseHandle(record)
-            return result
-        finally:
-            dll.MsiCloseHandle(view)
-    try:
-        return ({row[0]: row[1] for row in rows("SELECT Property, Value FROM Property")},
-                [row[:3] for row in rows("SELECT File, FileName, Component_ FROM File")],
-                {row[0]: (row[2], int(row[3] or 0)) for row in rows("SELECT * FROM Component")},
-                {row[0]: (row[1], row[2]) for row in
-                 rows("SELECT Directory, Directory_Parent, DefaultDir FROM Directory")},
-                [row[:2] for row in rows("SELECT Directory_, Target FROM Shortcut")],
-                [row[:5] for row in rows("SELECT * FROM RemoveFile")],
-                [row[:5] for row in rows("SELECT * FROM RemoveRegistry")],
-                [row[:6] for row in rows("SELECT * FROM Registry")],
-                [row[0] for row in rows("SELECT * FROM Upgrade")],
-                [row[:2] for row in rows("SELECT * FROM Wix4CloseApplication")],
-                {row[0]: int(row[2] or 0) for row in rows("SELECT * FROM InstallExecuteSequence")})
-    finally:
-        dll.MsiCloseHandle(database)
-
 def installer(dist, pkg):
-    # Inspect the MSI tables and payload without executing the package.
-    setup = dist / SETUP
-    (props, files, components, directories, shortcuts, remove_files, remove_registry,
-     registry, upgrade, close_apps, sequence) = msi_tables(setup)
-    expected = {f["path"]: f for f in pkg["files"]}
-    require(props.get("ProductName") == "KOELSCH" and props.get("Manufacturer") == "TheRealDimas"
-            and props.get("ProductVersion") == pkg["version"].split("-", 1)[0]
-            and props.get("UpgradeCode", "").startswith("{")
-            and props.get("UpgradeCode", "").casefold() in {row.casefold() for row in upgrade}
-            and props.get("ALLUSERS") != "1" and props.get("ARPPRODUCTICON") == "koelschIcon"
-            and props.get("ARPNOMODIFY") == "1" and props.get("ARPNOREPAIR") == "1"
-            and props.get("ARPCOMMENTS") == "KOELSCH " + pkg["version"], "installer metadata")
-    # Unversioned payload files must replace existing files even when their
-    # timestamps look modified (such as files left by an older NSIS install).
-    require(props.get("REINSTALLMODE") == "amus", "installer file replacement")
-    # A running launcher keeps the single-instance lock and forwards new starts
-    # to the old process. Close it before InstallFiles replaces the binaries.
-    close_targets = {row[0]: row[1] for row in close_apps}
-    require(close_targets.get("CloseLauncher") == "koelsch-launcher.exe" and
-            close_targets.get("CloseLegacyLauncher") == "vodka-launcher.exe",
-            "installer closes the running launcher")
-    close_action = next((name for name in sequence
-                         if "CloseApplications" in name and "Deferred" not in name), None)
-    require(close_action is not None and "InstallFiles" in sequence
-            and sequence[close_action] < sequence["InstallFiles"],
-            "installer closes the running launcher before files")
-    require(directories.get("INSTALLFOLDER") == ("LocalAppDataFolder", "KOELSCH"),
-            "installer location")
-    require({row[0] for row in shortcuts} == {"DesktopFolder", "ProgramMenuDir"} and
-            all(row[1].casefold() == "[installfolder]koelsch-launcher.exe" for row in shortcuts),
-            "installer shortcuts")
-    def relative(directory):
-        parts, seen = [], set()
-        while directory != "INSTALLFOLDER":
-            require(directory in directories and directory not in seen, "installer directory")
-            seen.add(directory)
-            parent, name = directories[directory]
-            name = name.split("|", 1)[-1]
-            require(name and name not in (".", "..") and "/" not in name and chr(92) not in name,
-                    "installer directory")
-            parts.append(name)
-            directory = parent
-        return "/".join(reversed(parts))
-    mapped, file_components, file_dirs = {}, set(), {"INSTALLFOLDER"}
-    for file_id, file_name, component in files:
-        require(component in components and file_id not in mapped, "installer file table")
-        name = file_name.split("|", 1)[-1]
-        require(name and name not in (".", "..") and "/" not in name and chr(92) not in name,
-                "installer file table")
-        component_dir, component_attrs = components[component]
-        folder = relative(component_dir)
-        name = folder + "/" + name if folder else name
-        require(name not in mapped.values(), "installer file table")
-        mapped[file_id] = name
-        file_components.add(component)
-        file_dirs.add(component_dir)
-    require(set(mapped.values()) == set(expected), "installer inventory")
-    require(all(components[component][1] & 4 for component in file_components) and
-            all(any(row[5] == component and row[1] == "1" and
-                    row[2].casefold().startswith("software" + chr(92) + "koelsch") for row in registry)
-                for component in file_components), "installer keypaths")
-    legacy_files = {"vodka-launcher.exe", "uninstall.exe", "uninstall koelsch.lnk"}
-    require(legacy_files <= {row[2].split("|", 1)[-1].casefold() for row in remove_files
-                             if row[4] in ("1", "3")}, "installer legacy cleanup")
-    legacy_key = "software" + chr(92) + "microsoft" + chr(92) + "windows" + chr(92) + "currentversion" + chr(92) + "uninstall" + chr(92) + "koelsch"
-    require(any(row[1] == "1" and row[2].casefold() == legacy_key for row in remove_registry),
-            "installer legacy cleanup")
-    require(file_dirs <= {row[3] for row in remove_files if row[4] in ("2", "3") and not row[2]},
-            "installer folder cleanup")
-    with tempfile.TemporaryDirectory() as temp:
-        temp = Path(temp)
-        native(["7z", "x", "-y", "-sccUTF-8", "-o" + str(temp), setup])
-        extracted = {path.relative_to(temp).as_posix(): path
-                     for path in temp.rglob("*") if path.is_file()}
-        require(set(extracted) == set(mapped), "installer payload")
-        tree = temp / "tree"
-        for file_id, name in mapped.items():
-            target = tree.joinpath(*name.split("/"))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(extracted[file_id], target)
-        proof.verify_package(pkg, tree)
+    # Inspect the NSIS setup without executing it.
+    data = proof.local(dist, SETUP).read_bytes()
+    # The setup embeds the runtime and all payload files. Require a plausible
+    # compressed size, the PE/NSIS headers and the Tauri version metadata.
+    require(len(data) > 5_000_000 and data[:2] == b"MZ", "installer executable")
+    require(b"\xef\xbe\xad\xdeNullsoftInst" in data, "NSIS installer")
+    require("KOELSCH".encode("utf-16le") in data and
+            pkg["version"].encode("utf-16le") in data, "installer metadata")
+
 
 PINS = "disk_formats translation_inputs pipeline_keys replacement_inputs shipped_replacements".split()
 VENDOR = ["vendor::tests::" + n for n in ("policy_lint_rejects_direct_vendor_checks",

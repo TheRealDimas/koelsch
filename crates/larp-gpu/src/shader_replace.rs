@@ -835,7 +835,7 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
         tracing::warn!(
             file = %file.path.display(),
             "shader replacement refused: {why}. \
-             Using the translation. Reinstall with KOELSCH-Setup.msi or extract the full koelsch-win64.zip."
+             Using the translation. Reinstall with KOELSCH-Setup.exe or extract the full koelsch-win64.zip."
         );
         false
     });

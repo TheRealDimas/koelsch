@@ -1,9 +1,11 @@
-# Run with Windows PowerShell and Python 3.10+. No Cargo, DXC, WiX or network required.
+# Run with Windows PowerShell and Python 3.10+. No Cargo, DXC, pnpm or network required.
 $ErrorActionPreference = 'Stop'
 $temp = [IO.Path]::GetTempPath()
 $fixture = Join-Path $temp ('koelsch-package-[local]-' + [guid]::NewGuid().ToString('N'))
 $packager = Join-Path $fixture 'scripts\build-release.ps1'
 $target = Join-Path $fixture 'target'
+$fakeBin = Join-Path $fixture 'bin'
+$fakeLog = Join-Path $temp ('koelsch-fake-pnpm-' + [guid]::NewGuid().ToString('N') + '.log')
 
 function Set-FixtureFile([string]$Name, [string]$Content) {
     $path = Join-Path $fixture $Name
@@ -63,9 +65,69 @@ try {
     }
     Set-FixtureFile "target/$odName" ('2' * 32)
     Set-FixtureFile 'target/shader-replace/nvidia-od/bbbbbbbbbbbbbbbb.compute.dxil' 'unrelated'
+    Set-FixtureFile 'launcher/src-tauri/windows/hooks.nsh' '; fixture hooks'
+    Set-FixtureFile 'launcher/src-tauri/windows/pin-taskbar.ps1' '# fixture pin script'
+    Set-FixtureFile 'bin/pnpm.cmd' ("@echo off`r`n" + 'python -B "%~dp0fake_pnpm.py" %*' + "`r`n")
+    $fakePnpm = @'
+import json
+import os
+import pathlib
+import sys
+
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("pnpm fake")
+    raise SystemExit(0)
+if args[:2] == ["tauri", "--version"]:
+    print("tauri-cli fake")
+    raise SystemExit(0)
+def fail(message):
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
+if args[:2] != ["tauri", "build"]:
+    fail("Unexpected pnpm arguments: " + " ".join(args))
+if "--bundles" not in args or "nsis" not in args or "--locked" not in args:
+    fail("Missing NSIS or locked arguments: " + " ".join(args))
+config_path = pathlib.Path(args[args.index("--config") + 1])
+config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+if config["build"].get("beforeBuildCommand") != "":
+    fail("beforeBuildCommand is not empty")
+if config["build"].get("runner", {}).get("cmd") != "cmd.exe":
+    fail("no-op runner missing")
+if config["bundle"].get("targets") != ["nsis"]:
+    fail("bundle target is not nsis")
+resources = config["bundle"]["resources"]
+names = set(resources.values())
+required = {"koelsch.exe", "README.md", "LICENSE", "scripts/get-runtimes.ps1",
+            "shader-replace/191ecaed66eea3b1.compute.dxil",
+            "shader-replace/nvidia-od/191ecaed66eea3b1.compute.dxil"}
+if not required <= names:
+    fail("missing resources: " + ", ".join(sorted(required - names)))
+if "koelsch-launcher.exe" in names:
+    fail("main binary is listed as a resource")
+for source in resources:
+    if not pathlib.Path(source).is_file():
+        fail("missing resource source: " + source)
+release = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "release"
+cargo = release / "larp-launcher.exe"
+renamed = release / "koelsch-launcher.exe"
+if not cargo.is_file():
+    fail("larp-launcher.exe is missing before the Tauri rename")
+os.replace(cargo, renamed)
+version = json.loads(pathlib.Path("package.json").read_text())["version"]
+setup = release / "bundle" / "nsis" / f"KOELSCH_{version}_x64-setup.exe"
+setup.parent.mkdir(parents=True, exist_ok=True)
+setup.write_bytes(b"MZ" + b"\0" * 1100000 + b"\xef\xbe\xad\xdeNullsoftInst" +
+                  "KOELSCH".encode("utf-16le") + b"\0" * 8 + version.encode("utf-16le"))
+log = os.environ.get("KOELSCH_FAKE_PNPM_LOG")
+if log:
+    with open(log, "w", encoding="utf-8") as stream:
+        stream.write(f"resources={len(resources)}\n")
+'@
+    Set-FixtureFile 'bin/fake_pnpm.py' $fakePnpm
     $id = 'VODKA-BUILD-ID:aaaaaaaaaaaa-20260101000000;'
     Set-FixtureFile 'target/x86_64-pc-windows-msvc/release/koelsch.exe' $id
-    Set-FixtureFile 'target/launcher/release/larp-launcher.exe' $id
+    Set-FixtureFile 'target/launcher/release/koelsch-launcher.exe' $id
     $native = Join-Path $target 'linux launcher'
     $header = [byte[]]::new(64)
     $header[0] = 127
@@ -84,40 +146,24 @@ try {
     # Ignore only the baseline files and outputs. New inputs must remain visible.
     $baseline = Get-ChildItem -LiteralPath $fixture -Recurse -File |
         ForEach-Object { $_.FullName.Substring($fixture.Length).Replace('\', '/') }
-    Set-FixtureFile '.git/info/exclude' (($baseline + '/dist/') -join "`n")
+    Set-FixtureFile '.git/info/exclude' (($baseline + @('/dist/', '/target/')) -join "`n")
     foreach ($i in 1..7) { Set-FixtureFile "launcher/src-tauri/icons/icon-$i.png" 'draft' }
     Set-FixtureFile 'dist/KOELSCH-Setup.msi' 'old installer'
     Set-FixtureFile 'dist/KOELSCH-Setup.exe' 'legacy installer'
     Set-FixtureFile 'dist/koelsch-win64.zip' 'old zip'
     Set-FixtureFile 'dist/koelsch-win64/README.md' 'old folder'
-    $setup = Join-Path $fixture 'dist\KOELSCH-Setup.msi'
-    $legacySetup = Join-Path $fixture 'dist\KOELSCH-Setup.exe'
+    $setup = Join-Path $fixture 'dist\KOELSCH-Setup.exe'
+    $legacyMsi = Join-Path $fixture 'dist\KOELSCH-Setup.msi'
     $zip = Join-Path $fixture 'dist\koelsch-win64.zip'
-    # A missing installer tool must be diagnosed before checking an absent
-    # binary, even in a checkout whose name contains wildcard characters.
-    $oldWix = $env:WIX
-    try {
-        $env:WIX = 'missing-' + [guid]::NewGuid().ToString('N') + '.exe'
-        try {
-            & $packager -TargetDir (Join-Path $fixture 'missing') -SkipBuild
-            throw 'Expected the installer preflight to fail.'
-        } catch {
-            if ($_.Exception.Message -notmatch 'WIX points to') { throw }
-        }
-    } finally {
-        if ($null -eq $oldWix) { Remove-Item -LiteralPath Env:WIX -ErrorAction SilentlyContinue }
-        else { $env:WIX = $oldWix }
-    }
-
     $handle = [IO.File]::Open($setup, 'Open', 'Read', 'None')
-    try { Assert-PackageFailure 'KOELSCH-Setup\.msi' } finally { $handle.Dispose() }
+    try { Assert-PackageFailure 'KOELSCH-Setup\.exe' } finally { $handle.Dispose() }
     if ([IO.File]::ReadAllText($zip) -ne 'old zip') { throw 'Published zip with locked installer.' }
     if ([IO.File]::ReadAllText((Join-Path $fixture 'dist\koelsch-win64\README.md')) -ne 'old folder') {
         throw 'Did not restore the previous folder with locked installer.'
     }
     & {
         # Dot-source only the fixture copy, in an isolated scope, to exercise
-        # the real environment helper without invoking cargo, pnpm or WiX.
+        # the real environment helper without invoking cargo or pnpm.
         . $packager -TargetDir $target -SkipBuild -SkipInstaller
         $key = 'VODKA_FIXTURE_' + [guid]::NewGuid().ToString('N')
         try {
@@ -142,7 +188,7 @@ try {
         }
     }
     if (Test-Path -LiteralPath $setup) { throw 'Stale installer survived.' }
-    if (Test-Path -LiteralPath $legacySetup) { throw 'Stale legacy installer survived.' }
+    if (Test-Path -LiteralPath $legacyMsi) { throw 'Stale Windows Installer package survived.' }
     $sums = [IO.File]::ReadAllText((Join-Path $fixture 'dist\SHA256SUMS.txt')).Trim()
     $expectedSums = @(
         "$((Get-FileHash -LiteralPath $zip).Hash)  koelsch-win64.zip"
@@ -164,6 +210,39 @@ try {
         } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
 
+    # The installer path builds the NSIS setup through pnpm and the Tauri CLI.
+    Set-FixtureFile 'dist/KOELSCH-Setup.msi' 'old installer'
+    Set-FixtureFile 'dist/KOELSCH-Setup.exe' 'old setup'
+    $oldPath = $env:PATH
+    $oldFakeLog = $env:KOELSCH_FAKE_PNPM_LOG
+    try {
+        $env:PATH = "$fakeBin;$oldPath"
+        $env:KOELSCH_FAKE_PNPM_LOG = $fakeLog
+        & $packager -TargetDir $target -SkipBuild
+    } finally {
+        $env:PATH = $oldPath
+        if ($null -eq $oldFakeLog) { Remove-Item -LiteralPath Env:KOELSCH_FAKE_PNPM_LOG -ErrorAction SilentlyContinue }
+        else { $env:KOELSCH_FAKE_PNPM_LOG = $oldFakeLog }
+    }
+    if (-not (Test-Path -LiteralPath $setup)) { throw 'NSIS setup was not published.' }
+    $setupBytes = [IO.File]::ReadAllBytes($setup)
+    if ($setupBytes.Length -le 1MB -or $setupBytes[0] -ne 0x4D -or $setupBytes[1] -ne 0x5A) {
+        throw 'Published setup is not the expected NSIS fixture.'
+    }
+    if (Test-Path -LiteralPath $legacyMsi) { throw 'Stale Windows Installer package survived installer packaging.' }
+    if (-not (Test-Path -LiteralPath $fakeLog -PathType Leaf)) { throw 'Fake pnpm did not run.' }
+    $logText = Get-Content -Raw -LiteralPath $fakeLog
+    if ($logText -notmatch 'resources=(\d+)') { throw 'Fake pnpm did not inspect the NSIS resources.' }
+    $resourceCount = [int]$Matches[1]
+    if ($resourceCount -lt 15) { throw "Too few NSIS resources: $resourceCount." }
+    $sums = @(Get-Content -LiteralPath (Join-Path $fixture 'dist\SHA256SUMS.txt'))
+    $expectedSums = @(
+        "$((Get-FileHash -LiteralPath $zip).Hash)  koelsch-win64.zip"
+        "$((Get-FileHash -LiteralPath (Join-Path $fixture 'dist\koelsch.exe')).Hash)  koelsch.exe"
+        "$((Get-FileHash -LiteralPath $setup).Hash)  KOELSCH-Setup.exe"
+    )
+    if (Compare-Object $expectedSums $sums) { throw "Incorrect installer sums: $sums" }
+
     # An old archive on disk must not join a Windows-only build.
     $linuxName = 'koelsch-linux-x86_64.tar.gz'
     $linuxArchive = Join-Path $fixture "dist\$linuxName"
@@ -172,6 +251,7 @@ try {
     $expectedSums = @(
         "$((Get-FileHash -LiteralPath $zip).Hash)  koelsch-win64.zip"
         "$((Get-FileHash -LiteralPath (Join-Path $fixture 'dist\koelsch.exe')).Hash)  koelsch.exe"
+        "$((Get-FileHash -LiteralPath $setup).Hash)  KOELSCH-Setup.exe"
     )
     if (Compare-Object $expectedSums $sums) { throw "Unexpected Windows sums: $sums" }
 
@@ -249,6 +329,7 @@ try {
     & $packager -TargetDir $target -SkipBuild -SkipInstaller -AllowDirty
     Write-Host 'Release packaging checks passed.'
 } finally {
+    Remove-Item -LiteralPath $fakeLog -ErrorAction SilentlyContinue
     if ((Test-Path -LiteralPath $fixture) -and (Resolve-Path -LiteralPath $fixture).ProviderPath -eq $fixture -and
         $fixture.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
         Remove-Item -LiteralPath $fixture -Recurse -Force

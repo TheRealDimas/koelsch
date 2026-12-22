@@ -23,18 +23,18 @@ Notes:
 
 ## Windows installer
 
-Download `KOELSCH-Setup.exe` (or `KOELSCH-Setup.msi`) and `SHA256SUMS.txt` from the same release.
+Download `KOELSCH-Setup.exe` and `SHA256SUMS.txt` from the same release.
 
-- `KOELSCH-Setup.exe` is a small bootstrapper. It extracts its embedded WiX MSI to a temporary folder, runs `msiexec`, and removes the temporary file.
-- Both installers install per user into `%LOCALAPPDATA%\KOELSCH` and need no administrator rights.
-- They add Desktop and Start Menu shortcuts, Apps & Features metadata and an uninstaller. User runtimes and extra files stay in place on upgrade and uninstall.
+- `KOELSCH-Setup.exe` is an NSIS installer. It installs per user into `%LOCALAPPDATA%\KOELSCH` and needs no administrator rights.
+- It creates a Start Menu shortcut, offers a Desktop shortcut, and adds Apps & Features metadata and an uninstaller. User runtimes and extra files stay in place on upgrade and uninstall.
+- Setup adds the launcher to the taskbar on fresh installs and upgrades where Windows allows installer pinning. Windows 11 24H2 and later block automatic taskbar pinning; use **Pin to taskbar** on the Start Menu shortcut if it is not already pinned.
+- If an older Windows Installer version is installed, the interactive Setup detects it and asks to uninstall it before installing the NSIS version. Silent installs do not remove older versions, so uninstall them first.
 - **Uninstall:** remove KOELSCH from Windows Settings > Apps (Apps & Features). Uninstall removes only installed files and empty folders. User runtimes, mods, extra files, saves and settings under `%LOCALAPPDATA%\KOELSCH` stay in place.
 
 Verify the hash before running the installer:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\KOELSCH-Setup.exe
-Get-FileHash -Algorithm SHA256 .\KOELSCH-Setup.msi
 ```
 
 ## Portable ZIP
@@ -57,6 +57,7 @@ The ZIP contains `koelsch.exe`, `koelsch-launcher.exe`, the replacement shaders 
 - Keep `launcher-config.json`. The new launcher keeps your saved settings and moves old `vodka.exe` paths to `koelsch.exe` beside it.
 - Your existing game folder becomes the first entry in the new game-copy library.
 - Old VODKA and `app.skuza.vodka` data folders migrate automatically on first start.
+- To upgrade from an older Windows Installer release, run `KOELSCH-Setup.exe` interactively and follow the uninstall prompt if Setup detects the old installation. For a silent install, uninstall the older version first.
 - Later updates can be installed from the launcher. Installing an update backs up saves first.
 - Keep the shader cache when updating. Future updates can reuse unchanged translations when your GPU profile and settings match.
 

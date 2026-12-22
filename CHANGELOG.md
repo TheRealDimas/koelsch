@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.2 - NSIS installer and taskbar shortcut
+
+### Packaging
+- **One NSIS setup:** `KOELSCH-Setup.exe` is built by the Tauri NSIS bundler through pnpm. The WiX Toolset scripts, MSI package and separate bootstrapper are removed from the build and release workflow.
+- **Upgrade from an older install:** In the interactive installer, Setup detects an older Windows Installer version and offers to uninstall it before installing the NSIS version. Silent installs do not remove older versions, so uninstall them first. Setup installs per user into `%LOCALAPPDATA%\KOELSCH`, removes old launcher files and Start Menu folders in that folder, and leaves extra user files in place.
+- **Release assets:** Releases publish the NSIS setup, portable ZIP, core runtime and checksums.
+
+### Launcher
+- **Taskbar shortcut:** Setup tries to pin the Start Menu shortcut to the taskbar on fresh installs and upgrades. Windows 11 24H2 and later block automatic taskbar pinning by installers; use **Pin to taskbar** from the Start Menu in that case. The launcher window is explicitly shown in the taskbar and can be pinned normally.
+- **Version 0.1.2:** Manifests, lockfiles, CLI version strings and overlay badges report 0.1.2.
+
 ## 0.1.1 - Shader preparation and prewarm fixes
 
 ### Launcher

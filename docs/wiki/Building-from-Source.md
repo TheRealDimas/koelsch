@@ -9,7 +9,7 @@ This page covers building, checking and packaging KOELSCH from a source checkout
 - An x64 DirectX Shader Compiler. Set `DXC` to select a specific compiler.
 - Node.js 24 and pnpm 11 for the launcher.
 - Microsoft Edge WebView2 for the launcher.
-- WiX Toolset 5 for the Windows installer: `dotnet tool install --global wix --version 5.0.2`.
+- The NSIS installer needs no extra tool: the Tauri CLI downloads NSIS on Windows when needed.
 
 Keep Cargo build outputs separate for each checkout. Sharing a target directory between checkouts can reuse stale binaries. The Cargo registry cache can be shared. Replacement shaders compile with up to four DXC workers; use `cargo build -j 1` to compile them serially.
 
@@ -51,13 +51,14 @@ The script:
 - builds `koelsch.exe` with opt-level 3, fat LTO, one codegen unit, `-C target-cpu=x86-64-v3` and the mimalloc global allocator;
 - writes external `.pdb` symbols to `dist\symbols`;
 - bundles `koelsch.exe` with `koelsch-launcher.exe` and the replacement shaders;
-- writes the portable folder, ZIP, `KOELSCH-Setup.exe`, `KOELSCH-Setup.msi` and checksums under `dist\`.
+- builds `KOELSCH-Setup.exe` with the Tauri NSIS bundler through pnpm;
+- writes the portable folder, ZIP, setup and checksums under `dist\`.
 
 Options:
 
 | Option | Effect |
 | --- | --- |
-| `-SkipInstaller` | Build a portable package only and remove any previous installer and bootstrapper from `dist\` |
+| `-SkipInstaller` | Build a portable package only and remove any previous installer from `dist\` |
 | `-TargetDir <dir>` | Use a dedicated Cargo output directory |
 | `-SkipBuild` | Repackage an existing compatible release build. Both executables must carry a build ID from the current commit |
 | `-AllowDirty` | Package a checkout with uncommitted changes (local test builds only) |

@@ -1,21 +1,22 @@
 <#
 .SYNOPSIS
-Builds and packages the portable Windows x64 release (koelsch.exe and koelsch-launcher.exe).
+Builds and packages the Windows x64 release (koelsch.exe, koelsch-launcher.exe and NSIS setup).
 .DESCRIPTION
 Both programs are built from the current checkout with a fresh build ID (commit + time) that is
 compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). Before and after zipping,
 the script checks that both executables carry that ID, so an executable left over from an
 earlier build or another target folder can never be packaged (v0.4.14 shipped a stale
-koelsch.exe that way). It also refuses a checkout with uncommitted changes and versions that
-disagree between the launcher manifests and CHANGELOG.md.
+koelsch.exe that way). The launcher and its NSIS setup are built with the Tauri CLI through
+pnpm. The script also refuses a checkout with uncommitted changes and versions that disagree
+between the launcher manifests and CHANGELOG.md.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
 .PARAMETER SkipBuild
 Packages existing builds. Both must carry a build ID of the current commit, from the same run
-of this script.
+of this script. The NSIS setup is rebuilt from the existing launcher and staged payload.
 .PARAMETER SkipInstaller
-Builds only portable packages and removes any previous MSI installer and Setup.exe bootstrapper from dist.
+Builds only portable packages and removes any previous installer from dist.
 .PARAMETER WithLinux
 Also package koelsch-linux-x86_64.tar.gz for Wine or Proton using Python 3.10+ on PATH.
 Omitting this switch removes any previous Linux archive from dist.
@@ -87,24 +88,27 @@ function Find-Dxc {
     throw 'DXC could not be found. Install the Windows or Vulkan SDK, or set DXC to dxc.exe.'
 }
 
-function Find-Wix {
-    if ($env:WIX) {
-        $command = Get-Command -Name $env:WIX -CommandType Application -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-        if (-not $command) { throw "WIX points to '$env:WIX', which could not be found." }
-        return $command.Source
+# Finds pnpm or corepack's pnpm shim and verifies that it starts.
+function Resolve-Pnpm {
+    $command = @(if (Get-Command pnpm -ErrorAction SilentlyContinue) {
+        'pnpm'
+    } elseif (Get-Command corepack -ErrorAction SilentlyContinue) {
+        'corepack', 'pnpm'
+    } else {
+        throw "pnpm not found on PATH, and corepack is unavailable. Install pnpm or run 'corepack enable' before building a release."
+    })
+    $exe = $command[0]
+    $prefix = @($command | Select-Object -Skip 1)
+    # Judge by the exit code alone: corepack's pnpm writes a download notice to stderr on first use.
+    $preference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $exe @prefix --version | Out-Null
+    } finally {
+        $ErrorActionPreference = $preference
     }
-    $command = Get-Command -Name wix.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($command) { return $command.Source }
-    foreach ($candidate in @(
-        (Join-Path $env:USERPROFILE '.dotnet\tools\wix.exe'),
-        (Join-Path $env:ProgramFiles 'WiX Toolset\wix.exe'),
-        (Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset\wix.exe')
-    )) {
-        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
-    }
-    throw 'WiX Toolset wix.exe could not be found. Install WiX 5 with dotnet tool install --global wix --version 5.0.2, set WIX, or pass -SkipInstaller.'
+    if ($LASTEXITCODE -ne 0) { throw "pnpm failed to start ('$($command -join ' ') --version')." }
+    [pscustomobject]@{ Exe = $exe; Prefix = $prefix }
 }
 
 # The build IDs (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
@@ -195,19 +199,21 @@ if ($version -cnotmatch '^\d+\.\d+\.\d+(?:-(?:beta|rc)(?:\.\d+)?)?$' -or $mismat
     throw "Versions disagree: $(($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')."
 }
 
-# Resolve the installer tool before the long build: a missing WiX should fail now,
-# not after the fat-LTO link and shader pass (the pnpm check below does the same).
-$wix = if (-not $SkipInstaller) { Find-Wix } else { $null }
-$setupWrapper = Join-Path $PSScriptRoot 'setup-wrapper.rs'
-$rustc = $null
-if ($wix) {
-    if (-not (Test-Path -LiteralPath $setupWrapper -PathType Leaf)) {
-        throw "Missing installer bootstrapper source '$setupWrapper'."
+# Resolve the toolchain before the long build: missing pnpm or NSIS inputs should
+# fail now, not after the fat-LTO link and shader pass.
+if (-not $SkipInstaller) {
+    foreach ($name in @('hooks.nsh', 'pin-taskbar.ps1')) {
+        $path = Join-Path $launcherDir "src-tauri\windows\$name"
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "Missing NSIS installer input '$path'."
+        }
     }
-    $rustcCommand = Get-Command -Name rustc.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $rustcCommand) { throw 'rustc.exe is needed to build the KOELSCH-Setup.exe bootstrapper.' }
-    $rustc = $rustcCommand.Source
+}
+$pnpm = if (-not $SkipBuild -or -not $SkipInstaller) { Resolve-Pnpm } else { $null }
+$pnpmExe = if ($pnpm) { $pnpm.Exe } else { $null }
+$pnpmPrefix = if ($pnpm) { @($pnpm.Prefix) } else { @() }
+if ($pnpm) {
+    Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpmExe @pnpmPrefix tauri --version }
 }
 if ($BuildId -and $BuildId -cnotmatch ('^' + $commit.Substring(0, 12) + '-[0-9]{14}$')) {
     throw 'BuildId must match the current commit and a 14-digit UTC timestamp.'
@@ -239,20 +245,31 @@ if ($WithLinux) {
 }
 
 $exe = Join-Path $TargetDir "$targetTriple\release\koelsch.exe"
-$launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
+$launcherReleaseDir = Join-Path $launcherTargetDir 'release'
+$launcherCargoExe = Join-Path $launcherReleaseDir 'larp-launcher.exe'
+$launcherExe = Join-Path $launcherReleaseDir 'koelsch-launcher.exe'
+function Resolve-LauncherExe {
+    $renamed = Join-Path $launcherReleaseDir 'koelsch-launcher.exe'
+    if (Test-Path -LiteralPath $renamed -PathType Leaf) { return $renamed }
+    $cargoName = Join-Path $launcherReleaseDir 'larp-launcher.exe'
+    if (Test-Path -LiteralPath $cargoName -PathType Leaf) { return $cargoName }
+    throw "Release executable missing at '$renamed'. Run the script without -SkipBuild first."
+}
 
+$simdFlags = '-C target-cpu=x86-64-v3 -C target-feature=+avx2,+fma,+bmi2'
 if ($SkipBuild) {
-    foreach ($path in @($exe, $launcherExe)) {
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            throw "Release executable missing at '$path'. Run the script without -SkipBuild first."
-        }
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+        throw "Release executable missing at '$exe'. Run the script without -SkipBuild first."
     }
+    $stagedLauncher = Resolve-LauncherExe
     $ids = @(Get-BuildIds ([IO.File]::ReadAllBytes($exe)))
     if ($ids.Count -ne 1 -or -not $ids[0].StartsWith($commit.Substring(0, 12) + '-')) {
         throw "'$exe' was not built by this script from commit $($commit.Substring(0, 12)). Run without -SkipBuild."
     }
     if ($BuildId -and $BuildId -cne $ids[0]) { throw 'BuildId differs from the staged Windows build.' }
     $buildId = $ids[0]
+    Assert-BuildId 'koelsch.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
+    Assert-BuildId 'koelsch-launcher.exe' ([IO.File]::ReadAllBytes($stagedLauncher)) $buildId
 } else {
     if (-not $BuildId) {
         $buildId = $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
@@ -261,34 +278,12 @@ if ($SkipBuild) {
     & $dxc -help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
 
-    # pnpm builds the launcher's web UI: check for it (or corepack's) before the long fat-LTO
-    # build rather than failing after it (#128).
-    $pnpm = @(if (Get-Command pnpm -ErrorAction SilentlyContinue) {
-        'pnpm'
-    } elseif (Get-Command corepack -ErrorAction SilentlyContinue) {
-        'corepack', 'pnpm'
-    } else {
-        throw "pnpm not found on PATH, and corepack is unavailable. Install pnpm or run 'corepack enable' before building a release."
-    })
-    $pnpmArgs = @($pnpm | Select-Object -Skip 1)
-    # (judged by the exit code alone, as Invoke-Build does: corepack's pnpm writes a download
-    # notice to stderr on first use)
-    $preference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & $pnpm[0] @pnpmArgs --version | Out-Null
-    } finally {
-        $ErrorActionPreference = $preference
-    }
-    if ($LASTEXITCODE -ne 0) { throw "pnpm failed to start ('$($pnpm -join ' ') --version')." }
-
     # Fail on dependency or UI errors before spending minutes linking the runtime.
-    Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
-    Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs run build }
+    Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpmExe @pnpmPrefix install --frozen-lockfile }
+    Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpmExe @pnpmPrefix run build }
 
     # Both programs use x86-64-v3 (AVX2, FMA, BMI2). koelsch.exe also has fat
     # LTO and one codegen unit, as the published builds are.
-    $simdFlags = '-C target-cpu=x86-64-v3 -C target-feature=+avx2,+fma,+bmi2'
     Invoke-Build $repo @{
         DXC = $dxc
         RUSTFLAGS = $simdFlags
@@ -298,18 +293,9 @@ if ($SkipBuild) {
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
         VODKA_BUILD_ID = $buildId
     } { cargo build --release --locked -p larp --features aftermath --target $targetTriple }
-
-    # Embed the web UI built above.
-    Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
-        RUSTFLAGS = $simdFlags
-        CARGO_ENCODED_RUSTFLAGS = $null
-        CARGO_TARGET_DIR = $launcherTargetDir
-        VODKA_BUILD_ID = $buildId
-    } { cargo build --release --locked }
 }
 
 Assert-BuildId 'koelsch.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
-Assert-BuildId 'koelsch-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
 # build.rs writes shader output below the checkout, independent of CARGO_TARGET_DIR.
 $shaderSource = Join-Path $repo 'shaders\replace'
@@ -378,25 +364,11 @@ foreach ($source in $sources) {
 
 $package = 'koelsch-win64'
 $zipName = "$package.zip"
-$setupName = 'KOELSCH-Setup.msi'
-$bootstrapperName = 'KOELSCH-Setup.exe'
+$setupName = 'KOELSCH-Setup.exe'
+$legacySetupName = 'KOELSCH-Setup.msi'
 $linuxName = 'koelsch-linux-x86_64.tar.gz'
 $dist = Join-Path $repo 'dist'
-# Crash diagnostics use the external PDBs; keep them beside the release files
-# and out of the shipped zip. Older toolchains may not emit one.
 $symbols = Join-Path $dist 'symbols'
-if (-not $SkipBuild -and (Test-Path -LiteralPath $symbols)) {
-    Remove-Item -LiteralPath $symbols -Recurse -Force
-}
-foreach ($pdb in @(
-    (Join-Path $TargetDir "$targetTriple\release\koelsch.pdb"),
-    (Join-Path $launcherTargetDir 'release\larp-launcher.pdb')
-)) {
-    if (Test-Path -LiteralPath $pdb -PathType Leaf) {
-        [void][IO.Directory]::CreateDirectory($symbols)
-        Copy-Item -LiteralPath $pdb -Destination (Join-Path $symbols (Split-Path -Leaf $pdb)) -Force
-    }
-}
 $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
 $payload = Join-Path $stage $package
@@ -459,6 +431,7 @@ if (Test-Path -LiteralPath $release) {
     }
 }
 
+$tauriTemp = $null
 try {
     New-Item -ItemType Directory -Path $payload -Force | Out-Null
     foreach ($folder in $subfolders.Keys) {
@@ -466,7 +439,6 @@ try {
     }
     Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'koelsch.exe')
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'koelsch.exe')
-    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'koelsch-launcher.exe')
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
@@ -475,6 +447,78 @@ try {
     }
     foreach ($name in $shaderFiles.Keys) {
         Copy-Item -LiteralPath $shaderFiles[$name].FullName -Destination (Join-Path $payload "shader-replace/$name")
+    }
+
+    $launcherExe = $null
+    if (-not ($SkipBuild -and $SkipInstaller)) {
+        # Tauri builds the launcher, renames it to koelsch-launcher.exe, and creates
+        # the NSIS setup. Keep the resource inputs and override config in a short
+        # temporary path so long checkout paths never reach makensis.
+        $tauriTemp = Join-Path ([IO.Path]::GetTempPath()) ('kns-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+        New-Item -ItemType Directory -Path $tauriTemp -Force | Out-Null
+        $buildOverride = [ordered]@{ beforeBuildCommand = '' }
+        if ($SkipBuild -and -not $SkipInstaller) {
+            # Build the app, but make the cargo step a successful no-op so the
+            # existing launcher binary is bundled as-is.
+            $buildOverride['runner'] = [ordered]@{ cmd = 'cmd.exe'; args = @('/d', '/c', 'echo', 'noop') }
+        }
+        $tauriOverride = [ordered]@{ build = $buildOverride }
+        if (-not $SkipInstaller) {
+            $resourceRoot = Join-Path $tauriTemp 'files'
+            New-Item -ItemType Directory -Path $resourceRoot -Force | Out-Null
+            $resources = [ordered]@{}
+            foreach ($file in Get-ChildItem -LiteralPath $payload -Recurse -File) {
+                $relative = $file.FullName.Substring($payload.Length + 1)
+                $dest = Join-Path $resourceRoot $relative
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+                Copy-Item -LiteralPath $file.FullName -Destination $dest
+                $resources[$dest] = $relative.Replace('\', '/')
+            }
+            $tauriOverride['bundle'] = [ordered]@{ targets = @('nsis'); resources = $resources }
+        }
+        $tauriConfig = Join-Path $tauriTemp 'tauri.conf.json'
+        $tauriJson = $tauriOverride | ConvertTo-Json -Depth 6
+        [IO.File]::WriteAllText($tauriConfig, $tauriJson + "`n", [Text.UTF8Encoding]::new($false))
+
+        if ($SkipBuild -and -not $SkipInstaller) {
+            # Tauri renames cargo's larp-launcher.exe to koelsch-launcher.exe.
+            # Put the verified existing binary at cargo's expected name first.
+            $currentLauncher = Resolve-LauncherExe
+            if ($currentLauncher -ne $launcherCargoExe) {
+                Copy-Item -LiteralPath $currentLauncher -Destination $launcherCargoExe -Force
+            }
+        }
+        $tauriArgs = @('tauri', 'build', '--ci', '--no-binary-patching', '--config', $tauriConfig)
+        if ($SkipInstaller) { $tauriArgs += '--no-bundle' } else { $tauriArgs += @('--bundles', 'nsis') }
+        $tauriArgs += @('--', '--locked')
+        Invoke-Build $launcherDir @{
+            COREPACK_ENABLE_AUTO_PIN = '0'
+            RUSTFLAGS = $simdFlags
+            CARGO_ENCODED_RUSTFLAGS = $null
+            CARGO_TARGET_DIR = $launcherTargetDir
+            VODKA_BUILD_ID = $buildId
+        } { & $pnpmExe @pnpmPrefix @tauriArgs }
+        $launcherExe = Resolve-LauncherExe
+    } else {
+        $launcherExe = Resolve-LauncherExe
+    }
+    Assert-BuildId 'koelsch-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'koelsch-launcher.exe')
+
+    $setup = $null
+    if (-not $SkipInstaller) {
+        $nsisDir = Join-Path $launcherReleaseDir 'bundle\nsis'
+        $nsisSetup = Join-Path $nsisDir "KOELSCH_${version}_x64-setup.exe"
+        if (-not (Test-Path -LiteralPath $nsisSetup -PathType Leaf)) {
+            $candidates = @(Get-ChildItem -LiteralPath $nsisDir -Filter '*setup.exe' -File -ErrorAction SilentlyContinue)
+            if ($candidates.Count -ne 1) { throw "NSIS installer output not found at '$nsisSetup'." }
+            $nsisSetup = $candidates[0].FullName
+        }
+        $setup = Join-Path $stage $setupName
+        Copy-Item -LiteralPath $nsisSetup -Destination $setup
+        if ((Get-Item -LiteralPath $setup).Length -lt 1MB) {
+            throw "NSIS installer '$setup' is missing or unexpectedly small."
+        }
     }
 
     Add-Type -AssemblyName System.IO.Compression
@@ -514,30 +558,9 @@ try {
     $sumLines.Add("$hash  $zipName")
     $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage 'koelsch.exe')).Hash.ToLowerInvariant()
     $sumLines.Add("$exeHash  koelsch.exe")
-
-    $setup = $null
-    $bootstrapper = $null
-    if ($wix) {
-        $setupScript = Join-Path $PSScriptRoot 'build-installer.ps1'
-        $icon = Join-Path $launcherDir 'src-tauri\icons\icon.ico'
-        $setup = Join-Path $stage $setupName
-        Invoke-Build $repo @{} {
-            & $setupScript -Wix $wix -Version $version -PayloadDir $payload -IconPath $icon -OutFile $setup
-        }
-        if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPath $setup).Length -lt 1MB) {
-            throw "MSI installer '$setup' is missing or unexpectedly small."
-        }
+    if ($setup) {
         $setupHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
         $sumLines.Add("$setupHash  $setupName")
-        $bootstrapper = Join-Path $stage $bootstrapperName
-        Invoke-Build $repo @{ KOELSCH_SETUP_MSI = $setup } {
-            & $rustc --edition=2021 --crate-name koelsch_setup -O -C panic=abort -C strip=symbols -C target-cpu=x86-64-v3 $setupWrapper -o $bootstrapper
-        }
-        if (-not (Test-Path -LiteralPath $bootstrapper -PathType Leaf) -or (Get-Item -LiteralPath $bootstrapper).Length -lt 1MB) {
-            throw "Setup bootstrapper '$bootstrapper' is missing or unexpectedly small."
-        }
-        $bootstrapperHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bootstrapper).Hash.ToLowerInvariant()
-        $sumLines.Add("$bootstrapperHash  $bootstrapperName")
     }
 
     if ($WithLinux) {
@@ -554,12 +577,29 @@ try {
     $sums = Join-Path $stage 'SHA256SUMS.txt'
     [IO.File]::WriteAllText($sums, ($sumLines -join "`n") + "`n", [Text.Encoding]::ASCII)
 
+    # Crash diagnostics use the external PDBs; keep them beside the release files
+    # and out of the shipped zip. Older toolchains may not emit one.
+    if (-not $SkipBuild -and (Test-Path -LiteralPath $symbols)) {
+        Remove-Item -LiteralPath $symbols -Recurse -Force
+    }
+    foreach ($pdb in @(
+        (Join-Path $TargetDir "$targetTriple\release\koelsch.pdb"),
+        (Join-Path $launcherReleaseDir 'larp-launcher.pdb'),
+        (Join-Path $launcherReleaseDir 'koelsch-launcher.pdb')
+    )) {
+        if (Test-Path -LiteralPath $pdb -PathType Leaf) {
+            [void][IO.Directory]::CreateDirectory($symbols)
+            Copy-Item -LiteralPath $pdb -Destination (Join-Path $symbols (Split-Path -Leaf $pdb)) -Force
+        }
+    }
+
     if (Test-Path -LiteralPath $release) { [IO.Directory]::Move($release, $backup) }
     try {
-        # A locked old installer or bootstrapper must stop the release before the
-        # new folder or zip appears. File.Delete is a no-op when neither exists.
+        # A locked old installer must stop the release before the new folder or
+        # zip appears. File.Delete is a no-op when neither exists. Also remove
+        # any stale MSI from older releases.
         [IO.File]::Delete((Join-Path $dist $setupName))
-        [IO.File]::Delete((Join-Path $dist $bootstrapperName))
+        [IO.File]::Delete((Join-Path $dist $legacySetupName))
         if (-not $WithLinux) { [IO.File]::Delete((Join-Path $dist $linuxName)) }
         [IO.Directory]::Move($payload, $release)
     } catch {
@@ -570,13 +610,19 @@ try {
     Move-Item -LiteralPath (Join-Path $stage 'koelsch.exe') -Destination (Join-Path $dist 'koelsch.exe') -Force
     if ($setup) {
         Move-Item -LiteralPath $setup -Destination (Join-Path $dist $setupName) -Force
-        Move-Item -LiteralPath $bootstrapper -Destination (Join-Path $dist $bootstrapperName) -Force
     }
     if ($WithLinux) {
         Move-Item -LiteralPath $linuxArchive -Destination (Join-Path $dist $linuxName) -Force
     }
     Move-Item -LiteralPath $sums -Destination (Join-Path $dist 'SHA256SUMS.txt') -Force
 } finally {
+    if ($tauriTemp -and (Test-Path -LiteralPath $tauriTemp -PathType Container)) {
+        $resolvedTemp = (Resolve-Path -LiteralPath $tauriTemp).ProviderPath
+        if ((Split-Path -Leaf $resolvedTemp) -like 'kns-*' -and
+            $resolvedTemp.StartsWith([IO.Path]::GetTempPath(), [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $resolvedTemp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     $preserveBackup = (Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $release)
     if ($preserveBackup) {
         Write-Warning "The previous release folder is still at '$backup'."
@@ -588,6 +634,6 @@ try {
     }
 }
 
-$installerNote = if ($wix) { ", $(Join-Path $dist $bootstrapperName), $(Join-Path $dist $setupName)" } else { '' }
+$installerNote = if ($setup) { ", $(Join-Path $dist $setupName)" } else { '' }
 $linuxNote = if ($WithLinux) { ", $(Join-Path $dist $linuxName)" } else { '' }
 Write-Host "Wrote $(Join-Path $dist $zipName)$installerNote$linuxNote and SHA256SUMS.txt: v$version, build $buildId ($($shaderFiles.Count) shader files)."

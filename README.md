@@ -15,7 +15,7 @@ Rather than modifying or redistributing game code, KOELSCH operates as a clean-r
 
 ## Current Status & Multi-Title Roadmap
 
-• Stable release: v0.1.1 fixes shader preparation and prewarm completion, treats item-level failures as warnings when usable cache output exists, and keeps the v0.1.0 feature set and caches compatible.
+• Stable release: v0.1.2 replaces the Windows Installer package with one NSIS setup that upgrades older installs and adds a taskbar shortcut where Windows allows it, and keeps the v0.1.1 feature set and caches compatible.
 • Expanding Library Support: Engineering continues to generalize larp system-call stubs, audio and storage handlers, and shader translation passes so KOELSCH can boot and run as many user-supplied Xbox Series titles as possible out of the box.
 • Multi-title isolation: Library roots and game folders are unlimited, and every title keeps its own TitleId-scoped saves, mods, DLC, overrides and virtual filesystem.
 
@@ -193,7 +193,7 @@ The report totals frame intervals and reports median, 95th and 99th percentile a
 
 ## Quick start
 
-For a per-user Windows installation, download `KOELSCH-Setup.exe` and `SHA256SUMS.txt` from the same release. `KOELSCH-Setup.exe` is a small bootstrapper that extracts its embedded WiX MSI to a temporary folder, runs `msiexec`, and removes the temporary file. You can also download `KOELSCH-Setup.msi` and run it directly. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\KOELSCH-Setup.exe` or `.\KOELSCH-Setup.msi` before running it. Both install per user into `%LOCALAPPDATA%\KOELSCH` and need no administrator rights.
+For a per-user Windows installation, download `KOELSCH-Setup.exe` and `SHA256SUMS.txt` from the same release. `KOELSCH-Setup.exe` is an NSIS installer. It installs into `%LOCALAPPDATA%\KOELSCH`, needs no administrator rights, creates a Start Menu shortcut, offers a Desktop shortcut, and adds Apps & Features metadata and an uninstaller. If an older Windows Installer version is installed, run Setup interactively and follow the uninstall prompt; silent installs do not remove the older version. Setup also adds the launcher to the taskbar on Windows versions that allow installer pinning. Windows 11 24H2 and later block automatic taskbar pinning; use **Pin to taskbar** on the Start Menu shortcut if needed. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\KOELSCH-Setup.exe` before running it.
 
 For a portable installation, download `koelsch-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\koelsch-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
 
@@ -411,7 +411,7 @@ Scheduling, pipeline retention and long-frame diagnostics incorporate work from 
 
 ## Build from source
 
-Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK, and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. Set `DXC` to select a specific compiler. The launcher also needs Node.js 24, pnpm 11 and WebView2. Install the WiX Toolset 5 .NET tool (`dotnet tool install --global wix --version 5.0.2`) for the Windows installer.
+Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK, and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. Set `DXC` to select a specific compiler. The launcher also needs Node.js 24, pnpm 11 and WebView2. The NSIS installer needs no extra tool: the Tauri CLI downloads NSIS on Windows when needed.
 
 Run checks from the repository root in PowerShell. The launcher check installs the locked dependencies and builds the web UI before compiling the Tauri tests. These checks do not require game files.
 
@@ -432,7 +432,7 @@ To package a clean checkout, run the release script. For a local test build with
 .\scripts\build-release.ps1
 ```
 
-The script builds `koelsch.exe` with opt-level 3, fat LTO, one codegen unit and `-C target-cpu=x86-64-v3`, uses the mimalloc global allocator and writes external `.pdb` symbols to `dist\symbols`. It bundles `koelsch.exe` with `koelsch-launcher.exe` and the replacement shaders, and writes the portable folder, ZIP, `KOELSCH-Setup.exe`, `KOELSCH-Setup.msi` and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer and bootstrapper from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
+The script builds `koelsch.exe` with opt-level 3, fat LTO, one codegen unit and `-C target-cpu=x86-64-v3`, uses the mimalloc global allocator and writes external `.pdb` symbols to `dist\symbols`. It bundles `koelsch.exe` with `koelsch-launcher.exe` and the replacement shaders, builds `KOELSCH-Setup.exe` with the Tauri NSIS bundler through pnpm, and writes the portable folder, ZIP, setup and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
 
 ## License and credits
 

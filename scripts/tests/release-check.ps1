@@ -143,23 +143,19 @@ class Release(Offline):
             self.assertIn(b"-Dist, -Evidence and -JsonOut together", result.stderr)
 
     def test_installer(self):
-        wix = (shutil.which("wix.exe") or shutil.which(os.environ.get("WIX", "")) or
-               str(Path.home() / ".dotnet/tools/wix.exe"))
-        if not Path(wix).is_file() or not shutil.which("7z"):
-            self.skipTest("requires WiX and 7-Zip")
         dist = self.root / "dist"
-        archive = distribution(dist)
-        icon = REPO / "launcher/src-tauri/icons/icon.ico"
-        native(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                SCRIPTS / "build-installer.ps1", "-Wix", wix, "-Version", "0.7.8",
-                "-PayloadDir", dist / "koelsch-win64", "-IconPath", icon,
-                "-OutFile", dist / SETUP], cwd=dist)
-        pack(dist)
-        installer(dist, inspect_package(archive, f.REV, "0.7.8", True))
-        (dist / "koelsch-win64/LICENSE").write_text("rebuilt")
-        pack(dist)
-        with self.assertRaises(ValueError):
-            installer(dist, inspect_package(archive, f.REV, "0.7.8", True))
+        dist.mkdir(exist_ok=True)
+        def write(payload):
+            (dist / SETUP).write_bytes(payload)
+        base = (b"MZ" + b"\0" * 5_100_000 + b"\xef\xbe\xad\xdeNullsoftInst" +
+                "KOELSCH".encode("utf-16le") + b"\0" * 8 + "0.7.8".encode("utf-16le"))
+        write(base)
+        installer(dist, dict(version="0.7.8"))
+        for bad in (b"mock", base[:5_100_000], base.replace(b"NullsoftInst", b"NullsoftXxxx"),
+                    base.replace("0.7.8".encode("utf-16le"), "0.7.9".encode("utf-16le"))):
+            write(bad)
+            with self.assertRaises(ValueError):
+                installer(dist, dict(version="0.7.8"))
 
     def test_full_preparation(self):
         folder = f.run(self.root / "prepare", 1, "local", "prepare")

@@ -89,8 +89,7 @@ SHADER = re.compile(r"shader-replace/[0-9a-f]{16}\.(?:compute|pixel|vertex|mesh)
                     r"\.(?:dxil|views|interface|cbvs|srvs|tsrvs|tuavs)")
 OD = "shader-replace/nvidia-od/191ecaed66eea3b1.compute.dxil"
 ZIP = "koelsch-win64.zip"
-SETUP = "KOELSCH-Setup.msi"
-BOOTSTRAP = "KOELSCH-Setup.exe"
+SETUP = "KOELSCH-Setup.exe"
 OPTIONAL = "koelsch-linux-x86_64.tar.gz"
 
 def prep_summary(text):
@@ -105,7 +104,7 @@ def prep_summary(text):
 
 def sums(dist, release):
     names = {ZIP}
-    for name in (SETUP, BOOTSTRAP, OPTIONAL):
+    for name in (SETUP, OPTIONAL):
         if (dist / name).exists():
             names.add(name)
     require(not release or SETUP in names, "missing setup")
