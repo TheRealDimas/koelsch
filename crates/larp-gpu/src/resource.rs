@@ -2350,7 +2350,6 @@ fn host_texture(
         return None;
     }
     let host = crate::host::host()?;
-    let _ = crate::rtx_runtime::ntc::hook("texture upload");
     let d = host_desc(desc);
     const TARGET: u32 = 1;
     const DEPTH: u32 = 2;

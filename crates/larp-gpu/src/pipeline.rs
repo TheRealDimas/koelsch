@@ -320,12 +320,14 @@ impl Shader {
     #[cold]
     #[inline(never)]
     fn translated_slow(&self) -> Option<&Translated> {
-        let _nvtx = crate::nvtx::range(c"shader translation");
         timed(
             &self.translated,
             || {
                 let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
                 let zone = larp_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
+                // Its replacement's bindings depend on the view heap's limits: they are settled first, and a
+                // second thread waits here while the first one probes.
+                crate::descriptor::host::probe_view_limit();
                 let unpromoted = crate::shader_cache::replacement_abi(&self.container, &self.hash, Some(self.stage));
                 let mut done = translate(&self.container, false, unpromoted, spill_cell);
                 drop(zone);

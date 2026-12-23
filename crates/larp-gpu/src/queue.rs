@@ -234,7 +234,6 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// lists. [`release_held`] runs the queue's line as far as the values are
 /// there, now and whenever a submission has run.
 fn submit_cut(this: This, lists: &[This]) {
-    let _nvtx = crate::nvtx::range(c"frame submission");
     let Some(host) = crate::host::host() else {
         return;
     };
@@ -803,7 +802,6 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if lists.is_null() {
         return;
     }
-    let _nvtx = crate::nvtx::range(c"frame submission");
     let _timed = crate::framewaits::call(crate::framewaits::Call::Execute);
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.

@@ -22,9 +22,8 @@ const nvidia = { vendorId: 0x10de, gpu: 'NVIDIA GeForce RTX 4070' }
 const amd = { vendorId: 0x1002, gpu: 'AMD Radeon RX 7800 XT' }
 const intel = { vendorId: 0x8086, deviceId: 0xE20B, gpu: 'Intel(R) Arc(TM) B580 Graphics' }
 const allVerified = {
-  nvidia: ['ntc', 'rtxio', 'aftermath', 'streamline', 'nvapi', 'agility'],
   amd: ['amd-fidelityfx', 'amd-antilag2', 'amd-ags-rgd'],
-  intel: ['xess', 'intel-igcl', 'rtxio'],
+  intel: ['xess', 'intel-igcl'],
 }
 
 function fixture(hardware, launch = {}, verified = []) {
@@ -57,19 +56,16 @@ function fixture(hardware, launch = {}, verified = []) {
 
 test('vendor master cards render symmetrical switches and live On, Mixed / Custom and Off states', () => {
   const cases = [
-    ['nvidia', nvidia, 15, 'Enable All NVIDIA RTX Optimizations',
-      'Turns on every supported NVIDIA RTX performance, memory, and latency optimization for your GPU in one click.'],
     ['amd', amd, 6, 'Enable All AMD Radeon Optimizations',
       'Turns on every supported AMD FidelityFX, Anti-Lag 2, and RDNA hardware optimization for your GPU in one click.'],
-    ['intel', intel, 7, 'Enable All Intel Arc Optimizations',
+    ['intel', intel, 6, 'Enable All Intel Arc Optimizations',
       'Turns on every supported Intel XeSS, Xe Low Latency, and Xe-Core optimization for your GPU in one click.'],
   ]
   for (const [tab, hardware, count, label, description] of cases) {
     const s = fixture(hardware, {}, allVerified[tab])
     const features = s.vendorFeatures(tab)
     assert.equal(features.length, count, tab)
-    assert.equal(features.some(feature => feature.key === 'neural_rendering' || feature.key === 'neural_rendering_scale' ||
-      feature.key === 'nvidiaDeepDvcIntensity'), false, tab)
+    assert.equal(features.some(feature => feature.key === 'neural_rendering' || feature.key === 'neural_rendering_scale'), false, tab)
 
     let html = s.renderVendorMasterCard(tab)
     assert.ok(html.includes(label), tab)
@@ -100,29 +96,18 @@ test('vendor master cards render symmetrical switches and live On, Mixed / Custo
 })
 
 test('master On enables verified features and skips toggles with missing optional runtimes', () => {
-  // NVIDIA: NTC and RTX IO are missing; DeepDVC is verified and NVAPI features pass through Agility.
-  let s = fixture(nvidia, {}, ['aftermath', 'streamline', 'agility'])
-  s.setVendorMaster('nvidia', true)
-  for (const feature of s.vendorFeatures('nvidia')) {
-    const expected = feature.key !== 'nvidiaNtc' && feature.key !== 'nvidiaRtxIo'
-    assert.equal(s.config.launch[feature.key], expected, feature.key)
-  }
-  let html = s.renderVendorMasterCard('nvidia')
-  assert.match(html, /data-vendor-state="on"/)
-  assert.ok(html.includes('Enabled 13 of 15 features — install missing optional runtimes to unlock the rest'))
-
   // AMD: Anti-Lag 2 is missing; FidelityFX and AGS features turn on.
-  s = fixture(amd, {}, ['amd-fidelityfx', 'amd-ags-rgd'])
+  let s = fixture(amd, {}, ['amd-fidelityfx', 'amd-ags-rgd'])
   s.setVendorMaster('amd', true)
   for (const feature of s.vendorFeatures('amd')) {
     assert.equal(s.config.launch[feature.key], feature.key !== 'amdAntiLag2', feature.key)
   }
-  html = s.renderVendorMasterCard('amd')
+  let html = s.renderVendorMasterCard('amd')
   assert.match(html, /data-vendor-state="on"/)
   assert.ok(html.includes('Enabled 5 of 6 features — install missing optional runtimes to unlock the rest'))
 
-  // Intel: XeSS 3 is missing; IGCL, Xe-Core wave and DirectStorage features turn on.
-  s = fixture(intel, {}, ['intel-igcl', 'rtxio'])
+  // Intel: XeSS 3 is missing; IGCL and Xe-Core features turn on.
+  s = fixture(intel, {}, ['intel-igcl'])
   s.setVendorMaster('intel', true)
   for (const feature of s.vendorFeatures('intel')) {
     const skipped = ['intelXessAiUpscaling', 'intelXessMultiFrameGeneration', 'intelXeLowLatency'].includes(feature.key)
@@ -130,21 +115,21 @@ test('master On enables verified features and skips toggles with missing optiona
   }
   html = s.renderVendorMasterCard('intel')
   assert.match(html, /data-vendor-state="on"/)
-  assert.ok(html.includes('Enabled 4 of 7 features — install missing optional runtimes to unlock the rest'))
+  assert.ok(html.includes('Enabled 3 of 6 features \u2014 install missing optional runtimes to unlock the rest'))
 })
 
 test('master Off clears every vendor toggle and wrong-vendor hardware blocks the switch', () => {
   const launch = {}
-  for (const field of launchFields.filter(field => field.tab === 'nvidia' && field.control === 'toggle')) launch[field.key] = true
-  const s = fixture(nvidia, { ...launch, console: 'series-x' }, allVerified.nvidia)
-  s.setVendorMaster('nvidia', false)
-  for (const field of launchFields.filter(field => field.tab === 'nvidia' && field.control === 'toggle')) {
+  const toggles = launchFields.filter(field => field.control === 'toggle' && (field.tab === 'amd' || field.tab === 'intel'))
+  for (const field of toggles) launch[field.key] = true
+  const s = fixture(amd, { ...launch, console: 'series-x' }, allVerified.amd)
+  s.setVendorMaster('amd', false)
+  for (const field of launchFields.filter(field => field.tab === 'amd' && field.control === 'toggle')) {
     assert.equal(s.config.launch[field.key], false, field.key)
   }
   assert.equal(s.config.launch.console, 'series-x')
 
   for (const [tab, hardware, hint] of [
-    ['nvidia', amd, 'Requires an NVIDIA RTX GPU.'],
     ['amd', nvidia, 'Requires an AMD Radeon RDNA 2+ GPU.'],
     ['intel', amd, 'Requires an Intel Arc GPU.'],
   ]) {
@@ -161,26 +146,22 @@ test('master Off clears every vendor toggle and wrong-vendor hardware blocks the
 
 test('master toggles register one atomic undo that restores every vendor toggle exactly', () => {
   const initial = {
-    nvidiaNtc: true, nvidiaRtxIo: false, nvidiaRebarHeapTuning: true,
-    nvidiaWorkGraphs: false, nvidiaMegaGeometry: true, nvidiaOmmDmm: false,
-    nvidiaSer: false, nvidiaDirectQueuePso: true, nvidiaDrsAutoTuning: false,
-    nvidiaFastClearDepthBounds: true, nvidiaAsyncPriority: false, nvidiaVirtualMemoryAliasing: true,
-    nvidiaVrsTier2: false, nvidiaAftermathDiagnostics: true, nvidiaDeepDvc: false,
-    neural_rendering: 'on', nvidiaDeepDvcIntensity: 64,
+    amdFsrFrameGen: true, amdAntiLag2: false, amdRayDenoiserVrs: true,
+    amdAgsWave64: false, amdAgsDepthBoundsSam: true, amdRgdCrashDiagnostics: false,
+    console: 'series-x',
   }
-  const s = fixture(nvidia, initial, allVerified.nvidia)
+  const s = fixture(amd, initial, allVerified.amd)
   const before = structuredClone(s.config.launch)
-  s.setVendorMaster('nvidia', true)
-  for (const feature of s.vendorFeatures('nvidia')) assert.equal(s.config.launch[feature.key], true, feature.key)
-  assert.equal(s.config.launch.neural_rendering, 'on')
-  assert.equal(s.config.launch.nvidiaDeepDvcIntensity, 64)
+  s.setVendorMaster('amd', true)
+  for (const feature of s.vendorFeatures('amd')) assert.equal(s.config.launch[feature.key], true, feature.key)
+  assert.equal(s.config.launch.console, 'series-x')
   assert.equal(s.writes.length, 1)
   const history = s.presetHistory()
-  assert.deepEqual(Object.keys(history.undo.launch).sort(), s.vendorFeatures('nvidia').map(feature => feature.key).sort())
-  assert.match(s.renderVendorMasterCard('nvidia'), /data-action="undo-preset"[^>]*data-vendor-undo="nvidia"[^>]*>Undo<\/button>/)
+  assert.deepEqual(Object.keys(history.undo.launch).sort(), s.vendorFeatures('amd').map(feature => feature.key).sort())
+  assert.match(s.renderVendorMasterCard('amd'), /data-action="undo-preset"[^>]*data-vendor-undo="amd"[^>]*>Undo<\/button>/)
 
   s.undoGraphicsPreset()
   assert.deepEqual(s.config.launch, before)
   assert.equal(s.presetHistory()?.undo, undefined)
-  assert.doesNotMatch(s.renderVendorMasterCard('nvidia'), /data-action="undo-preset"/)
+  assert.doesNotMatch(s.renderVendorMasterCard('amd'), /data-action="undo-preset"/)
 })

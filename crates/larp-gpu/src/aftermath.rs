@@ -27,11 +27,10 @@
 //! and refuses to enable crash dumps (driver version not supported, in a
 //! bare prefix of Proton's Wine).
 //!
-//! The driver's features asked for: resource tracking, the shaders' debug
-//! information and event markers at the close of each host command list,
-//! just before `ExecuteCommandLists` sends it. Not its shader error
-//! reporting, with which the card stops at reads it otherwise lets pass;
-//! not call stacks.
+//! The driver's features asked for: resource tracking and the shaders'
+//! debug information. Not its shader error reporting, with which the card
+//! stops at reads it otherwise lets pass; not event markers, which the
+//! layer does not set; not call stacks.
 
 use std::ffi::{c_char, c_void};
 use std::os::windows::ffi::OsStrExt;
@@ -39,7 +38,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList};
+use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::core::Interface;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
@@ -54,10 +53,9 @@ const WATCH_DX: u32 = 0x1;
 /// only that of the shaders in it (else one call for every shader the
 /// driver compiles).
 const DEFER_DEBUG_INFO: u32 = 0x1;
-/// `GFSDK_Aftermath_FeatureFlags_EnableMarkers`,
-/// `_EnableResourceTracking` and `_GenerateShaderDebugInfo`.
-const ENABLE_MARKERS: u32 = 0x1;
-const FEATURES: u32 = ENABLE_MARKERS | 0x2 | 0x8;
+/// `GFSDK_Aftermath_FeatureFlags_EnableResourceTracking` and
+/// `_GenerateShaderDebugInfo`.
+const FEATURES: u32 = 0x2 | 0x8;
 /// `GFSDK_Aftermath_GpuCrashDumpDecoderFlags_ALL_INFO` without
 /// `_SHADER_MAPPING_INFO`.
 const DECODE: u32 = 0x3FFF & !0x100;
@@ -108,61 +106,21 @@ struct Lib {
     ) -> u32,
     /// `GFSDK_Aftermath_GpuCrashDump_GetJSON(decoder, buffer size, buffer)`.
     get_json: unsafe extern "C" fn(*mut c_void, u32, *mut c_char) -> u32,
-    /// Marker exports, when the library has them.
-    markers: Option<Markers>,
-}
-
-/// `GFSDK_Aftermath_DX12_CreateContextHandle`,
-/// `GFSDK_Aftermath_SetEventMarker` and
-/// `GFSDK_Aftermath_ReleaseContextHandle`.
-struct Markers {
-    /// `GFSDK_Aftermath_ContextHandle` is `struct ... { int32_t ID; } *`.
-    create: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> u32,
-    set: unsafe extern "C" fn(*mut c_void, *const c_void, u32) -> u32,
-    release: unsafe extern "C" fn(*mut c_void) -> u32,
 }
 
 static LIB: OnceLock<Lib> = OnceLock::new();
 
-/// The default dumps' folder: `crashes` beside the program.
-fn default_folder() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .as_deref()
-        .and_then(std::path::Path::parent)
-        .map_or_else(|| PathBuf::from("crashes"), |dir| dir.join("crashes"))
-}
-
-/// On NVIDIA the F10/file choice wins over `LARP_AFTERMATH`; elsewhere the
-/// saved NVIDIA choice is ignored and a non-empty variable enables dumps with
-/// its folder. With the file at default, the variable names the folder.
-fn folder_request(env_folder: Option<PathBuf>, configured: Option<bool>, on_nvidia: bool) -> Option<PathBuf> {
-    match configured.filter(|_| on_nvidia) {
-        Some(false) => None,
-        Some(true) => Some(env_folder.unwrap_or_else(default_folder)),
-        None => env_folder,
-    }
-}
-
 /// The dumps' folder, if the switch is set and this is Windows itself.
-/// `on_nvidia` is true in the pre-device call from an NVIDIA adapter check.
-fn folder(on_nvidia: bool) -> Option<&'static PathBuf> {
+fn folder() -> Option<&'static PathBuf> {
     static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOLDER
         .get_or_init(|| {
-            let env_folder = std::env::var_os("LARP_AFTERMATH")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from);
-            let folder = folder_request(
-                env_folder,
-                crate::nvidia::configured(crate::nvidia::Switch::AftermathDiagnostics),
-                on_nvidia,
-            )?;
+            let folder = std::env::var_os("LARP_AFTERMATH").filter(|v| !v.is_empty())?;
             if crate::host::on_wine() {
                 tracing::warn!("Aftermath (LARP_AFTERMATH): not under Wine; off");
                 return None;
             }
-            Some(folder)
+            Some(PathBuf::from(folder))
         })
         .as_ref()
 }
@@ -170,7 +128,7 @@ fn folder(on_nvidia: bool) -> Option<&'static PathBuf> {
 /// Whether Aftermath is asked for: host objects are then named
 /// (`crate::host::names_on`).
 pub(crate) fn wanted() -> bool {
-    folder(crate::nvidia::on_nvidia()).is_some()
+    folder().is_some()
 }
 
 /// `GFSDK_Aftermath_SUCCEED`.
@@ -200,9 +158,7 @@ fn said(result: u32) -> String {
 /// why not. Before the host device is made: the library takes no device
 /// made earlier.
 pub(crate) fn enable() {
-    // Called from the NVIDIA adapter check before the selected host policy is
-    // published, so the saved choice is trusted here.
-    let Some(folder) = folder(true) else { return };
+    let Some(folder) = folder() else { return };
     if let Err(error) = std::fs::create_dir_all(folder) {
         tracing::warn!(folder = %folder.display(), %error, "Aftermath: the dumps' folder cannot be made; off");
         return;
@@ -251,26 +207,6 @@ pub(crate) fn enable() {
         *const c_void,
         *mut c_void,
     ) -> u32 = export!("GFSDK_Aftermath_EnableGpuCrashDumps");
-    let create_context: Option<unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> u32> =
-        match unsafe { GetProcAddress(module, concat!("GFSDK_Aftermath_DX12_CreateContextHandle", "\0").as_ptr()) } {
-            Some(export) => Some(unsafe { std::mem::transmute(export) }),
-            None => None,
-        };
-    let set_marker: Option<unsafe extern "C" fn(*mut c_void, *const c_void, u32) -> u32> =
-        match unsafe { GetProcAddress(module, concat!("GFSDK_Aftermath_SetEventMarker", "\0").as_ptr()) } {
-            Some(export) => Some(unsafe { std::mem::transmute(export) }),
-            None => None,
-        };
-    let release_context: Option<unsafe extern "C" fn(*mut c_void) -> u32> = match unsafe {
-        GetProcAddress(module, concat!("GFSDK_Aftermath_ReleaseContextHandle", "\0").as_ptr())
-    } {
-        Some(export) => Some(unsafe { std::mem::transmute(export) }),
-        None => None,
-    };
-    let markers = match (create_context, set_marker, release_context) {
-        (Some(create), Some(set), Some(release)) => Some(Markers { create, set, release }),
-        _ => None,
-    };
     let lib = Lib {
         folder: folder.clone(),
         initialize: export!("GFSDK_Aftermath_DX12_Initialize"),
@@ -280,7 +216,6 @@ pub(crate) fn enable() {
         destroy_decoder: export!("GFSDK_Aftermath_GpuCrashDump_DestroyDecoder"),
         generate_json: export!("GFSDK_Aftermath_GpuCrashDump_GenerateJSON"),
         get_json: export!("GFSDK_Aftermath_GpuCrashDump_GetJSON"),
-        markers,
     };
     // SAFETY: the call as the header declares it; the callbacks are
     // functions of ours that live as long as the process. None comes
@@ -313,50 +248,13 @@ pub(crate) fn initialize(device: &ID3D12Device) {
     if ok(result) {
         tracing::debug!(
             folder = %lib.folder.display(),
-            markers = lib.markers.is_some(),
-            "Aftermath: on; the driver tracks resources, keeps the shaders' debug information and list markers, and a fault's dump goes to the folder"
+            "Aftermath: on; the driver tracks resources and keeps the shaders' debug information, and a fault's dump goes to the folder"
         );
     } else {
         tracing::warn!(
             "Aftermath: the device did not take it: {}; a dump, if one comes, has the fault alone",
             said(result)
         );
-    }
-}
-
-fn marker_failed(result: u32) {
-    static SAID: std::sync::Once = std::sync::Once::new();
-    SAID.call_once(|| tracing::debug!("Aftermath: event marker not set: {}", said(result)));
-}
-
-/// Marks `list` while it is open for recording, at the end of its commands:
-/// the marker stands in the list sent to `ExecuteCommandLists`.
-pub(crate) fn mark_list(list: &ID3D12GraphicsCommandList, label: &str) {
-    if !crate::vendor::on_nvidia() {
-        return;
-    }
-    let Some(markers) = LIB.get().and_then(|lib| lib.markers.as_ref()) else { return };
-    let mut context = std::ptr::null_mut();
-    // SAFETY: an open command list and an out pointer of ours. The SDK handle
-    // is a pointer-sized opaque handle; the list must be recording.
-    let made = unsafe { (markers.create)(list.as_raw(), &mut context) };
-    if !ok(made) || context.is_null() {
-        marker_failed(made);
-        return;
-    }
-    let mut payload = [0u8; 1024];
-    let length = label.len().min(payload.len() - 1);
-    payload[..length].copy_from_slice(&label.as_bytes()[..length]);
-    // SAFETY: a live context handle and a NUL-terminated marker in a stack
-    // buffer that lives through the call; the library copies it.
-    let set = unsafe { (markers.set)(context, payload.as_ptr().cast(), (length + 1) as u32) };
-    // SAFETY: the context handle is released once, after its marker.
-    let released = unsafe { (markers.release)(context) };
-    if !ok(set) {
-        marker_failed(set);
-    }
-    if !ok(released) {
-        marker_failed(released);
     }
 }
 
@@ -507,23 +405,4 @@ unsafe extern "C" fn on_description(add: AddDescription, _user: *mut c_void) {
     // SAFETY: the library's function, called on this thread before the
     // callback returns, as it asks.
     unsafe { add(KEY_APPLICATION, c"larp".as_ptr()) };
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{default_folder, folder_request};
-    use std::path::PathBuf;
-
-    #[test]
-    fn nvidia_choice_overrides_env_only_on_nvidia() {
-        let env = || Some(PathBuf::from("dumps"));
-        assert_eq!(folder_request(env(), Some(false), true), None);
-        assert_eq!(folder_request(None, Some(true), true), Some(default_folder()));
-        assert_eq!(folder_request(env(), Some(true), true), env());
-        assert_eq!(folder_request(env(), Some(false), false), env());
-        assert_eq!(folder_request(env(), Some(true), false), env());
-        assert_eq!(folder_request(env(), None, true), env());
-        assert_eq!(folder_request(None, None, true), None);
-        assert_eq!(folder_request(None, Some(false), true), None);
-    }
 }

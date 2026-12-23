@@ -5,16 +5,11 @@ import { views } from './views'
 // Launch options owned by the Auto-Optimizer. Switching tiers clears the
 // previous tier's vendor flags before the new plan is assigned.
 export const OPTIMIZER_LAUNCH_FLAGS = [
-  'nvidiaNtc', 'nvidiaRtxIo', 'nvidiaRebarHeapTuning', 'nvidiaWorkGraphs',
-  'nvidiaMegaGeometry', 'nvidiaOmmDmm', 'nvidiaSer', 'nvidiaDirectQueuePso',
-  'nvidiaDrsAutoTuning', 'nvidiaFastClearDepthBounds', 'nvidiaAsyncPriority',
-  'nvidiaVirtualMemoryAliasing', 'nvidiaVrsTier2', 'nvidiaAftermathDiagnostics',
-  'nvidiaDeepDvc',
   'amdFsrFrameGen', 'amdAntiLag2', 'amdRayDenoiserVrs', 'amdAgsWave64',
   'amdAgsDepthBoundsSam', 'amdRgdCrashDiagnostics',
   'intelXessAiUpscaling', 'intelXessMultiFrameGeneration', 'intelXeLowLatency',
   'intelIgclRebarOptimization', 'intelXeWaveSimdScheduling',
-  'intelVrsTier2ExecuteIndirect', 'intelDstorageXeDecompression',
+  'intelVrsTier2ExecuteIndirect',
   'amdX3dPinning', 'amdZenAvx512', 'intelHybridIsolation', 'cpuBoostTimerLock',
 ] as const
 

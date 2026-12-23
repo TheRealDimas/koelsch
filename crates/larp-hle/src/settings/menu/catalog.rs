@@ -1,7 +1,7 @@
 //! The rows in F10. The game definitions own the values and how they apply.
 use std::borrow::Cow;
 
-use larp_game::settings::{NvidiaSwitch, Setting, Target};
+use larp_game::settings::Setting;
 use crate::settings::definitions;
 
 use crate::modules::gameinput::mnk;
@@ -15,12 +15,11 @@ pub(super) enum Tab {
     Controls,
     KeyBindings,
     Advanced,
-    Nvidia,
 }
 
 impl Tab {
-    pub(super) const ALL: [Tab; 6] =
-        [Self::Graphics, Self::Display, Self::Controls, Self::KeyBindings, Self::Advanced, Self::Nvidia];
+    pub(super) const ALL: [Tab; 5] =
+        [Self::Graphics, Self::Display, Self::Controls, Self::KeyBindings, Self::Advanced];
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -29,7 +28,6 @@ impl Tab {
             Self::Controls => "Controls",
             Self::KeyBindings => "Key bindings",
             Self::Advanced => "Advanced",
-            Self::Nvidia => "NVIDIA RTX",
         }
     }
 }
@@ -58,7 +56,6 @@ pub(super) fn groups(tab: Tab) -> &'static [Group] {
         Tab::Controls => CONTROLS,
         Tab::KeyBindings => BINDINGS,
         Tab::Advanced => &[RENDERING, OVERRIDES, SHADOWS, LIGHTING, WATER, TEXTURES, WORLD],
-        Tab::Nvidia => &[NVIDIA],
     }
 }
 
@@ -440,36 +437,6 @@ options! {
         "graphics_quality_preset" => row("Engine graphics preset",
             "No part of the game is known to read this graphics preset number."),
     }
-    NVIDIA("NVIDIA RTX") {
-        "nvidia_ntc" => row("Neural texture compression",
-            "Probes NVIDIA's NTC runtime at texture upload; standard textures stay in use without NTC data."),
-        "nvidia_rtx_io" => row("RTX IO",
-            "Loads DirectStorage with GPU decompression at start. Game assets stay on the CPU path."),
-        "nvidia_rebar_heap_tuning" => row("ReBAR heap tuning",
-            "Uses CPU-mapped VRAM heaps for copies. Applies at the next start on NVIDIA cards."),
-        "nvidia_work_graphs" => row("GPU Work Graphs",
-            "Probes D3D12 Work Graphs support at startup. The standard indirect path stays in use."),
-        "nvidia_mega_geometry" => row("RTX Mega Geometry",
-            "Uses acceleration-structure hooks for ray tracing. Standard BLAS and TLAS builds continue."),
-        "nvidia_omm_dmm" => row("Opacity and displaced meshes",
-            "Hooks ray-tracing geometry for opacity micromaps and displaced micro-meshes. Needs an RTX GPU."),
-        "nvidia_ser" => row("Shader Execution Reordering",
-            "Probes Shader Execution Reordering support at startup on NVIDIA RTX cards."),
-        "nvidia_direct_queue_pso" => row("Direct queue and PSO cache",
-            "Keeps direct queue behavior on NVIDIA cards and loads prewarmed pipeline caches at startup."),
-        "nvidia_drs_auto_tuning" => row("Driver settings auto-tune",
-            "Asks the NVIDIA driver profile for an unlimited shader cache and low latency at the next start."),
-        "nvidia_fast_clear_depth_bounds" => row("Fast clear and depth bounds",
-            "Sets depth-bounds values through NVAPI alongside D3D12 fast clears at the next start on NVIDIA cards."),
-        "nvidia_async_priority" => row("Async queue priority",
-            "Default follows the launcher. On or Off applies at the next start. Non-NVIDIA cards ignore it."),
-        "nvidia_virtual_memory_aliasing" => row("Virtual memory aliasing",
-            "Shares alias-pool host copies and allows tiled layout at the next start on NVIDIA cards."),
-        "nvidia_vrs_tier2" => row("Variable rate shading tier 2",
-            "Binds a 1x1 tier 2 shading-rate image on NVIDIA cards that support variable-rate shading."),
-        "nvidia_aftermath_diagnostics" => row("Aftermath diagnostics",
-            "Saves GPU crash dumps to the crashes folder beside the program at the next start."),
-    }
 }
 
 pub(super) fn words(key: &str) -> Words {
@@ -480,12 +447,6 @@ pub(super) fn words(key: &str) -> Words {
         Some(s) => Words { label: s.label, about: s.about },
         None => Words { label: "", about: "" },
     }
-}
-
-/// Whether a key left at default follows a source outside the game and the
-/// layer's fixed choices (the launcher), so `default` is its own F10 step.
-pub(super) fn launcher_default(def: &Setting) -> bool {
-    def.target == Target::NvidiaSwitch(NvidiaSwitch::AsyncPriority)
 }
 
 pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
@@ -546,9 +507,6 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
 }
 
 pub(super) fn kind(def: &Setting) -> Kind {
-    if launcher_default(def) {
-        return Kind::Stepper;
-    }
     match def.choices {
         _ if def.key == "resolution" => Kind::Fixed,
         [a, b] if (a.text, b.text) == ("off", "on") => Kind::Switch,
@@ -623,15 +581,13 @@ mod tests {
     fn controls_match_the_actual_ranges() {
         for def in definitions() {
             if let [off, on] = def.choices && (off.text, on.text) == ("off", "on") {
-                let expected = if launcher_default(def) { Kind::Stepper } else { Kind::Switch };
-                assert_eq!(kind(def), expected, "{}", def.key);
+                assert_eq!(kind(def), Kind::Switch, "{}", def.key);
             } else if def.choices.iter().all(|c| c.text.ends_with('%')) {
                 assert_eq!(kind(def), Kind::Slider, "{}", def.key);
             }
         }
         let control = |key: &str| kind(definitions().find(|s| s.key == key).unwrap());
         assert_eq!(control("resolution"), Kind::Fixed);
-        assert_eq!(control("nvidia_async_priority"), Kind::Stepper);
         assert_eq!(control("rt_directional_shadows"), Kind::Stepper);
         assert_eq!(control("first_person_fov"), Kind::Slider);
         assert_eq!(choice("upscaler", "off"), "TAAU");

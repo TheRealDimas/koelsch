@@ -2,7 +2,7 @@
 
 **KOELSCH is a general-purpose Xbox Series S / X compatibility layer for Windows x64, not a single-game port.** It is engineered to support as many user-supplied Xbox Series titles as possible. It runs each title from a copy you supply and is independent of any game developer, publisher or platform holder.
 
-KOELSCH is a standalone Windows x64 fork of [VODKA](https://github.com/skuza-oss/vodka) by **skuza**, built on `larp`, an Xbox Series compatibility layer. On top of the VODKA runtime, KOELSCH adds console and handheld profiles, graphics presets, upscaling and frame generation controls, NVIDIA RTX, AMD Radeon and Intel Arc tuning, AMD Ryzen and Intel Core CPU scheduling, a hardware-accurate Auto-Optimizer, a built-in frame-time benchmark, native PC keyboard/mouse and controller support, HDR and camera controls, a multi-title library with green Xbox Series disc cases, photo-mode export, mods, save management and a handcrafted dark-slate and warm-gold Kölsch-themed launcher.
+KOELSCH is a standalone Windows x64 fork of [VODKA](https://github.com/skuza-oss/vodka) by **skuza**, built on `larp`, an Xbox Series compatibility layer. On top of the VODKA runtime, KOELSCH adds console and handheld profiles, graphics presets, upscaling and frame generation controls, AMD Radeon and Intel Arc tuning, AMD Ryzen and Intel Core CPU scheduling, a hardware-accurate Auto-Optimizer, a built-in frame-time benchmark, native PC keyboard/mouse and controller support, HDR and camera controls, a multi-title library with green Xbox Series disc cases, photo-mode export, mods, save management and a handcrafted dark-slate and warm-gold Kölsch-themed launcher.
 
 KOELSCH is an independent, open-source project licensed under the GNU General Public License v3.0 (GPL-3.0). It is not designed, restricted or intended for a single video game. The `larp` runtime continues to widen system-call, audio, storage and shader translation so more Xbox Series titles can run from user-supplied files.
 
@@ -15,7 +15,7 @@ Rather than modifying or redistributing game code, KOELSCH operates as a clean-r
 
 ## Current Status & Multi-Title Roadmap
 
-• Stable release: v0.1.5 shows completed setup fixes in green on success and in red on failure, keeps the passed checks list open so the result stays visible, gives Windows child processes a fallback `ALLUSERSPROFILE` folder so the NVIDIA shader cache profile check matches elevated fixes, and labels shader scanning in the Prepare drawer with **Shaders found** and a file scan fraction. It keeps the rest of the v0.1.4 feature set and caches compatible.
+• Stable release: v0.1.6 removes the KOELSCH-added NVIDIA RTX switches, launcher controls and runtime packages, and rebuilds the shader translator and replacement shader pack from VODKA v0.9.1. Existing shader translation caches and warm manifests rebuild once; texture and DirectStorage caches stay compatible. The runtime still supports AMD, Intel, DLSS, Ray Reconstruction, Reflex, Frame Warp and Neural Rendering, and keeps the rest of the v0.1.5 feature set.
 • Expanding Library Support: Engineering continues to generalize larp system-call stubs, audio and storage handlers, and shader translation passes so KOELSCH can boot and run as many user-supplied Xbox Series titles as possible out of the box.
 • Multi-title isolation: Library roots and game folders are unlimited, and every title keeps its own TitleId-scoped saves, mods, DLC, overrides and virtual filesystem.
 
@@ -45,29 +45,11 @@ KOELSCH covers the full path from setup to play: system checks, runtime download
 - **Latency reduction** - **NVIDIA Reflex** (Off, On, Boost), experimental **Reflex 2 Frame Warp** with optional runtime and a 1.0°–4.0° reach control, and **AMD Anti-Lag 2** on Radeon.
 - **Runtime callouts** - when a selected feature needs a missing runtime (XeSS, Neural Rendering, Frame Warp, Ray Reconstruction, DLSS INT8), the launcher shows an Install button for it.
 
-### NVIDIA RTX
+### NVIDIA graphics features
 
-The **NVIDIA RTX** settings tab exposes independent switches for supported RTX cards and a **One-Click Master Optimization Switch** that enables every supported RTX feature with a verified runtime, skips missing optional DLLs with a link to **System → Runtimes**, and supports atomic **Undo**.
+NVIDIA cards use **DLSS** (including Ray Reconstruction, DLSS 5 Neural Rendering and DLSS INT8), **NVIDIA Reflex**, experimental **Reflex 2 Frame Warp**, and **DLSS Frame Generation** (2×–4× on RTX 40/50 and through the built-in MFG-Unlocker on RTX 20/30/40). These controls are in **Upscaling & Frame Gen** and the F10 Picture page.
 
-The same switches are in the in-game **F10** menu under **NVIDIA RTX** and save to `settings.ini`. An explicit F10 choice overrides the launcher's switch on later starts; leave a switch at default to follow the launcher again.
-
-- **RTX Neural Texture Compression (NTC)** - AI texture compression to cut VRAM use and reduce pop-in (optional runtime).
-- **NVIDIA RTX IO** - GPU asset decompression through DirectStorage/GDeflate to reduce traversal stutters (optional runtime).
-- **ReBAR Heap Tuning** - maps unified memory directly into dedicated VRAM through Resizable BAR.
-- **GPU Work Graphs & NVAPI Multi-Draw Indirect** - lets the GPU schedule draw calls itself instead of using software indirect guards (requires NVAPI and D3D12 Ultimate extensions).
-- **RTX Mega Geometry** - updates complex ray-tracing meshes incrementally instead of rebuilding them every frame.
-- **Opacity Micromaps (OMM) & Displaced Micro-Meshes (DMM)** - speeds up ray-traced foliage, fences and fine geometry.
-- **Shader Execution Reordering (SER)** - groups divergent ray-tracing and shader threads for steadier frame times.
-- **NVAPI Direct Queue & PSO Cache Overrides** - padded copy/direct transfers and driver shader-cache overrides to reduce stutters.
-- **NVAPI Driver Settings (DRS) Auto-Tuning** - sets shader cache and low-latency driver profiles on launch.
-- **NVAPI Fast-Clear & Depth Bounds Extensions** - skips shading outside light volumes for faster night and neon scenes.
-- **NVAPI Async Compute & Copy Queue Priority** - keeps background compute from stalling presentation or causing cloth flicker.
-- **NVAPI Virtual Memory & Tiled Resource Aliasing** - shares VRAM pages across textures and buffers to reduce crashes on 8 GB cards.
-- **NVAPI Variable Rate Shading (VRS) Tier 2** - lowers shading detail in motion blur and at screen edges to raise FPS.
-- **Nsight Aftermath Crash Diagnostics** - saves lightweight `.nv-gpudmp` crash dumps on GPU hangs to locate faulty shaders (optional runtime).
-- **DLSS 5 Neural Rendering** and its resolution control are also on this tab.
-
-Optional NVIDIA runtimes install from **System → Runtimes**: NTC, RTX IO, Nsight Aftermath, NVAPI and D3D12 Ultimate extensions, DLSS, Ray Reconstruction, Reflex 2 Frame Warp, DLSS 5 Neural Rendering models, DLSS INT8 and Streamline. Each download is SHA-256 verified and its upstream license is saved beside it.
+Optional NVIDIA runtimes install from **System → Runtimes**: DLSS, Ray Reconstruction, Reflex 2 Frame Warp, DLSS 5 Neural Rendering models, DLSS INT8 and Streamline. Each download is SHA-256 verified and its upstream license is saved beside it.
 
 ### AMD Radeon
 
@@ -140,7 +122,7 @@ The report totals frame intervals and reports median, 95th and 99th percentile a
 ### Controls and controllers
 
 - **Native keyboard and mouse** - 1:1 raw mouse aiming, context-aware on-foot/driving/boat/aircraft controls, native actions (`H` headlights, `G` quick throw/detonate, `X` swap shoulder, `Ctrl` dive, `RMB` drive-by aim, scroll-wheel weapon switching, 0 ms minigame right-stick detection), partial trigger pressure (`U`/`O` with `7`/`8`/`9`/`0` and `Alt`), aircraft throttle/pitch/yaw/gear controls, and PC key-cap, Xbox or PlayStation prompts.
-- **Rebinding and live F10 editor** - remap keyboard bindings and options in the launcher, supply a custom `bindings.ini`, or edit live in the in-game **F10** menu (Picture, HDR & FX, NVIDIA RTX, Untested and Controls pages, keyboard or gamepad driven).
+- **Rebinding and live F10 editor** - remap keyboard bindings and options in the launcher, supply a custom `bindings.ini`, or edit live in the in-game **F10** menu (Picture, HDR & FX, Untested and Controls pages, keyboard or gamepad driven).
 - **Movement and camera options** - Sprint Mode (Tap A, Hold A, Click LS, Hold LS), Automatic controller layout, prompt style (Auto, PC Keys, Xbox, PlayStation), and vehicle camera auto-center (`F8` cycles Auto 1.5 s / Off / Stock).
 - **PlayStation / DualSense** - PlayStation input mode Auto, Native or SDL; adaptive triggers with Strong/Medium/Weak/Off strength; light bar (Dynamic, Off, Blue, Red, Amber, Magenta, White); USB haptics; and vibration strength in the game's controller settings.
 - **Stick response** - separate left and right stick sensitivity and Linear/Quadratic response curves, applied live.
@@ -148,7 +130,7 @@ The report totals frame intervals and reports median, 95th and 99th percentile a
 
 ### Launcher, library, mods and saves
 
-- **Launcher pages** - **Play**, **Settings**, **Saves**, **Mods**, **System** and **Logs**. Settings has 13 tabs: Display, Upscaling & Frame Gen, NVIDIA RTX, AMD Radeon, Intel Arc, Quality & World, Effects & Camera, Mouse & Keyboard, Controller, Game & Launcher, Folders, Advanced and Experimental. Search and changed-only filters help find settings; any section can be reset to defaults.
+- **Launcher pages** - **Play**, **Settings**, **Saves**, **Mods**, **System** and **Logs**. Settings has 12 tabs: Display, Upscaling & Frame Gen, AMD Radeon, Intel Arc, Quality & World, Effects & Camera, Mouse & Keyboard, Controller, Game & Launcher, Folders, Advanced and Experimental. Search and changed-only filters help find settings; any section can be reset to defaults.
 - **First-run setup** - a guided checklist on Play walks through the game folder (or executable on Linux), which it can auto-detect, the KOELSCH core, optional save import from detected installs, optional shader preparation, Linux runner setup and optional PC recommendations. Optional steps can be skipped or reviewed later, and Play unlocks as soon as the required paths are valid.
 - **Game copies library** - add, select, sort (Recent or Name), rename and remove unlimited game folders and library roots; each copy remembers its folder, library console profile (Series S or Series X) and last-played time. The green translucent Xbox Series disc case shelf reads box art from `MicrosoftGame.Config` with molded header, spine and hinge details and a translucent disc-hub fallback. There is no fixed executable-name lock, and removing a copy only forgets it.
 - **Multi-title isolation** - saves, mods, DLC, override packs and the virtual filesystem are scoped by TitleId, so extra titles and DLC stay separate from each other and from the active title.
@@ -172,7 +154,7 @@ The report totals frame intervals and reports median, 95th and 99th percentile a
 - **Shader preparation** - Full, Balanced and Fast modes in the launcher and CLI; see [Shader preparation](#shader-preparation).
 - **Prewarm** - prepare shaders, 100k+ pipelines and optional detailed textures (NPCs, interiors, water, buildings, roads, vehicles, foliage) in Essential, Complete or Complete + Core Textures modes with Gentle, Quiet or Fast worker limits for one copy or the whole library, start automatically at launcher startup, resume from cache, and cancel the queue; see [Prewarm](#prewarm).
 - **Lazy pipelines and cache reuse** - load faster with Lazy Pipeline Compilation, or keep warm pipeline lists and previously used pipelines across launches for the smoothest first visits; see [Diagnosing long frames](#diagnosing-long-frames).
-- **Crash diagnostics** - GPU crash details (hardware DRED where supported), Nsight Aftermath `.nv-gpudmp` dumps, Radeon GPU Detective markers, long-frame hitch logging (`LARP_HITCH_MS`, copy/copyback counters), and tunable scheduling, memory and pipeline options.
+- **Crash diagnostics** - GPU crash details (hardware DRED where supported), Radeon GPU Detective markers, long-frame hitch logging (`LARP_HITCH_MS`, copy/copyback counters), and tunable scheduling, memory and pipeline options.
 - **Runtime stability and fixes** - bundled hand-written shader replacements, shader-cache fallback and write checks, audio crackle fixes, memory/VRAM leak and streaming hitch fixes, upload deduplication, indirect-record validation, save recovery and Direct3D 12 enhanced-barrier/Agility support.
 - **Command line** - `koelsch.exe run`, `koelsch.exe config`, `koelsch.exe prepare-shaders` and `scripts/get-runtimes.ps1` for scripted setups, runtime downloads and launches.
 
@@ -191,7 +173,7 @@ The report totals frame intervals and reports median, 95th and 99th percentile a
 - Selected Radeon RX 7000 cards enable the car glass shader by default. RX 6000, RX 9000 and unrecognized Radeon devices skip it because some drivers hang or crash during compilation. Car windows may appear dark or flicker when it is skipped. Set `LARP_AMD_GLASS_PREPASS=0` before starting the launcher to disable the shader on other Radeon cards.
 - Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2. For experimental Linux support, see the [Linux guide](linux/README.md).
 - A Direct3D 12 GPU and driver with enhanced barriers, Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. Other GPUs, drivers and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
-- On Windows, Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The launcher and downloader also offer DLSS, FidelityFX, Streamline, SDL3 and the optional NVIDIA RTX runtimes (NTC, RTX IO, Nsight Aftermath, NVAPI and D3D12 Ultimate extensions).
+- On Windows, Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The launcher and downloader also offer DLSS, FidelityFX, Streamline, XeSS, SDL3 and the other optional runtimes listed under Runtimes.
 
 ## Quick start
 
@@ -209,14 +191,12 @@ New installations follow the system display language. Choose **Settings → Game
 
 Keep `koelsch-launcher.exe` beside `koelsch.exe`. Start on **Play**, choose your game folder and install the recommended files under **System → Runtimes**. Use **Repair** for files that fail verification. Use the **Play** page for quick graphics settings and profiles, and remap keys in **Settings → Mouse & Keyboard**. Changes save automatically. If the launcher reports a missing Microsoft Edge WebView2 Runtime, install or repair the Evergreen Runtime and reopen the launcher. The `koelsch.exe` command line works without WebView2.
 
-### Optional NVIDIA RTX runtimes
+### Optional NVIDIA runtimes
 
-The **Optional** section of **System → Runtimes** uses the same row, verification, download and import pipeline as the other runtime entries. Each entry shows **Verified**, **Not installed** or **Needs repair**, an amber `Missing: <dll>` note, a **↓ Install** button and a `⋯` menu for **Import file…** and **Open folder**.
+NVIDIA runtimes install from **System → Runtimes** in the **Optional** section. Each entry shows **Verified**, **Not installed** or **Needs repair**, an amber `Missing: <dll>` note, a **↓ Install** button and a `⋯` menu for **Import file…** and **Open folder**.
 
-- **NVIDIA RTX Neural Texture Compression (NTC)** installs the official RTXNTC 0.10.1 Beta runtime as `rtx_ntc.dll` (from the SDK's `libntc.dll`) and checks its SHA-256. The core loads `nvngx_ntc.dll`, `rtx_ntc.dll` or `libntc.dll` dynamically.
-- **NVIDIA RTX IO (GPU Decompression / GDeflate)** installs Microsoft DirectStorage 1.4.0 `dstorage.dll` and `dstoragecore.dll`. The core also checks for a driver-provided `nvngx_rtxio.dll` first. `nvngx_rtxio.dll` is not a public redistributable and is not bundled.
-- **NVIDIA Nsight Aftermath SDK** installs `GFSDK_Aftermath_Lib.x64.dll`. Turn on **Aftermath Diagnostics** in the F10 NVIDIA RTX tab or the launcher to enable crash dumps; dumps go to `crashes` beside the program. Set `LARP_AFTERMATH` to a dump folder before launch to enable them with that folder when the setting is at default. The core loads the library dynamically only when the switch is on.
-- **NVAPI & D3D12 Ultimate Runtime Extensions** verifies the NVIDIA driver's `nvapi64.dll` in `System32` and installs Agility `D3D12/D3D12Core.dll`. It does not copy or redistribute `nvapi64.dll`. The core loads NVAPI dynamically and checks for Agility `D3D12/D3D12Core.dll` beside the executable; D3D12 Ultimate capability flags stay off until a device query fills them.
+- **DLSS and Streamline** install the DLSS runtime and the Streamline SDK. **Ray Reconstruction** (`nvngx_dlssd.dll`) and **Reflex 2 Frame Warp** (`nvngx_latewarp.dll`) are separate optional entries. **DLSS INT8** adds the INT8 accelerator files, and **DLSS 5 Neural Rendering** installs the required model.
+- **MFG-Unlocker** installs the Universal MFG-Unlocker DLL that enables DLSS Frame Generation on RTX 20/30/40 cards.
 
 The core has no static imports of these DLLs. Missing runtimes leave the fallback structures inert and do not stop the game from starting.
 
@@ -253,7 +233,7 @@ Windows and Linux use the same Tauri launcher. On Linux, install GTK 3 and WebKi
 
 ### Command line
 
-Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for RTX 20/30/40 DLSS Frame Generation), FidelityFX, and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. Add `NTC`, `RTXIO`, `AFTERMATH` or `NVAPI` for the optional NVIDIA RTX runtimes. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.
+Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for RTX 20/30/40 DLSS Frame Generation), FidelityFX, and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. Add `IGCL`, `AMDFIDELITYFX`, `AMDANTILAG2` or `AMDAGS` for the optional Intel and AMD runtimes. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.
 
 ```powershell
 .\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,FSR,SDL3
@@ -441,7 +421,7 @@ The script builds `koelsch.exe` with opt-level 3, fat LTO, one codegen unit and 
 KOELSCH is licensed under the **GNU General Public License v3.0 (GPL-3.0)**, matching **VODKA**, **Kelvaroq** and **LarpCity**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See LICENSE and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 
 - **VODKA**, by **skuza** and contributors (GPL-3.0-or-later), is the upstream project KOELSCH is forked from. Its runtime, launcher design and documentation were the base for this build. [VODKA](https://github.com/skuza-oss/vodka).
-- **NVIDIA RTXNTC SDK**, **NVIDIA Nsight Aftermath SDK**, **NVIDIA NVAPI** and **Microsoft DirectStorage / Direct3D 12 Agility SDK** provide the optional runtime files. KOELSCH downloads them on demand with pinned SHA-256 checks and ships no NVIDIA binaries. Their upstream licenses are saved beside the installed files.
+- **NVIDIA DLSS, Streamline and model files** and the **Microsoft Direct3D 12 Agility SDK** provide the optional runtime files. KOELSCH downloads them on demand with pinned SHA-256 checks and ships no NVIDIA binaries. Their upstream licenses are saved beside the installed files.
 - **UnifrakturCook**, by j. 'mach' wust and Peter Wiegel, provides the gothic wordmark font under the SIL Open Font License 1.1; the license ships as `licenses/unifrakturcook-OFL.txt` in release packages.
 - **Archivo**, by the Archivo Project Authors (Omnibus-Type), provides the launcher and overlay typeface under the SIL Open Font License 1.1; the license ships as `licenses/Archivo-OFL.txt` in release packages.
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).

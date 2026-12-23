@@ -2460,14 +2460,13 @@ const SLAB: u64 = crate::heaps::FIXED_TILE_HEAP;
 
 /// A structure over half a slab has a slab of its own, of its size: one over half a slab
 /// would leave the rest of it to smaller ones only (as `crate::pieces` gives a piece over half
-/// a large buffer a buffer of its own). When RTXMU packing is on, the shared slab is 64 MiB
-/// ([`crate::rtxmu::HEAP_BYTES`]) and its own-structure limit is half of that.
+/// a large buffer a buffer of its own).
 fn slab_bytes() -> u64 {
-    crate::rtxmu::slab_bytes(SLAB)
+    SLAB
 }
 
 fn slab_own() -> u64 {
-    slab_bytes() / 2
+    SLAB / 2
 }
 
 /// A buffer of the layer's in the structures' state that prebuilt structures lie in, several to
@@ -2563,9 +2562,6 @@ impl Lease {
                 s.next += 1;
                 s.by_id.insert(id, Slab { resource, gpu, len: whole, free, own, used: 0 });
                 C[C_SLABS_MADE].fetch_add(1, Ordering::Relaxed);
-                if !own {
-                    crate::rtxmu::note_heap(whole);
-                }
                 (id, at)
             }
         };
@@ -3500,28 +3496,8 @@ struct Job {
 /// it lies in, when its host size fits the range the title gave it ([`placed`], decided here,
 /// where no lock of the layer is held: the arena's entries take a lock of the title's), with
 /// the scratch the title gave it ([`title_scratch`]).
-fn gpu_extension_hook() {
-    if crate::nvidia::env_or_active("LARP_MEGA_GEOMETRY", false, crate::nvidia::Switch::MegaGeometry) {
-        static MEGA: std::sync::Once = std::sync::Once::new();
-        MEGA.call_once(|| {
-            tracing::info!(
-                "RTX Mega Geometry: acceleration-structure build/update hook; the title has no cluster geometry data, standard BLAS/TLAS builds continue"
-            );
-        });
-    }
-    if crate::nvidia::env_or_active("LARP_OMM_DMM", false, crate::nvidia::Switch::OmmDmm) {
-        static OMM: std::sync::Once = std::sync::Once::new();
-        OMM.call_once(|| {
-            tracing::info!(
-                "RTX OMM/DMM: geometry-descriptor hook; the title supplies triangle geometries only, standard geometry descriptions continue"
-            );
-        });
-    }
-}
-
 pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let count = u64::from(count.min(4096));
-    gpu_extension_hook();
     if off() {
         ready();
         answer_off(list, count, descs as u64);
@@ -3715,7 +3691,6 @@ fn answer_off(list: usize, count: u64, descs: u64) {
 /// cpu)`: full builds from the descriptions' inputs. Diagnostics builds also count the opaque
 /// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
 pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const u64) {
-    gpu_extension_hook();
     if off() {
         ready();
         return;
@@ -3856,7 +3831,7 @@ impl Drop for Landed {
 fn compact_most() -> usize {
     static LIMIT: OnceLock<Option<usize>> = OnceLock::new();
     LIMIT.get_or_init(|| std::env::var("LARP_RT_COMPACT_MOST").ok()?.trim().parse().ok())
-        .unwrap_or_else(|| crate::rtxmu::compaction_budget(default_compact_most(crate::cardmem::figures())))
+        .unwrap_or_else(|| default_compact_most(crate::cardmem::figures()))
 }
 
 fn default_compact_most(figures: Option<crate::cardmem::Figures>) -> usize {
@@ -5307,7 +5282,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if jobs.is_empty() {
         return false;
     }
-    crate::nvapi::note_batched_rt_build(jobs.len());
     // Decoded indices ([`decoded_indices`]) and positions (12 bytes a vertex): one buffer for
     // the call.
     let decoded: u64 = jobs
@@ -6554,7 +6528,6 @@ fn pass(device: &ID3D12Device, what: &str, source: &str, shape: &RootShape) -> O
     params.extend((0..shape.srvs).map(|r| crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, r)));
     params.extend((0..shape.uavs).map(|r| crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, r)));
     let root = crate::host::root_signature_from_params(device, &params).ok()?;
-    let _ = crate::nvapi::ser_prepare(device);
     // SAFETY: the blob's own bytes; the root signature outlives the call.
     let pso = unsafe {
         let bytes = std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize());

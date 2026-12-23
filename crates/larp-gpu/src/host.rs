@@ -544,8 +544,6 @@ impl CopyBatch {
             // SAFETY: one open copy list on its own lease, retained below.
             let sent = unsafe {
                 crate::submitzones::host(|| -> windows::core::Result<()> {
-                    #[cfg(feature = "aftermath")]
-                    crate::aftermath::mark_list(&list, "copy queue command list");
                     list.Close()?;
                     crate::residency::execute(&host.copy_queue, &[Some((*list).clone())]);
                     Ok(())
@@ -2442,10 +2440,9 @@ mod device_startup_tests {
     #[test]
     fn amd_toggles_reach_vrs_and_dred_decisions() {
         use super::{dred_marks_requested, hardware_dred_requested, vrs_requested};
-        assert!(vrs_requested(false, true, false));
-        assert!(vrs_requested(true, false, false));
-        assert!(vrs_requested(false, false, true));
-        assert!(!vrs_requested(false, false, false));
+        assert!(vrs_requested(true, false));
+        assert!(vrs_requested(false, true));
+        assert!(!vrs_requested(false, false));
         let empty: Option<&std::ffi::OsStr> = None;
         let hw = Some(std::ffi::OsStr::new("hw"));
         let on = Some(std::ffi::OsStr::new("1"));
@@ -2645,7 +2642,6 @@ fn checked_device(
             #[cfg(feature = "aftermath")]
             crate::aftermath::enable();
             crate::nvprofile::apply();
-            crate::rtx_runtime::probe();
         });
     }
     // SAFETY: a hardware adapter and feature buffers of the indicated sizes.
@@ -2932,14 +2928,8 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             }
         };
         let policy = crate::vendor::init(desc.VendorId, desc.DeviceId, name, wave, || umd);
-        if crate::vendor::on_nvidia() {
-            // The pre-device probe runs before the selected adapter is known;
-            // probe again now so F10/file choices are visible.
-            crate::rtx_runtime::probe();
-        }
         if crate::vendor::on_intel() {
             crate::intel::prepare_host(&device, desc.DeviceId, name, umd, desc.AdapterLuid);
-            crate::rtx_runtime::probe();
             if crate::intel::rebar_heap_tuning() {
                 tracing::info!("Intel Arc: IGCL ReBAR active; CPU-mapped GPU upload heaps and direct buffer writes enabled");
             }
@@ -2993,13 +2983,8 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        let nvidia = crate::vendor::on_nvidia();
-        crate::nvapi::low_latency_queue_hint(&device);
-        crate::nvapi::work_graphs_supported(&device);
-        let graphics_priority = crate::queues::graphics_priority(nvidia);
         let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-            Priority: graphics_priority,
             ..Default::default()
         })?;
         let compute: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -3477,14 +3462,10 @@ impl SubmissionTail<'_> {
         match self {
             Self::Title(title) => title.finish_pending_close(),
             Self::CopyBack(owner, list) => {
-                #[cfg(feature = "aftermath")]
-                crate::aftermath::mark_list(list, "copy-back command list");
                 owner.close_behind(list);
                 lists.push(Some((*list).clone().into()));
             }
             Self::Prelude(compute, small) => {
-                #[cfg(feature = "aftermath")]
-                crate::aftermath::mark_list(&small.1, "submission prelude");
                 // SAFETY: this thread owns the open list and its allocator lease.
                 let closed = unsafe { small.1.Close() }.and_then(|()| small.1.cast());
                 match closed {
@@ -4395,8 +4376,8 @@ fn hardware_dred_requested(dred: Option<&std::ffi::OsStr>, rgd: bool) -> bool {
 }
 
 /// Whether any vendor's switch asks the existing Tier 2 VRS path on.
-fn vrs_requested(nvidia: bool, amd: bool, intel: bool) -> bool {
-    nvidia || amd || intel
+fn vrs_requested(amd: bool, intel: bool) -> bool {
+    amd || intel
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -9908,8 +9889,7 @@ impl Host {
     }
 
     /// Binds the Tier 2 VRS shading-rate image on `list` once per list when
-    /// `nvidia_vrs_tier2` or `LARP_VRS_TIER2` (or AMD's launcher VRS switch)
-    /// is on and the device has Tier 2.
+    /// AMD's or Intel's launcher VRS switch is on and the device has Tier 2.
     pub(crate) fn bind_vrs(&self, list: &HostList) {
         if list.compute || list.vrs_bound.load(Ordering::Relaxed) {
             return;
@@ -9917,7 +9897,6 @@ impl Host {
         static ON: OnceLock<bool> = OnceLock::new();
         let on = *ON.get_or_init(|| {
             vrs_requested(
-                crate::nvidia::env_or_active("LARP_VRS_TIER2", false, crate::nvidia::Switch::VrsTier2),
                 crate::amd::ray_denoiser_vrs_enabled(),
                 crate::intel::vrs_tier2_enabled(),
             )
@@ -10382,7 +10361,7 @@ impl Host {
     }
 
     fn open_prelude(&self, queue: usize, prelude: &mut Vec<PreludeWork<CardFill>>) -> SubmissionTail<'static> {
-        let compute = queue == crate::queues::COMPUTE && crate::queues::compute_on_own_queue();
+        let compute = queue == crate::queues::COMPUTE && crate::queues::async_compute();
         let Some(small) = self.small_list_for(compute) else {
             fail(format_args!("no host list for the submission prelude"));
         };
@@ -11255,8 +11234,6 @@ impl Host {
             }
             let sent = unsafe {
                 crate::submitzones::host(|| -> windows::core::Result<()> {
-                    #[cfg(feature = "aftermath")]
-                    crate::aftermath::mark_list(&copy_list, "copy queue mip command list");
                     copy_list.Close()?;
                     crate::residency::execute(&self.copy_queue, &[Some(copy_list.cast()?)]);
                     Ok(())
@@ -14379,7 +14356,6 @@ impl Host {
         // which tell the title the GPU is done; each range once per
         // submission, however many dispatches declared it (the world's
         // passes declare the same big ranges dozens of times).
-        let _nvtx_copies = crate::nvtx::range(c"copies_ms transfers");
         let copying = std::time::Instant::now();
         // For copies in the card's memory the compare has run there: the
         // pieces that differ are fetched and merged.
@@ -14404,7 +14380,6 @@ impl Host {
             add(C::NothingBackUs, gpu.as_micros() as u64);
         }
         COPY_BACK[0].fetch_add(copying.elapsed().as_micros() as u64, Ordering::Relaxed);
-        drop(_nvtx_copies);
         for list in runs {
             // Read backs first: a value written at the bottom of the pipe
             // may be what tells the title that they are there.
@@ -14884,10 +14859,6 @@ impl HostList {
                 self.list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, count);
                 self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
             }
-        }
-        #[cfg(feature = "aftermath")]
-        if self.has_gpu_work() {
-            crate::aftermath::mark_list(&self.list, "host command list");
         }
     }
 
@@ -16670,7 +16641,6 @@ impl HostList {
         #[cfg(debug_assertions)]
         let planned_len = PLANNED.with_borrow(FastMap::len);
         let mut copies = CopyRuns::default();
-        let _nvtx_copies = crate::nvtx::range(c"copies_ms transfers");
         #[cfg(feature = "diagnostics")]
         use crate::copystat::{C, add};
         let _zone = larp_tracy::zone!("steps of a list");
@@ -16916,7 +16886,6 @@ impl HostList {
             PREPARING[0].fetch_add(copies.elapsed.as_micros() as u64, Ordering::Relaxed);
             PREPARING[1].fetch_add(copies.bytes, Ordering::Relaxed);
         }
-        drop(_nvtx_copies);
         #[cfg(debug_assertions)]
         debug_assert_eq!(planned_len, PLANNED.with_borrow(FastMap::len));
     }
@@ -18836,31 +18805,6 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
             crate::barriers::record_textures(list, &unread);
-            // NVIDIA DeepDVC (Streamline/NGX): run on the final composed back
-            // buffer before its present transition. A no-op unless Streamline
-            // is up, the optional sl.deepdvc plugin is installed and the
-            // launcher enabled DeepDVC.
-            if crate::streamline::deepdvc_active() {
-                // DeepDVC works on SDR output only; HDR10 frames stay untouched.
-                if crate::hdr::hdr_active() {
-                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                    if !SAID.swap(true, Ordering::Relaxed) {
-                        tracing::info!("DeepDVC: skipped while HDR10 is active (SDR pictures only)");
-                    }
-                } else {
-                    if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        to(&mut state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                    }
-                    crate::streamline::deepdvc_evaluate(
-                        frame,
-                        list,
-                        &back,
-                        state.0 as u32,
-                        width,
-                        height,
-                    );
-                }
-            }
             if state != D3D12_RESOURCE_STATE_PRESENT {
                 list.ResourceBarrier(&[transition(&back, state, D3D12_RESOURCE_STATE_PRESENT)]);
             }
@@ -19797,27 +19741,25 @@ impl Host {
     }
 
     /// [`Host::uav_buffer_in_heap`] in card memory the CPU maps
-    /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`, where the host has it; else NVAPI's
-    /// CPU-visible video-memory heap where `NvAPI_D3D12_CreateHeap2` offers
-    /// one), the buffer mapped: what the CPU writes there the card reads in
-    /// place, with no copy (`LARP_HEAP_DIRECT=1`, `crate::heapfeed`; LarpCity
-    /// #5707). `None` where the host has no such heaps (Windows 11 before
-    /// 24H2, or no large BAR), or one could not be made or mapped: the caller
-    /// then makes the default one and feeds it through the copy queue.
+    /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`, where the host has it), the buffer
+    /// mapped: what the CPU writes there the card reads in place, with no
+    /// copy (`LARP_HEAP_DIRECT=1`, `crate::heapfeed`; LarpCity #5707). `None`
+    /// where the host has no such heaps (Windows 11 before 24H2, or no large
+    /// BAR), or one could not be made or mapped: the caller then makes the
+    /// default one and feeds it through the copy queue.
     pub(crate) fn uav_buffer_in_mapped_heap(
         &self,
         pool: Pool,
         size: u64,
     ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
         let upload_heaps = self.card_mapped_supported();
-        let cpu_visible_vidmem = crate::nvapi::cpu_visible_heap_available(&self.device);
-        if !crate::heapfeed::mapped_heap_allowed(upload_heaps || cpu_visible_vidmem) {
+        if !crate::heapfeed::mapped_heap_allowed(upload_heaps) {
             return None;
         }
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
-        let mut heap = if upload_heaps {
+        let heap = if upload_heaps {
             let desc = D3D12_HEAP_DESC {
                 SizeInBytes: size.max(1),
                 Properties: D3D12_HEAP_PROPERTIES {
@@ -19831,15 +19773,12 @@ impl Host {
             // SAFETY: plain creation.
             let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
             if let Err(error) = &made {
-                tracing::debug!(%error, size, "host buffers: GPU upload heap refused; trying an NVAPI CPU-visible heap");
+                tracing::debug!(%error, size, "host buffers: GPU upload heap refused");
             }
             made.ok().and(heap)
         } else {
             None
         };
-        if heap.is_none() && cpu_visible_vidmem {
-            heap = crate::nvapi::create_cpu_visible_heap(&self.device, size);
-        }
         let Some(heap) = heap else {
             tracing::warn!(size, "host buffers: no heap in card memory the CPU maps for an unordered-access buffer");
             return None;

@@ -201,7 +201,6 @@ export function renderSection(section: Section, filtering: boolean): string {
           const keys = section.keys.filter(key => advancedGroup(state.definitions.get(key)!) === label)
           return keys.length ? group(label, fields(keys)) : ''
         }).join('')
-    case 'nvidia':
     case 'amd':
     case 'intel':
       return (filtering ? '' : renderVendorMasterCard(section.id)) + fields(section.keys, matchesVendorTab(section.id))

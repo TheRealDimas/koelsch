@@ -590,7 +590,7 @@ fn every_key_prepare_command_sets_is_managed() {
         "a default-following variable must pass through"
     );
     for def in SETTINGS {
-        if def.f10_only() || def.env_is_default() {
+        if def.env_is_default() {
             continue;
         }
         if let Some(key) = def.env {
@@ -634,13 +634,6 @@ fn every_key_prepare_command_sets_is_managed() {
     launch.kept_mips_mb = Some(1024);
     launch.dstorage_cache_gb = Some(4);
     launch.gpu_crash_diagnostics = true;
-    launch.nvidia_ntc = true;
-    launch.nvidia_rtx_io = true;
-    launch.nvidia_rebar_heap_tuning = true;
-    launch.nvidia_drs_auto_tuning = true;
-    launch.nvidia_async_priority = true;
-    launch.nvidia_virtual_memory_aliasing = true;
-    launch.nvidia_aftermath_diagnostics = true;
     let child = prepare_command(&config, &root, Kind::Play).unwrap();
     let set: Vec<String> = child
         .get_envs()
@@ -657,13 +650,6 @@ fn every_key_prepare_command_sets_is_managed() {
         "LARP_D3D12_DRED",
         "LARP_DUALSENSE",
         "LARP_DS_SDL",
-        "LARP_HEAP_DIRECT",
-        "LARP_OBJECT_DIRECT",
-        "LARP_DRS_AUTO_TUNING",
-        "LARP_ASYNC_PRIORITY",
-        "LARP_ALIAS_SHARE",
-        "LARP_ALIAS_TILED",
-        "LARP_AFTERMATH",
     ] {
         assert!(
             set.iter().any(|k| k == key),

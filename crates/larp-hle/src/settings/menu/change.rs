@@ -21,10 +21,6 @@ pub(super) fn default_value(s: &State, opt: &Opt) -> Option<f64> {
             Some(if on { 1.0 } else { 0.0 })
         }
         Target::MappedPlacement => Some(crate::settings::env_default(def).unwrap_or(1.0)),
-        // The launcher variable sets the switch's default; off when unset.
-        Target::NvidiaSwitch(_) if def.env.is_some() => {
-            Some(crate::settings::env_default(def).unwrap_or(0.0))
-        }
         _ => crate::settings::layer_default(def)
             .and_then(|text| def.choices.iter().find(|c| c.text == text))
             .map(|c| c.value)
@@ -58,21 +54,13 @@ pub(super) struct Steps {
 impl Steps {
     pub fn option(s: &State, opt: &Opt) -> Self {
         let def = opt.def;
-        let launcher = catalog::launcher_default(def);
-        let mut order: Vec<Pick> = catalog::order(def).into_iter()
+        let order: Vec<Pick> = catalog::order(def).into_iter()
             .filter(|&i| !hidden(def, i)).map(Some).collect();
-        if launcher {
-            order.insert(0, None);
-        }
         let current = effective(s, opt);
-        let at = if launcher && current.is_none() {
-            Some(0)
-        } else {
-            current.and_then(|v| order.iter().enumerate()
-                .filter_map(|(pos, &pick)| pick.map(|i| (pos, &def.choices[i])))
-                .min_by(|a, b| (a.1.value - v).abs().total_cmp(&(b.1.value - v).abs()))
-                .map(|(pos, _)| pos))
-        };
+        let at = current.and_then(|v| order.iter().enumerate()
+            .filter_map(|(pos, &pick)| pick.map(|i| (pos, &def.choices[i])))
+            .min_by(|a, b| (a.1.value - v).abs().total_cmp(&(b.1.value - v).abs()))
+            .map(|(pos, _)| pos));
         Self { order, at }
     }
 
@@ -205,7 +193,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     let label = catalog::words(def.key).label;
     let value = to.map_or_else(
-        || if catalog::launcher_default(def) { "Default (launcher)".into() } else { "Default".into() },
+        || "Default".into(),
         |i| catalog::choice(def.key, def.choices[i].text),
     );
     let later = matches!(opt.when(s.live), When::Start(_)) && to != opt.running;

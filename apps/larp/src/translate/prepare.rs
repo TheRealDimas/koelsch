@@ -613,7 +613,7 @@ fn run_prepare(
     let settings = resolved.scope.data_root(&base_cfg.data_dir).join("settings.ini");
     let mut cfg = base_cfg;
     resolved.apply_to_config(&mut cfg)?;
-    larp_hle::settings::prepare_screen_effects(&settings);
+    larp_hle::settings::prepare_options(&settings);
     let cache_dir = cfg.cache_subdir("shaders")?;
     d3d12x::use_shader_cache(cache_dir.clone());
     d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
@@ -736,7 +736,6 @@ fn run_prepare(
                         continue;
                     }
                     Ok(ContainerClass::Shader) => {
-                        let _nvtx = larp_gpu::nvtx::range(c"shader translation");
                         d3d12x::warm_container(&bytes)
                     }
                     Err(error) => Err(error.to_string()),

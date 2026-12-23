@@ -810,19 +810,17 @@ fn scheduler() -> Option<&'static Scheduler> {
             lanes.primary_workers = started;
             lanes.burst_threshold = threshold;
         }
-        // Console XCRDAPI payloads are zlib or BCPack, which DirectStorage/RTX IO
+        // Console XCRDAPI payloads are zlib or BCPack, which DirectStorage
         // cannot take as GPU work, so compressed requests stay on the urgent
         // worker fallback; decoded block mips use the GPU compute detile pass
         // with CPU detile fallback, and their uploads use the copy queue with
-        // double-buffered fences. `decompression_priority` still reports
-        // whether the host DirectStorage Xe / NTC hardware path is configured.
+        // double-buffered fences.
         tracing::info!(
             workers = started,
             requested = workers,
             burst = burst_started,
             burst_pending_reads = ?threshold,
             topology_v2,
-            hardware_decompression = ?larp_gpu::rtx_runtime::decompression_priority(),
             "dstorage: workers"
         );
         #[cfg(feature = "diagnostics")]

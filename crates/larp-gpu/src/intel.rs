@@ -211,11 +211,6 @@ pub fn hardware_execute_indirect() -> bool {
     is_intel_arc_gpu() && EXECUTE_INDIRECT_TIER.load(Acquire) >= 1
 }
 
-/// Intel's launcher switch asks for DirectStorage Xe GPU decompression.
-pub fn dstorage_xe_requested() -> bool {
-    is_intel_arc_gpu() && env_on("LARP_INTEL_DSTORAGE_XE")
-}
-
 /// IGCL ReBAR heap tuning: only when the switch is on, IGCL is loaded and
 /// the card reports Resizable BAR active.
 pub fn rebar_heap_tuning() -> bool {

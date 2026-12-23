@@ -21,7 +21,7 @@ With multiple controllers connected, Auto checks for duplicate input from remapp
 ## Rebinding and the live F10 editor
 
 - Remap keyboard bindings and options in the launcher, supply a custom `bindings.ini`, or edit live in the in-game **F10** menu.
-- The F10 menu has Picture, HDR & FX, NVIDIA RTX, Untested and Controls pages, and can be driven by keyboard or gamepad.
+- The F10 menu has Picture, HDR & FX, Untested and Controls pages, and can be driven by keyboard or gamepad.
 - Movement and camera options in the launcher: Sprint Mode (Tap A, Hold A, Click LS, Hold LS), Automatic controller layout, prompt style (Auto, PC Keys, Xbox, PlayStation), and vehicle camera auto-center (`F8` cycles Auto 1.5 s / Off / Stock).
 - Keep your current controller scheme. With the default keyboard bindings, use **Shift** to run, **Space** to jump or use the handbrake, **Ctrl** to crouch or lean, **N** for the horn, and **Enter** to confirm menus.
 - For automatic repeated taps, assign **Shift** to **Auto-Sprint Key** and choose **Tap A** under **Sprint Mode**.

@@ -100,11 +100,11 @@ The launcher downloads and verifies optional runtimes under **System -> Runtimes
 The core has no static imports of these DLLs. Missing runtimes leave fallback structures inert and do not stop the game from starting.
 
 - **Standard runtimes:** Direct3D 12 Agility SDK, DLSS, FidelityFX, Streamline, MFG-Unlocker, XeSS, SDL3.
-- **NVIDIA RTX optional runtimes:** Neural Texture Compression (NTC), RTX IO (DirectStorage), Nsight Aftermath, NVAPI and D3D12 Ultimate extensions, DLSS Ray Reconstruction, Reflex 2 Frame Warp (`nvngx_latewarp.dll`), DLSS INT8, DLSS 5 Neural Rendering models.
+- **NVIDIA optional runtimes:** DLSS Ray Reconstruction, Reflex 2 Frame Warp (`nvngx_latewarp.dll`), DLSS INT8, DLSS 5 Neural Rendering models.
 - **AMD Radeon optional runtimes:** FidelityFX 2.4.0 package, FidelityFX SDK runtime (FSR 3.1/4, frame generation, denoiser and Brixelizer), Anti-Lag 2 SDK, AGS with RGD.
 - **Intel Arc optional runtimes:** Intel XeSS 3 SDK (`libxess.dll`, `libxess_fg.dll`, `libxell.dll`) and Intel Graphics Control Library (IGCL) with Agility D3D12 extensions.
 
-Runtime downloads never redistribute vendor driver files such as `nvapi64.dll` or Intel `ControlLib.dll`; the launcher verifies them in `System32` instead.
+Runtime downloads never redistribute vendor driver files such as Intel `ControlLib.dll`; the launcher verifies them in `System32` instead.
 
 ## Command-line alternative
 

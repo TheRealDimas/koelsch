@@ -30,11 +30,12 @@ include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
 
 pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
 
-// The published v0.7.2 pack is unchanged in v0.7.3. Pin one digest over
-// the sorted release manifest (name, NUL, binary SHA-256), including the
-// guarded variant. Regenerate with bundled_shader_fingerprint when shipping
-// changed replacements. Launcher-only builds never read Cargo's DXC outputs.
-const SHADER_PACK_SHA256: &str = "0fa6e8f72eff21e413135767c7817a0e5c7a4218c5299b8c17e45dd4eca0fbd5";
+// Digest of the rebuilt 185-file replacement pack, built with the pinned
+// release DXC (1.9.2602.24), including the guarded shadow variant. Pin one digest over
+// the sorted release manifest (name, NUL, binary SHA-256). Regenerate with
+// bundled_shader_fingerprint when the pack or compiler changes. Launcher-only
+// builds never read Cargo's DXC outputs.
+const SHADER_PACK_SHA256: &str = "6f4a47339078ba724d2d0445f4bb44181ae9a1c6cce09add06dc5cab819f6867";
 
 fn shader_fingerprint(dir: &Path, names: &[&str]) -> Result<String> {
     shader_fingerprint_with(dir, names, |_| None)

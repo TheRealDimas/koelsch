@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.6 - NVIDIA RTX option removal and shader translation rebuild
+
+### Translation
+- **Shader translation rebuilt:** Ported the VODKA v0.9.1 shader translator, all 25,904 per-program rules and five profiles, the rebuilt 185-file replacement shader pack with the new road pixel program and wide lighting tiles, the translation command options and manifest digests. KOELSCH shader customizations, sampler bias controls and cube-array descriptor support stay. Raw reflections stay unavailable. Existing shader caches are invalidated by the new translator and pack digests.
+
+### Runtime
+- **NVIDIA RTX options removed:** Removed the KOELSCH-added NVIDIA RTX switches and their runtime hooks: NTC, RTX IO, ReBAR heap tuning, GPU Work Graphs, RTX Mega Geometry, OMM/DMM, SER, direct queue and PSO cache, driver settings auto-tuning, fast clear and depth bounds, async queue priority, virtual memory aliasing, VRS Tier 2, Aftermath diagnostics and DeepDVC. AMD and Intel switches, DLSS, Ray Reconstruction, Reflex, Reflex 2 Frame Warp and DLSS 5 Neural Rendering stay.
+- **Upstream VODKA runtime code:** Replaced the command queue and Aftermath runtime modules with the upstream VODKA v0.9.1 source and deleted the KOELSCH-only NVIDIA helper modules.
+
+### Launcher
+- **NVIDIA RTX controls removed:** Removed the NVIDIA RTX settings tab, its F10 page and its launch options. The NVIDIA shader cache profile check stays.
+- **Runtime packages removed:** Removed the NTC, RTX IO, Aftermath and NVAPI runtime packages and their downloader components. Remaining runtime packages and verification stay.
+- **Docs and scripts:** Updated the README, wiki pages and `scripts/get-runtimes.ps1` for the removed options and packages.
+- **Version 0.1.6:** Manifests, lockfiles, CLI version strings and overlay badges report 0.1.6.
+
+### Packaging
+- **Pinned shader compiler:** Release builds use a hash-verified DirectX Shader Compiler 1.9.2602.24 download and verify the staged shader pack matches the launcher fingerprint before packaging.
+
+### Cache impact
+- **Shader and pipeline caches:** The rebuilt translator, new per-program rules and replacement shader pack invalidate existing shader translation caches and warm manifests. The first start or preparation retranslates shaders and may rebuild affected pipelines once. Texture, DirectStorage and save formats stay compatible.
+
 ## 0.1.5 - Setup result colors and shader scan labels
 
 ### Launcher

@@ -1517,34 +1517,6 @@ mod tests {
     }
 
     #[test]
-    fn direct_queue_switch_still_uses_cached_blobs() {
-        let name = "test-direct-queue-cached-blob";
-        let code = windows::core::HRESULT(0x8004_7a02u32 as i32);
-        let attempts = RefCell::new(Vec::new());
-        let previous = std::env::var_os("LARP_DIRECT_QUEUE_PSO");
-        // SAFETY: this test is the only one that touches this variable.
-        unsafe { std::env::set_var("LARP_DIRECT_QUEUE_PSO", "1") };
-        QUEUED.lock().unwrap().get_or_insert_with(HashMap::new).insert(name.into(), Arc::from([9u8]));
-        let result = pipeline(name, "compute", |attempt| {
-            attempts.borrow_mut().push(attempt.cached.map(|bytes| bytes.to_vec()));
-            Err(windows::core::Error::from(code))
-        });
-        QUEUED.lock().unwrap().as_mut().unwrap().remove(name);
-        let _ = REFUSED.lock().unwrap().remove(&code.0);
-        // SAFETY: restore the variable before leaving the test.
-        unsafe {
-            match previous {
-                Some(value) => std::env::set_var("LARP_DIRECT_QUEUE_PSO", value),
-                None => std::env::remove_var("LARP_DIRECT_QUEUE_PSO"),
-            }
-        }
-        assert!(result.is_err());
-        let attempts = attempts.into_inner();
-        assert_eq!(attempts.first(), Some(&Some(vec![9])), "cached blob is tried first even with direct queue PSO on");
-        assert_eq!(attempts, [Some(vec![9]), None]);
-    }
-
-    #[test]
     fn blob_hit_rate_reports_the_share_created_from_a_cached_blob() {
         assert_eq!(blob_hit_rate(0, 0), None);
         assert_eq!(blob_hit_rate(10, 0), Some(100.0));

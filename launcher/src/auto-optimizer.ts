@@ -96,9 +96,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
     settings.texture_streaming_speed = 'balanced'
     settings.vrs_enabled = 'on'
     if (nvidia) {
-      launch.nvidiaNtc = true
-      launch.nvidiaVirtualMemoryAliasing = true
-      launch.nvidiaVrsTier2 = true
       settings.reflex = 'on'
     } else if (intel) {
       launch.intelXessAiUpscaling = true
@@ -122,9 +119,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
     settings.texture_streaming_speed = 'fast / ssd'
     launch.dstorageCacheGb = 8
     if (nvidia) {
-      launch.nvidiaSer = true
-      launch.nvidiaRtxIo = true
-      launch.nvidiaNtc = true
       settings.reflex = 'boost'
       settings.neural_rendering = 'on'
     } else if (intel) {
@@ -134,7 +128,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
       launch.intelIgclRebarOptimization = true
       launch.intelXeWaveSimdScheduling = true
       launch.intelVrsTier2ExecuteIndirect = true
-      launch.intelDstorageXeDecompression = true
       settings.reflex = 'default'
     } else {
       launch.amdFsrFrameGen = true
@@ -158,15 +151,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
     if (nvidia) {
       settings.ray_reconstruction = 'on'
       settings.reflex = 'boost'
-      launch.nvidiaMegaGeometry = true
-      launch.nvidiaOmmDmm = true
-      launch.nvidiaWorkGraphs = true
-      launch.nvidiaRtxIo = true
-      launch.nvidiaSer = true
-      launch.nvidiaNtc = true
-      launch.nvidiaDirectQueuePso = true
-      launch.nvidiaDrsAutoTuning = true
-      launch.nvidiaRebarHeapTuning = hw?.rebarActive === true
     } else if (intel) {
       settings.ray_reconstruction = 'default'
       settings.reflex = 'default'
@@ -176,7 +160,6 @@ export function buildTierPlan(tier: OptimizerTier, hw: Hardware | undefined = st
       launch.intelIgclRebarOptimization = true
       launch.intelXeWaveSimdScheduling = true
       launch.intelVrsTier2ExecuteIndirect = true
-      launch.intelDstorageXeDecompression = true
       settings.frame_generation = '4x'
     } else {
       launch.amdFsrFrameGen = true
@@ -244,16 +227,16 @@ function tierSummary(tier: OptimizerTier, hw: Hardware | undefined = state.hardw
       case 'mid':
         return t('Series X look with the Balanced preset and XeSS upscaling, XeSS Multi-Frame Generation, XeLL, IGCL Resizable BAR optimization, Fast / SSD texture streaming.')
       default:
-        return t('PS5 Pro detail with XeSS upscaling and 4x Multi-Frame Generation, XeLL, IGCL Resizable BAR heap tuning, hardware VRS Tier 2, DirectStorage Xe decompression, High lighting, Ultra texture streaming.')
+        return t('PS5 Pro detail with XeSS upscaling and 4x Multi-Frame Generation, XeLL, IGCL Resizable BAR heap tuning, hardware VRS Tier 2, High lighting, Ultra texture streaming.')
     }
   }
   switch (tier) {
     case 'low':
-      return t('Series S look with Quality upscaling and 2x frame generation, vendor memory aliasing, Balanced texture streaming.')
+      return t('Series S look with Quality upscaling and 2x frame generation, Balanced texture streaming.')
     case 'mid':
-      return t('Series X look with the Balanced preset and Quality upscaling, NVIDIA Reflex or AMD Anti-Lag 2, SER or AGS Wave64, RTX IO or DirectStorage, Fast / SSD texture streaming.')
+      return t('Series X look with the Balanced preset and Quality upscaling, NVIDIA Reflex or AMD Anti-Lag 2, DirectStorage cache, Fast / SSD texture streaming.')
     default:
-      return t('PS5 Pro detail with Ray Reconstruction or the FidelityFX Ray Denoiser, RTX Mega Geometry, OMM/DMM and Work Graphs, High lighting, Ultra texture streaming.')
+      return t('PS5 Pro detail with Ray Reconstruction or the FidelityFX Ray Denoiser, High lighting, Ultra texture streaming.')
   }
 }
 

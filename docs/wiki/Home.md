@@ -2,7 +2,7 @@
 
 **KOELSCH is a general-purpose Xbox Series S / X compatibility layer for Windows x64, not a single-game port.** It runs Xbox Series titles from copies you supply and is independent of any game developer, publisher or platform holder.
 
-KOELSCH is a standalone fork of [VODKA](https://github.com/skuza-oss/vodka) built on the `larp` runtime. On top of the VODKA runtime it adds console and handheld profiles, graphics presets, upscaling and frame generation controls, NVIDIA RTX, AMD Radeon and Intel Arc tuning, AMD Ryzen and Intel Core CPU scheduling, an Auto-Optimizer, a built-in frame-time benchmark, native keyboard and mouse support, HDR and camera controls, a multi-title library, photo-mode export, mods, save management and a Kölsch-themed launcher.
+KOELSCH is a standalone fork of [VODKA](https://github.com/skuza-oss/vodka) built on the `larp` runtime. On top of the VODKA runtime it adds console and handheld profiles, graphics presets, upscaling and frame generation controls, AMD Radeon and Intel Arc tuning, AMD Ryzen and Intel Core CPU scheduling, an Auto-Optimizer, a built-in frame-time benchmark, native keyboard and mouse support, HDR and camera controls, a multi-title library, photo-mode export, mods, save management and a Kölsch-themed launcher.
 
 ## How KOELSCH works
 

@@ -539,7 +539,7 @@ pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Text
     match list.cast::<ID3D12GraphicsCommandList7>() {
         Ok(list7) => {
             // Helper lists have no HostList or saved title batch.
-            let compute = crate::queues::compute_on_own_queue()
+            let compute = crate::queues::async_compute()
                 && unsafe { list7.GetType() } == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
             if compute {
                 let textures: Vec<_> = barriers.iter().map(sanitize_compute_texture).collect();

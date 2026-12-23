@@ -90,6 +90,13 @@ fn render_ratio() -> Option<f32> {
     (bits != 0).then(|| f32::from_bits(bits))
 }
 
+/// Whether the switch was given a manual offset rather than `auto`, `auto-soft`
+/// or off. A bundled replacement that takes the title's upscaler bias back is
+/// right only when the host adds no bias of its own (`crate::sampler`).
+pub(crate) fn by_hand() -> bool {
+    matches!(mode(), Mode::Offset(_))
+}
+
 fn describe(mode: Mode) -> String {
     match mode {
         Mode::Off => "off, the title's own bias".into(),

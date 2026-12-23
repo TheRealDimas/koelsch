@@ -10,8 +10,6 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::nvidia::env_value;
-
 #[cfg(feature = "diagnostics")]
 const DEFAULT_ON: bool = true;
 #[cfg(not(feature = "diagnostics"))]
@@ -19,7 +17,7 @@ const DEFAULT_ON: bool = false;
 
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| env_value("LARP_LOG_TRANSFERS", false).unwrap_or(DEFAULT_ON))
+    *ON.get_or_init(|| crate::env_bool("LARP_LOG_TRANSFERS").unwrap_or(DEFAULT_ON))
 }
 
 /// Which transfer path moved the bytes.

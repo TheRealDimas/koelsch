@@ -362,6 +362,36 @@ foreach ($source in $sources) {
     }
 }
 
+# A fresh build must compile the shipped pack with the pinned release DXC.
+# The launcher checks SHADER_PACK_SHA256 at startup and repairs the sidecars.
+if (-not $SkipBuild) {
+    $pcsetup = Join-Path $repo 'launcher\src-tauri\src\pcsetup.rs'
+    $match = [regex]::Match((Get-Content -Raw -LiteralPath $pcsetup),
+        'const SHADER_PACK_SHA256: &str = "([0-9a-f]{64})";')
+    if (-not $match.Success) { throw 'Could not read SHADER_PACK_SHA256 from pcsetup.rs.' }
+    $names = [string[]]@($shaderFiles.Keys)
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $buffer = [IO.MemoryStream]::new()
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($name in $names) {
+            $nameBytes = [Text.Encoding]::UTF8.GetBytes($name)
+            $buffer.Write($nameBytes, 0, $nameBytes.Length)
+            $buffer.WriteByte(0)
+            $digest = $hasher.ComputeHash([IO.File]::ReadAllBytes($shaderFiles[$name].FullName))
+            $buffer.Write($digest, 0, $digest.Length)
+        }
+        $digest = $hasher.ComputeHash($buffer.ToArray())
+    } finally {
+        $hasher.Dispose()
+        $buffer.Dispose()
+    }
+    $fingerprint = ([BitConverter]::ToString($digest) -replace '-', '').ToLowerInvariant()
+    if ($fingerprint -ne $match.Groups[1].Value) {
+        throw "Shader pack fingerprint $fingerprint does not match SHADER_PACK_SHA256 $($match.Groups[1].Value). Use the pinned release DXC 1.9.2602.24."
+    }
+}
+
 $package = 'koelsch-win64'
 $zipName = "$package.zip"
 $setupName = 'KOELSCH-Setup.exe'

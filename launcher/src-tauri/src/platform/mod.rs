@@ -32,7 +32,7 @@ pub(crate) fn authorize_update() -> Reply<()> {
 }
 pub(crate) fn runtime_allowed(id: &str) -> bool {
     cfg!(windows)
-        || !matches!(id, "agility" | "ntc" | "rtxio" | "aftermath" | "nvapi" | "intel-igcl")
+        || !matches!(id, "agility" | "intel-igcl")
 }
 
 #[derive(Serialize)]

@@ -102,7 +102,7 @@ fn hints(listening: bool) -> Vec<KeyHint> {
 
 fn value(opt: &Opt, number: Option<f64>) -> String {
     let Some(v) = number else {
-        return if catalog::launcher_default(opt.def) { "Default (launcher)".into() } else { "Game".into() };
+        return "Game".into();
     };
     if let Some(c) = opt.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
         return catalog::choice(opt.def.key, c.text).into_owned();
@@ -218,10 +218,6 @@ fn info(s: &State, item: Item) -> Info {
             } else {
                 value(opt, default_value(s, opt))
             };
-            if catalog::launcher_default(opt.def) {
-                let on = larp_gpu::nvidia::async_priority_launcher_default().unwrap_or(false);
-                facts.push(("Launcher default".into(), if on { "On".into() } else { "Off".into() }));
-            }
             let reset = s.menu.shown_pick(item).unwrap_or(opt.wanted).is_some();
             (words.label, words.about.to_owned(), report.applies.unwrap_or(applies), default, reset)
         }
@@ -262,12 +258,6 @@ fn status(s: &State, item: Item) -> Option<Status> {
             if matches!(opt.when(s.live), When::Start(_)) && opt.running != opt.wanted {
                 if !note.is_empty() {
                     note
-                } else if catalog::launcher_default(opt.def) {
-                    let on = match opt.running {
-                        Some(i) => opt.def.choices[i].value != 0.0,
-                        None => larp_gpu::nvidia::async_priority_launcher_default().unwrap_or(false),
-                    };
-                    format!("This run: {}", if on { "On" } else { "Off" })
                 } else {
                     let running = opt.running.map(|i| opt.def.choices[i].value).or_else(|| default_value(s, opt));
                     format!("This run: {}", value(opt, running))

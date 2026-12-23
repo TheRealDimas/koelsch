@@ -67,7 +67,7 @@ On Windows, mods and built-in ultrawide setup load before the title is mapped an
 | `koelsch.exe translate [paths]` | Run every found shader through the translator and report outcomes. Flags: `--validate`, `--pipelines`, `--list`, `--jobs`, and paired `--digests <dir> --profile <name>` |
 | `koelsch.exe shader-manifest [paths] --out <dir>` | Generate and check release translation profiles in isolated workers. Flag: `--check` |
 | `koelsch.exe shader-key` | Verify the embedded translation manifest. Flags: `--diff <dir>`, `--require-equal` |
-| `koelsch.exe nvprofile` | Put NVIDIA's shader heap setting into this program's driver profile. Also spelled `nv-profile`. Flag: `--drs-auto-tune` |
+| `koelsch.exe nvprofile` | Put NVIDIA's shader heap setting into this program's driver profile. Also spelled `nv-profile` |
 
 Exit codes for `nvprofile`: 0 set, 1 failed, 2 needs administrator rights, 3 nothing to do here.
 
@@ -112,10 +112,6 @@ Default components: `D3D12`, `DLSS`, `Streamline`, `MFG`, `FSR`, `XeSS`, `SDL3`.
 | `AMDAGS` | AMD GPU Services (AGS) and Radeon GPU Detective (RGD) in `amd-ags-rgd\` |
 | `XeSS` | Intel XeSS libraries |
 | `SDL3` | SDL3 library |
-| `NTC` | NVIDIA RTX Neural Texture Compression runtime (`rtx_ntc.dll`) |
-| `RTXIO` | Microsoft DirectStorage 1.4.0 (`dstorage.dll`, `dstoragecore.dll`) |
-| `AFTERMATH` | NVIDIA Nsight Aftermath (`GFSDK_Aftermath_Lib.x64.dll`) |
-| `NVAPI` | Verifies the driver's `nvapi64.dll` and installs Agility `D3D12/D3D12Core.dll` |
 | `IGCL` | Verifies Intel's `ControlLib.dll` in `System32` and installs Agility `D3D12/D3D12Core.dll` with its licenses |
 
 Useful environment variables for direct runs:

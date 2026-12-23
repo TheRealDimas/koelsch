@@ -91,22 +91,12 @@ fn empty_config_has_the_windows_wire_defaults() {
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",
             "dsLightbar": "dynamic", "dsHaptics": true, "dstorageCacheGb": null,
             "useMfgUnlocker": true, "mfgUnlocker": "",
-            "nvidiaNtc": false, "nvidiaRtxIo": false,
-            "nvidiaRebarHeapTuning": false,
-            "nvidiaWorkGraphs": false, "nvidiaMegaGeometry": false,
-            "nvidiaOmmDmm": false, "nvidiaSer": false,
-            "nvidiaDirectQueuePso": false, "nvidiaDrsAutoTuning": false,
-            "nvidiaFastClearDepthBounds": false, "nvidiaAsyncPriority": false,
-            "nvidiaVirtualMemoryAliasing": false, "nvidiaVrsTier2": false,
-            "nvidiaAftermathDiagnostics": false,
-            "nvidiaDeepDvc": false, "nvidiaDeepDvcIntensity": 50,
             "amdFsrFrameGen": false, "amdAntiLag2": false,
             "amdRayDenoiserVrs": false, "amdAgsWave64": false,
             "amdAgsDepthBoundsSam": false, "amdRgdCrashDiagnostics": false,
             "intelXessAiUpscaling": false, "intelXessMultiFrameGeneration": false,
             "intelXeLowLatency": false, "intelIgclRebarOptimization": false,
             "intelXeWaveSimdScheduling": false, "intelVrsTier2ExecuteIndirect": false,
-            "intelDstorageXeDecompression": false,
             "amdX3dPinning": false, "amdZenAvx512": false,
             "intelHybridIsolation": false, "cpuBoostTimerLock": true,
             "handheldMode": false, "handheldProfile": "balanced"
@@ -154,12 +144,11 @@ fn intel_toggles_round_trip_through_config() {
     config.launch.intel_igcl_rebar_optimization = true;
     config.launch.intel_xe_wave_simd_scheduling = true;
     config.launch.intel_vrs_tier2_execute_indirect = true;
-    config.launch.intel_dstorage_xe_decompression = true;
     let saved = to_value(&config).unwrap();
     for key in [
         "intelXessAiUpscaling", "intelXessMultiFrameGeneration", "intelXeLowLatency",
         "intelIgclRebarOptimization", "intelXeWaveSimdScheduling",
-        "intelVrsTier2ExecuteIndirect", "intelDstorageXeDecompression",
+        "intelVrsTier2ExecuteIndirect",
     ] {
         assert_eq!(saved["launch"][key], true, "{key}");
     }
@@ -168,51 +157,6 @@ fn intel_toggles_round_trip_through_config() {
     let mut cleared = config.clone();
     cleared.launch.clear_intel();
     assert!(!cleared.launch.intel_xess_ai_upscaling);
-    assert!(!cleared.launch.intel_dstorage_xe_decompression);
-}
-
-#[test]
-fn nvidia_toggles_round_trip_through_config() {
-    let mut config = Config::default();
-    config.launch.nvidia_ntc = true;
-    config.launch.nvidia_rtx_io = true;
-    config.launch.nvidia_rebar_heap_tuning = true;
-    config.launch.nvidia_work_graphs = true;
-    config.launch.nvidia_mega_geometry = true;
-    config.launch.nvidia_omm_dmm = true;
-    config.launch.nvidia_ser = true;
-    config.launch.nvidia_direct_queue_pso = true;
-    config.launch.nvidia_drs_auto_tuning = true;
-    config.launch.nvidia_fast_clear_depth_bounds = true;
-    config.launch.nvidia_async_priority = true;
-    config.launch.nvidia_virtual_memory_aliasing = true;
-    config.launch.nvidia_vrs_tier2 = true;
-    config.launch.nvidia_aftermath_diagnostics = true;
-    config.launch.nvidia_deep_dvc = true;
-    config.launch.nvidia_deep_dvc_intensity = 80;
-    let saved = to_value(&config).unwrap();
-    for key in [
-        "nvidiaNtc",
-        "nvidiaRtxIo",
-        "nvidiaRebarHeapTuning",
-        "nvidiaWorkGraphs",
-        "nvidiaMegaGeometry",
-        "nvidiaOmmDmm",
-        "nvidiaSer",
-        "nvidiaDirectQueuePso",
-        "nvidiaDrsAutoTuning",
-        "nvidiaFastClearDepthBounds",
-        "nvidiaAsyncPriority",
-        "nvidiaVirtualMemoryAliasing",
-        "nvidiaVrsTier2",
-        "nvidiaAftermathDiagnostics",
-        "nvidiaDeepDvc",
-    ] {
-        assert_eq!(saved["launch"][key], true, "{key}");
-    }
-    assert_eq!(saved["launch"]["nvidiaDeepDvcIntensity"], 80);
-    let loaded: Config = serde_json::from_value(saved).unwrap();
-    assert_eq!(loaded, config);
 }
 
 #[test]
@@ -228,22 +172,6 @@ fn vendor_toggles_console_profiles_and_ps5_pro_detail_persist_on_disk() {
     config.launch.amd_ags_wave64 = true;
     config.launch.amd_ags_depth_bounds_sam = true;
     config.launch.amd_rgd_crash_diagnostics = true;
-    config.launch.nvidia_ntc = true;
-    config.launch.nvidia_rtx_io = true;
-    config.launch.nvidia_rebar_heap_tuning = true;
-    config.launch.nvidia_work_graphs = true;
-    config.launch.nvidia_mega_geometry = true;
-    config.launch.nvidia_omm_dmm = true;
-    config.launch.nvidia_ser = true;
-    config.launch.nvidia_direct_queue_pso = true;
-    config.launch.nvidia_drs_auto_tuning = true;
-    config.launch.nvidia_fast_clear_depth_bounds = true;
-    config.launch.nvidia_async_priority = true;
-    config.launch.nvidia_virtual_memory_aliasing = true;
-    config.launch.nvidia_vrs_tier2 = true;
-    config.launch.nvidia_aftermath_diagnostics = true;
-    config.launch.nvidia_deep_dvc = true;
-    config.launch.nvidia_deep_dvc_intensity = 65;
     config.launch.console = "series-x".into();
     config.save(base).unwrap();
     let reloaded = Config::load(base).unwrap();
@@ -252,7 +180,6 @@ fn vendor_toggles_console_profiles_and_ps5_pro_detail_persist_on_disk() {
     assert_eq!(reloaded.library, config.library);
     let json: Value = serde_json::from_str(&fs::read_to_string(base.join("launcher-config.json")).unwrap()).unwrap();
     assert_eq!(json["launch"]["console"], "series-x");
-    assert_eq!(json["launch"]["nvidiaRtxIo"], true);
     assert_eq!(json["launch"]["amdRgdCrashDiagnostics"], true);
 
     config.launch.console = "series-s".into();

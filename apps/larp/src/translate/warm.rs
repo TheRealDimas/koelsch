@@ -279,7 +279,7 @@ pub fn warm(
     let cache_dir = cfg.cache_subdir("shaders")?;
     // cfg is already scoped by TitleId + executable hash.
     let settings = cfg.data_dir.join("settings.ini");
-    larp_hle::settings::prepare_screen_effects(&settings);
+    larp_hle::settings::prepare_options(&settings);
     larp_hle::modules::d3d12x::use_shader_cache(cache_dir.clone());
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // Select the same hardware host/device limits and translation settings as

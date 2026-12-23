@@ -10,8 +10,8 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 
-const VERSION: &str = "0.1.5";
-const TABS: [&str; 6] = ["Graphics", "Display", "Controls", "Key bindings", "Advanced", "NVIDIA RTX"];
+const VERSION: &str = "0.1.6";
+const TABS: [&str; 5] = ["Graphics", "Display", "Controls", "Key bindings", "Advanced"];
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     save("progress-warning", compiling.draw(&theme, scale, 1280.0))?;
 
     let mut perf = PerfView {
-        version: "0.1.5".into(),
+        version: "0.1.6".into(),
         fps: Some(62.0),
         frames_ms: frames(480, &[
             (68, &[41.7]), (222, &[32.4, 35.1, 38.5, 39.2, 38.0, 35.2, 32.0]), (368, &[36.6]),
@@ -354,16 +354,6 @@ fn settings(tab: usize) -> SettingsView {
                 step("Mirrors", "2", 2, 4),
             ],
             "Smooths jagged edges by blending several frames.", "Now", "1",
-        ),
-        "NVIDIA RTX" => (
-            vec![
-                group("NVIDIA RTX"),
-                setting("Neural texture compression", Switch(false)),
-                setting("RTX IO", Switch(false)),
-                step("Async queue priority", "Default (launcher)", 0, 3),
-                setting("Aftermath diagnostics", Switch(false)),
-            ],
-            "Switches the layer applies at the next start.", "Next start", "Default (launcher)",
         ),
         _ => unreachable!(),
     };

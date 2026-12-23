@@ -35,7 +35,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, NvidiaSwitch, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
+use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 #[cfg(test)]
 pub(crate) use menu::first_binding_row;
@@ -64,8 +64,8 @@ struct Opt {
     /// them (read at its first apply for every option).
     title: Option<f64>,
     /// The environment's value, when a variable fixes the option: its text
-    /// and the number. NVIDIA RTX switches and mapped placement leave this
-    /// empty: their variable sets the default, and F10 can change them.
+    /// and the number. Mapped placement leaves this empty: its variable sets
+    /// the default, and F10 can change it.
     env: Option<(String, f64)>,
 }
 
@@ -332,22 +332,6 @@ fn env_value(s: &Setting, text: &str) -> Option<f64> {
             }
             _ => None,
         },
-        // NVIDIA RTX switches: the launcher's variable is the default when
-        // the file leaves the switch at default; an explicit F10 or file
-        // choice overrides it. Async Queue Priority is `env: None` and has
-        // its own Default step that follows `LARP_ASYNC_PRIORITY`.
-        // `LARP_AFTERMATH` is a folder path; any non-empty value asks for it.
-        Target::NvidiaSwitch(switch) => {
-            let t = text.trim();
-            if t.is_empty() {
-                None
-            } else if switch == NvidiaSwitch::AftermathDiagnostics {
-                Some(1.0)
-            } else {
-                larp_gpu::nvidia::parse(t, switch == NvidiaSwitch::RebarHeapTuning)
-                    .map(|on| if on { 1.0 } else { 0.0 })
-            }
-        }
         // `perf_alerts` is settings.ini only, like `frame_warp`: no
         // launch variable, nothing in the shader cache's key.
         Target::FirstPersonFov
@@ -382,8 +366,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     }
 }
 
-/// The launcher's default for an NVIDIA RTX switch, parsed the same way
-/// as the raw variable, without a warning for a value it does not take.
+/// The launcher's default for mapped placement, parsed the same way as
+/// the raw variable, without a warning for a value it does not take.
 fn env_default(s: &Setting) -> Option<f64> {
     let var = s.env?;
     let text = std::env::var(var).ok()?;
@@ -488,26 +472,6 @@ fn ours(def: &Setting, value: Option<f64>) {
             use larp_gpu::overlay::advisor;
             advisor::set_mode(advisor::Mode::from_setting(value));
         }
-        Target::NvidiaSwitch(switch) => {
-            use larp_gpu::nvidia::{self, Switch};
-            let on = value.map(|v| v != 0.0);
-            match switch {
-                NvidiaSwitch::RebarHeapTuning => nvidia::ask(Switch::RebarHeapTuning, on),
-                NvidiaSwitch::DrsAutoTuning => nvidia::ask(Switch::DrsAutoTuning, on),
-                NvidiaSwitch::AsyncPriority => nvidia::ask(Switch::AsyncPriority, on),
-                NvidiaSwitch::VirtualMemoryAliasing => nvidia::ask(Switch::VirtualMemoryAliasing, on),
-                NvidiaSwitch::AftermathDiagnostics => nvidia::ask(Switch::AftermathDiagnostics, on),
-                NvidiaSwitch::WorkGraphs => nvidia::ask(Switch::WorkGraphs, on),
-                NvidiaSwitch::Ser => nvidia::ask(Switch::Ser, on),
-                NvidiaSwitch::MegaGeometry => nvidia::ask(Switch::MegaGeometry, on),
-                NvidiaSwitch::OmmDmm => nvidia::ask(Switch::OmmDmm, on),
-                NvidiaSwitch::Ntc => nvidia::ask(Switch::Ntc, on),
-                NvidiaSwitch::DirectQueuePso => nvidia::ask(Switch::DirectQueuePso, on),
-                NvidiaSwitch::FastClearDepthBounds => nvidia::ask(Switch::FastClearDepthBounds, on),
-                NvidiaSwitch::VrsTier2 => nvidia::ask(Switch::VrsTier2, on),
-                NvidiaSwitch::RtxIo => nvidia::ask(Switch::RtxIo, on),
-            }
-        }
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -546,27 +510,6 @@ fn ours_status(def: &Setting) -> String {
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::PerfAlerts => larp_gpu::overlay::advisor::status(),
-        Target::NvidiaSwitch(switch) => match switch {
-            NvidiaSwitch::AftermathDiagnostics if !larp_gpu::aftermath_built() => {
-                "This build lacks the aftermath feature; the switch has no effect.".into()
-            }
-            NvidiaSwitch::WorkGraphs
-            | NvidiaSwitch::Ser
-            | NvidiaSwitch::MegaGeometry
-            | NvidiaSwitch::OmmDmm
-            | NvidiaSwitch::Ntc
-            | NvidiaSwitch::RtxIo => {
-                "Guarded hook only; the standard rendering path stays in use for this title.".into()
-            }
-            NvidiaSwitch::RebarHeapTuning
-            | NvidiaSwitch::DrsAutoTuning
-            | NvidiaSwitch::AsyncPriority
-            | NvidiaSwitch::VirtualMemoryAliasing
-            | NvidiaSwitch::AftermathDiagnostics
-            | NvidiaSwitch::DirectQueuePso
-            | NvidiaSwitch::FastClearDepthBounds
-            | NvidiaSwitch::VrsTier2 => String::new(),
-        },
         Target::StickSensitivity(_) | Target::StickCurve(_) => {
             if crate::mouselook::pad_screens_supported() {
                 String::new()
@@ -639,16 +582,25 @@ fn save_choice(
     Ok(())
 }
 
-/// Offline translation needs the same screen effects as gameplay before
-/// the first cache lookup. Do not create settings, initialize the F10 menu,
-/// or apply unrelated options when preparing shaders.
-pub fn prepare_screen_effects(path: &Path) {
+/// The title's own option, which also chooses between a program and its
+/// replacement (`larp_gpu::upscaler_bias_is_whole`). Told at the start only.
+fn note_manual_mip_bias(o: &Opt) {
+    if o.def.key == "manual_mip_bias" {
+        larp_gpu::ask_manual_mip_bias(o.written());
+    }
+}
+
+/// Offline translation needs the same shader and pipeline options as
+/// gameplay before the first cache lookup. Do not create settings,
+/// initialize the F10 menu, or apply unrelated options when preparing shaders.
+pub fn prepare_options(path: &Path) {
     let text = read_settings(path).unwrap_or_else(|e| {
         tracing::warn!(error = ?e.kind(), "settings: could not read the screen effects for shader preparation, using defaults");
         None
     });
     let file = file::File::parse(text.as_deref().unwrap_or_default());
     for o in options(path, &file) {
+        note_manual_mip_bias(&o);
         if matches!(o.def.target, Target::ScreenEffect(_)) {
             ours(o.def, o.written());
         }
@@ -691,6 +643,7 @@ pub fn load(path: PathBuf) {
             larp_gpu::frame::configure_fps(o.written().map(|v| v.round() as u32));
             note_frame_cap(o.written());
         }
+        note_manual_mip_bias(o);
     }
     larp_gpu::cardmem::observe_settings(&path, vram_choices);
     install(path, file, opts);
@@ -1018,7 +971,6 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::RainFix
-            | Target::NvidiaSwitch(_)
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::PerfAlerts => None,
@@ -1068,7 +1020,6 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::RainFix
-            | Target::NvidiaSwitch(_)
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::PerfAlerts => {}
@@ -2358,123 +2309,4 @@ mod tests {
         assert_eq!(parse(def, "0.25"), Some(Some(3)));
     }
 
-    #[test]
-    fn nvidia_f10_settings_load_into_runtime_switches_and_async_choice_overrides_env() {
-        use std::fs;
-        use larp_game::settings::NvidiaSwitch;
-        const CHILD: &str = "LARP_TEST_NVIDIA_F10";
-        let Ok(case) = std::env::var(CHILD) else {
-            for case in ["file", "env", "invalid", "default-env-on", "default-env-off"] {
-                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-                command
-                    .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
-                    .env(CHILD, case);
-                for key in [
-                    "LARP_HEAP_DIRECT",
-                    "LARP_OBJECT_DIRECT",
-                    "LARP_DRS_AUTO_TUNING",
-                    "LARP_ASYNC_PRIORITY",
-                    "LARP_ALIAS_SHARE",
-                    "LARP_ALIAS_TILED",
-                    "LARP_AFTERMATH",
-                    "LARP_NTC",
-                    "LARP_RTX_IO",
-                    "LARP_WORK_GRAPHS",
-                    "LARP_MEGA_GEOMETRY",
-                    "LARP_OMM_DMM",
-                    "LARP_SER",
-                    "LARP_DIRECT_QUEUE_PSO",
-                    "LARP_FAST_CLEAR_DEPTH_BOUNDS",
-                    "LARP_VRS_TIER2",
-                ] {
-                    command.env_remove(key);
-                }
-                if case == "env" || case == "default-env-off" {
-                    command.env("LARP_ASYNC_PRIORITY", "0");
-                } else if case == "invalid" {
-                    command.env("LARP_ASYNC_PRIORITY", "banana");
-                } else if case == "default-env-on" {
-                    command.env("LARP_ASYNC_PRIORITY", "1");
-                }
-                let output = command.output().unwrap();
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(
-                    output.status.success() && stdout.contains("1 passed;"),
-                    "{case}: {stdout}{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            return;
-        };
-        let defaults = file::default_text();
-        assert!(defaults.contains("[nvidia]\n"));
-        assert!(defaults.contains("nvidia_aftermath_diagnostics = default\n"));
-        let async_def = SETTINGS.iter().find(|s| s.key == "nvidia_async_priority").unwrap();
-        assert_eq!(async_def.env, None, "the launcher env must not lock the F10 toggle");
-        assert_eq!(async_def.target.layer_default(), Some("launcher"));
-        assert_eq!(parse(async_def, "on"), Some(Some(1)));
-        assert_eq!(parse(async_def, "off"), Some(Some(0)));
-        assert_eq!(parse(async_def, "default"), Some(None));
-        let ntc = SETTINGS.iter().find(|s| s.key == "nvidia_ntc").unwrap();
-        assert_eq!(ntc.target, Target::NvidiaSwitch(NvidiaSwitch::Ntc));
-        assert!(matches!(ntc.when, When::Start(_)));
-        assert_eq!(ntc.env, Some("LARP_NTC"));
-        assert!(ours_status(ntc).contains("Guarded hook"));
-        let rtx_io = SETTINGS.iter().find(|s| s.key == "nvidia_rtx_io").unwrap();
-        assert_eq!(rtx_io.target, Target::NvidiaSwitch(NvidiaSwitch::RtxIo));
-        assert!(matches!(rtx_io.when, When::Start(_)));
-        assert_eq!(rtx_io.env, Some("LARP_RTX_IO"));
-        assert!(ours_status(rtx_io).contains("Guarded hook"));
-        let defaults = options(Path::new("settings.ini"), &file::File::parse(""));
-        for key in ["nvidia_ntc", "nvidia_rtx_io", "nvidia_rebar_heap_tuning", "nvidia_aftermath_diagnostics"] {
-            let opt = defaults.iter().find(|o| o.def.key == key).unwrap();
-            assert!(opt.env.is_none(), "{key} must stay editable in F10");
-        }
-
-        let path = std::env::temp_dir().join(format!("larp-nvidia-f10-{}-{case}.ini", std::process::id()));
-        let async_line = if case.starts_with("default-") {
-            "nvidia_async_priority = default"
-        } else {
-            "nvidia_async_priority = on"
-        };
-        fs::write(
-            &path,
-            format!(
-                "[nvidia]\nnvidia_rebar_heap_tuning = on\nnvidia_drs_auto_tuning = on\n\
-                 {async_line}\nnvidia_virtual_memory_aliasing = on\n\
-                 nvidia_aftermath_diagnostics = on\nnvidia_ntc = on\nnvidia_rtx_io = on\n\
-                 nvidia_work_graphs = on\nnvidia_ser = on\nnvidia_mega_geometry = on\n\
-                 nvidia_omm_dmm = on\nnvidia_direct_queue_pso = on\n\
-                 nvidia_fast_clear_depth_bounds = on\nnvidia_vrs_tier2 = on\n"
-            ),
-        )
-        .unwrap();
-        load(path.clone());
-        use larp_gpu::nvidia::{async_priority_requested, configured, Switch};
-        assert_eq!(configured(Switch::RebarHeapTuning), Some(true));
-        assert_eq!(configured(Switch::DrsAutoTuning), Some(true));
-        let default_async = case.starts_with("default-");
-        assert_eq!(configured(Switch::AsyncPriority), if default_async { None } else { Some(true) });
-        assert_eq!(
-            async_priority_requested(),
-            case != "default-env-off",
-            "the file choice overrides the launcher env; default follows it"
-        );
-        assert_eq!(configured(Switch::VirtualMemoryAliasing), Some(true));
-        assert_eq!(configured(Switch::AftermathDiagnostics), Some(true));
-        for switch in [
-            Switch::Ntc,
-            Switch::RtxIo,
-            Switch::WorkGraphs,
-            Switch::Ser,
-            Switch::MegaGeometry,
-            Switch::OmmDmm,
-            Switch::DirectQueuePso,
-            Switch::FastClearDepthBounds,
-            Switch::VrsTier2,
-        ] {
-            assert_eq!(configured(switch), Some(true), "{switch:?}");
-        }
-        fs::remove_file(path).unwrap();
-    }
 }

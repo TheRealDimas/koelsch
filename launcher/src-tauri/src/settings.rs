@@ -28,7 +28,7 @@ pub struct Definition {
 }
 
 fn launcher_settings() -> impl Iterator<Item = &'static title::Setting> {
-    SETTINGS.iter().filter(|def| !def.ini_only() && !def.f10_only())
+    SETTINGS.iter().filter(|def| !def.ini_only())
 }
 
 pub fn definitions() -> Vec<Definition> {

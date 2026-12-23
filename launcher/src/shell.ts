@@ -604,7 +604,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'vendor-master': {
       const tab = triggerBtn?.dataset.vendor
-      if (tab === 'nvidia' || tab === 'amd' || tab === 'intel') {
+      if (tab === 'amd' || tab === 'intel') {
         const checked = (triggerBtn as unknown as { checked?: boolean } | undefined)?.checked
         setVendorMaster(tab, typeof checked === 'boolean' ? checked : undefined)
       }

@@ -122,26 +122,6 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
-    pub nvidia_ntc: bool,
-    pub nvidia_rtx_io: bool,
-    pub nvidia_rebar_heap_tuning: bool,
-    pub nvidia_work_graphs: bool,
-    pub nvidia_mega_geometry: bool,
-    pub nvidia_omm_dmm: bool,
-    pub nvidia_ser: bool,
-    pub nvidia_direct_queue_pso: bool,
-    pub nvidia_drs_auto_tuning: bool,
-    pub nvidia_fast_clear_depth_bounds: bool,
-    pub nvidia_async_priority: bool,
-    pub nvidia_virtual_memory_aliasing: bool,
-    pub nvidia_vrs_tier2: bool,
-    pub nvidia_aftermath_diagnostics: bool,
-    /// NVIDIA DeepDVC (Dynamic Vibrance & Contrast) through Streamline/NGX.
-    #[serde(default)]
-    pub nvidia_deep_dvc: bool,
-    /// DeepDVC intensity percent (0..100, default 50).
-    #[serde(default = "default_deepdvc_intensity")]
-    pub nvidia_deep_dvc_intensity: u8,
     pub amd_fsr_frame_gen: bool,
     #[serde(rename = "amdAntiLag2")]
     pub amd_antilag2: bool,
@@ -155,7 +135,6 @@ pub struct LaunchOptions {
     pub intel_igcl_rebar_optimization: bool,
     pub intel_xe_wave_simd_scheduling: bool,
     pub intel_vrs_tier2_execute_indirect: bool,
-    pub intel_dstorage_xe_decompression: bool,
     /// Dedicated AMD Ryzen X3D / CCD affinity pinning in the runtime.
     pub amd_x3d_pinning: bool,
     /// AMD Zen 4/5 runtime-dispatched AVX-512 fast paths.
@@ -176,31 +155,7 @@ fn default_handheld_profile() -> String {
     "balanced".into()
 }
 
-fn default_deepdvc_intensity() -> u8 {
-    50
-}
-
 impl LaunchOptions {
-    /// Clears every NVIDIA RTX switch for one non-NVIDIA launch.
-    pub(crate) fn clear_nvidia(&mut self) {
-        self.nvidia_ntc = false;
-        self.nvidia_rtx_io = false;
-        self.nvidia_rebar_heap_tuning = false;
-        self.nvidia_work_graphs = false;
-        self.nvidia_mega_geometry = false;
-        self.nvidia_omm_dmm = false;
-        self.nvidia_ser = false;
-        self.nvidia_direct_queue_pso = false;
-        self.nvidia_drs_auto_tuning = false;
-        self.nvidia_fast_clear_depth_bounds = false;
-        self.nvidia_async_priority = false;
-        self.nvidia_virtual_memory_aliasing = false;
-        self.nvidia_vrs_tier2 = false;
-        self.nvidia_aftermath_diagnostics = false;
-        self.nvidia_deep_dvc = false;
-        self.nvidia_deep_dvc_intensity = default_deepdvc_intensity();
-    }
-
     /// Clears every AMD Radeon switch for one non-AMD launch.
     pub(crate) fn clear_amd(&mut self) {
         self.amd_fsr_frame_gen = false;
@@ -219,7 +174,6 @@ impl LaunchOptions {
         self.intel_igcl_rebar_optimization = false;
         self.intel_xe_wave_simd_scheduling = false;
         self.intel_vrs_tier2_execute_indirect = false;
-        self.intel_dstorage_xe_decompression = false;
     }
 
     /// Strips machine- and user-local fields (DLL path, DLC entitlements,
@@ -303,22 +257,6 @@ impl Default for LaunchOptions {
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
-            nvidia_ntc: false,
-            nvidia_rtx_io: false,
-            nvidia_rebar_heap_tuning: false,
-            nvidia_work_graphs: false,
-            nvidia_mega_geometry: false,
-            nvidia_omm_dmm: false,
-            nvidia_ser: false,
-            nvidia_direct_queue_pso: false,
-            nvidia_drs_auto_tuning: false,
-            nvidia_fast_clear_depth_bounds: false,
-            nvidia_async_priority: false,
-            nvidia_virtual_memory_aliasing: false,
-            nvidia_vrs_tier2: false,
-            nvidia_aftermath_diagnostics: false,
-            nvidia_deep_dvc: false,
-            nvidia_deep_dvc_intensity: default_deepdvc_intensity(),
             amd_fsr_frame_gen: false,
             amd_antilag2: false,
             amd_ray_denoiser_vrs: false,
@@ -331,7 +269,6 @@ impl Default for LaunchOptions {
             intel_igcl_rebar_optimization: false,
             intel_xe_wave_simd_scheduling: false,
             intel_vrs_tier2_execute_indirect: false,
-            intel_dstorage_xe_decompression: false,
             amd_x3d_pinning: false,
             amd_zen_avx512: false,
             intel_hybrid_isolation: false,

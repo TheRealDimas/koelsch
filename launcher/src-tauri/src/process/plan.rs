@@ -73,9 +73,6 @@ pub(super) fn append_action_args(
         }
         Kind::Profile => {
             child.arg("nvprofile");
-            if config.launch.nvidia_drs_auto_tuning {
-                child.arg("--drs-auto-tune");
-            }
         }
     }
 }
@@ -105,7 +102,6 @@ pub(super) fn configure_for_vendor(
         config.launch.use_mfg_unlocker = false;
         config.launch.dlss_int8 = "off".into();
         config.launch.dlss_preset = DEFAULT.into();
-        config.launch.clear_nvidia();
     }
     if vendor_id != Some(0x1002) {
         config.launch.clear_amd();

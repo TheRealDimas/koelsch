@@ -7,10 +7,8 @@ Directory containing koelsch.exe. Defaults to the parent of the scripts director
 Runtimes to install as an array or comma-separated list.
 Defaults to D3D12, DLSS, Streamline, MFG, FSR, XeSS, and SDL3.
 Use DLSSRR, DLSSLATEWARP, and DLSSINT8 to install the optional DLSS runtimes.
-Use NTC, RTXIO, AFTERMATH, and NVAPI to install the optional NVIDIA RTX runtimes.
 Use IGCL to verify the Intel graphics driver ControlLib.dll and install Agility D3D12Core.dll.
 Use AMDFIDELITYFX, AMDANTILAG2, and AMDAGS to install the optional AMD Radeon runtimes.
-NVAPI checks the driver's nvapi64.dll and installs Agility D3D12Core.dll.
 IGCL checks the Intel driver's ControlLib.dll and installs Agility D3D12Core.dll.
 .EXAMPLE
 .\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,SDL3
@@ -24,7 +22,7 @@ param(
     [string]$Destination,
     [ArgumentCompleter({
         param($command, $parameter, $word)
-        'D3D12', 'DLSS', 'DLSSRR', 'DLSSLATEWARP', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'AMDFIDELITYFX', 'AMDANTILAG2', 'AMDAGS', 'XeSS', 'SDL3', 'NTC', 'RTXIO', 'AFTERMATH', 'NVAPI', 'IGCL' -like "$word*"
+        'D3D12', 'DLSS', 'DLSSRR', 'DLSSLATEWARP', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'AMDFIDELITYFX', 'AMDANTILAG2', 'AMDAGS', 'XeSS', 'SDL3', 'IGCL' -like "$word*"
     })]
     [string[]]$Components = @('D3D12', 'DLSS', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3'),
     [switch]$Help
@@ -196,41 +194,6 @@ $runtimes = @{
             (New-RuntimeFile 'sdl3-license.txt' '1C040B8271B37E5076359F8FD54240E371114112924D2DF81EF87C7D6A1DFDFD' 'LICENSE.txt')
         )
     }
-    NTC = @{
-        Label = 'NVIDIA RTX Neural Texture Compression (NTC) 0.10.1 Beta'
-        Folder = ''
-        Archive = 'https://github.com/NVIDIA-RTX/RTXNTC/releases/download/v0.10.1-beta/RTXNTC_windows_x64_v0.10.1b.zip'
-        ArchiveSha256 = 'CE87104DF62184FD035B4B56FE6FFEA870FAF82DA86295EC5EE6B1909AED9EED'
-        Files = @(
-            (New-RuntimeFile 'rtx_ntc.dll' '52FFC8A52966F2DDAC32AAE8FACC6D70AA06852524C588B93275C84ACC81189E' 'bin/windows-x64/libntc.dll')
-            (New-RuntimeFile 'ntc-license.txt' '6E0EC32206E3036644A5832442755149C44446934B2F58271104AF1A962AE61F' 'LICENSE.txt')
-            (New-RuntimeFile 'ntc-third-party-licenses.txt' 'C78D6EA2F3154705EBC84246C9EB0C419BCB362B256F4381CBD37E5B5ED1DCDE' 'ThirdPartyLicenses.txt')
-        )
-    }
-    RTXIO = @{
-        Label = 'NVIDIA RTX IO (DirectStorage 1.4.0)'
-        Folder = ''
-        Signer = 'Microsoft Corporation'
-        Archive = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.directstorage/1.4.0/microsoft.direct3d.directstorage.1.4.0.nupkg'
-        ArchiveSha256 = '0838E7F71B14ACFBD1AC7ECC5E943F6C95E4F4E679E8A67F8FF6E7C102414321'
-        Files = @(
-            (New-RuntimeFile 'dstorage.dll' '7F8D110FFF4AABA15BA50135DAF0584FAA098942DC24F5853ABFC66BD617E19D' 'native/bin/x64/dstorage.dll')
-            (New-RuntimeFile 'dstoragecore.dll' '7A5D3C9B5DEE9AC9AC10AF6761F5BB46B498F57C45B87BFA50AAF95210490CD8' 'native/bin/x64/dstoragecore.dll')
-            (New-RuntimeFile 'rtxio-license.txt' 'BB689ACFF3C600D66216DAB91DFCEC34016CB0B7DFFD7A19BD8B761DF7932803' 'LICENSE.txt')
-            (New-RuntimeFile 'rtxio-notices.txt' 'F4FA68F4AC01BC7EC29C589FB819225F0C360F710EE53D6066C356F2B18CDD90' 'NOTICES.txt')
-        )
-    }
-    AFTERMATH = @{
-        Label = 'NVIDIA Nsight Aftermath SDK 2026.3'
-        Folder = ''
-        Signer = 'NVIDIA Corporation'
-        Archive = 'https://developer.nvidia.com/downloads/assets/tools/secure/nsight-aftermath-sdk/2026_3_0/windows_x64/NVIDIA_Nsight_Aftermath_SDK_2026.3.0.26197-windows_x64.zip'
-        ArchiveSha256 = 'E38136A60110199559B7365D3EA4EC0CB5588DC2B0F593877D864E0299659A3F'
-        Files = @(
-            (New-RuntimeFile 'GFSDK_Aftermath_Lib.x64.dll' 'E119D214ECBC8ABBBE9F3DC4990A77B999E4FD268071E0A1145C25E487CC0DD7' 'lib/x64/GFSDK_Aftermath_Lib.x64.dll')
-            (New-RuntimeFile 'aftermath-license.txt' '606B69FB994B63E2122711694CDE23A656BF861A8A27C2BAB42ACF5897230D4B' 'LICENSE')
-        )
-    }
     IGCL = @{
         Label = 'Intel Graphics Control Library (IGCL) & D3D12 Extensions'
         Folder = ''
@@ -238,17 +201,6 @@ $runtimes = @{
         ArchiveSha256 = '70489669C2BBEAF318B62D72B0AC3E753D521387BFC848C9763791C4E920BFCC'
         SystemFiles = @('ControlLib.dll')
         DriverName = 'Intel graphics'
-        Files = @(
-            (New-RuntimeFile 'D3D12/D3D12Core.dll' '70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0' 'build/native/bin/x64/D3D12Core.dll')
-            (New-RuntimeFile 'D3D12/LICENSE.txt' 'C30B054818F141F016901BBB6260069BED3BDB0EE30BBAD52F389258EC1A50AF' 'LICENSE.txt')
-        )
-    }
-    NVAPI = @{
-        Label = 'NVAPI & D3D12 Ultimate Runtime Extensions'
-        Folder = ''
-        Archive = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg'
-        ArchiveSha256 = '70489669C2BBEAF318B62D72B0AC3E753D521387BFC848C9763791C4E920BFCC'
-        SystemFiles = @('nvapi64.dll')
         Files = @(
             (New-RuntimeFile 'D3D12/D3D12Core.dll' '70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0' 'build/native/bin/x64/D3D12Core.dll')
             (New-RuntimeFile 'D3D12/LICENSE.txt' 'C30B054818F141F016901BBB6260069BED3BDB0EE30BBAD52F389258EC1A50AF' 'LICENSE.txt')
@@ -326,7 +278,7 @@ try {
             foreach ($name in $runtime.SystemFiles) {
                 $systemFile = Join-Path (Join-Path $env:SystemRoot 'System32') $name
                 if (-not (Test-Path -LiteralPath $systemFile -PathType Leaf)) {
-                    $driver = if ($runtime.DriverName) { $runtime.DriverName } else { 'NVIDIA' }
+                    $driver = if ($runtime.DriverName) { $runtime.DriverName } else { 'graphics' }
                     throw "$name is provided by the $driver driver. Install or update the $driver driver first."
                 }
             }

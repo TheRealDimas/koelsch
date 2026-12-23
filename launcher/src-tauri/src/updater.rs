@@ -21,7 +21,7 @@ mod history;
 mod install;
 pub use history::previous_releases;
 
-pub const REPO: &str = "TheRealDimas/koelsch";
+pub const REPO: &str = "undrrtd-dev/koelsch";
 
 /// Read the release stamp without executing the configured runtime.
 pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
@@ -1538,12 +1538,12 @@ mod tests {
     #[test]
     fn allowed_github_hosts_rejects_untrusted_urls() {
         assert!(allowed_update_url(
-            "https://github.com/TheRealDimas/koelsch/releases/download/v0.2.0/koelsch-win64.zip"
+            "https://github.com/undrrtd-dev/koelsch/releases/download/v0.2.0/koelsch-win64.zip"
         ));
         assert!(allowed_update_url(
             "https://objects.githubusercontent.com/abc/koelsch-win64.zip"
         ));
-        assert!(!allowed_update_url("http://github.com/TheRealDimas/koelsch"));
+        assert!(!allowed_update_url("http://github.com/undrrtd-dev/koelsch"));
         assert!(!allowed_update_url(
             "https://git.gtahub.st/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
         ));

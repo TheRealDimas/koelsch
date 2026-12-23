@@ -40,7 +40,7 @@ Game files, saves, caches and logs stay outside the repository. The runtime refu
 
 Set these before starting the launcher or `koelsch.exe` unless the launcher provides a matching control. Restart the game after changing one.
 
-NVIDIA RTX switches are also in the in-game **F10** menu and in `settings.ini`. An explicit F10 or file choice overrides the matching `LARP_*` variable on later starts; leave it at `default` to follow the variable again. The same applies to `mapped_placement`, which is also in the launcher's **Quality & World** section.
+`mapped_placement` is in the in-game **F10** menu, in `settings.ini` and in the launcher's **Quality & World** section. An explicit F10 or file choice overrides `LARP_PLACE_MOVE` on later starts; leave it at `default` to follow the variable again.
 
 ### Paths and tools
 
@@ -106,12 +106,8 @@ NVIDIA RTX switches are also in the in-game **F10** menu and in `settings.ini`. 
 | `LARP_RR_PREWARM_SR=0` | Skip early creation of the fallback upscaler on high-memory GPUs |
 | `LARP_DLSS_KEEP_SR=1` | Keep Super Resolution resident alongside Ray Reconstruction on all GPUs. By default GPUs under 10 GiB DXGI budget release idle Super Resolution after 3 s of clean Ray Reconstruction; set `=0` to always release |
 | `LARP_D3D12_DRED=hw` | Hardware breadcrumbs on supported devices for GPU crash details |
-| `LARP_AFTERMATH` | Dump folder for Nsight Aftermath `.nv-gpudmp` dumps; enables the F10 NVIDIA RTX switch with this folder when the file is at default |
+| `LARP_AFTERMATH` | Folder for GPU crash dumps when the runtime is built with the `aftermath` feature |
 | `LARP_AMD_GLASS_PREPASS=0` | Disable the car glass shader prepass on other Radeon cards |
-| `LARP_DEEPDVC=1` | Enable NVIDIA DeepDVC when the Streamline plugin is present |
-| `LARP_DEEPDVC_INTENSITY` | DeepDVC intensity from 0 to 100% |
-| `LARP_RTXMU=0` | Disable NVIDIA RTXMU BLAS slab packing |
-| `LARP_NVTX=0` | Disable optional NVTX markers |
 | `LARP_VIEW_LIMIT` | Developer switch: translate as on a host whose view heap is capped at the given null slot |
 
 ### Frame Warp

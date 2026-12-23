@@ -68,19 +68,9 @@ const NEEDED: u32 = 0x4000_0000;
 /// ([`CACHE_SIZE`]), tried next if this id is unknown too.
 const PS_SHADERDISKCACHE_MAX_SIZE: u32 = 0x0026_3603;
 
-/// DRS settings written when `LARP_DRS_AUTO_TUNING=1`: an unlimited shader
-/// cache and Low Latency Mode "On" (one pre-rendered frame, ULL enabled off).
+/// Standard Shader Cache Size fallback value: an unlimited cache.
 const CACHE_SIZE: u32 = 0x00AC_8497;
 const UNLIMITED: u32 = 0xFFFF_FFFF;
-const PRERENDER_LIMIT: u32 = 0x007B_A09E;
-const ULL_MODE: u32 = 0x0005_F543;
-const ULL_ENABLE: u32 = 0x1083_5000;
-const TUNING: [(u32, u32); 4] = [
-    (CACHE_SIZE, UNLIMITED),
-    (PRERENDER_LIMIT, 1),
-    (ULL_MODE, 1),
-    (ULL_ENABLE, 0),
-];
 
 /// The profile a program with none is put into.
 const PROFILE: &str = "larp";
@@ -172,14 +162,6 @@ impl Drop for Session<'_> {
     }
 }
 
-/// One DRS auto-tuning setting that was unset or held another value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tuned {
-    pub id: u32,
-    pub before: Option<u32>,
-    pub now: u32,
-}
-
 /// The fallback used when the driver does not expose the shader heap setting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fallback {
@@ -196,8 +178,6 @@ pub struct Done {
     /// The shader heap setting's value in the profile before, and now.
     pub before: u32,
     pub now: u32,
-    /// Auto-tuning settings written with this call.
-    pub tuned: Vec<Tuned>,
     /// Set when [`SETTING`] was unavailable and a fallback was applied.
     pub fallback: Option<Fallback>,
 }
@@ -299,30 +279,6 @@ fn ok(status: i32, call: &str) -> Result<(), Refused> {
     if status == 0 { Ok(()) } else { Err(Refused { why: format!("{call}: status {status}"), status }) }
 }
 
-fn auto_tune_enabled(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        let value = value.trim();
-        value == "1"
-            || value.eq_ignore_ascii_case("on")
-            || value.eq_ignore_ascii_case("true")
-            || value.eq_ignore_ascii_case("yes")
-    })
-}
-
-fn auto_tune_from_env() -> bool {
-    auto_tune_enabled(std::env::var("LARP_DRS_AUTO_TUNING").ok().as_deref())
-}
-
-/// The F10/file choice wins; else the environment's setting when recognized.
-/// Only called for an NVIDIA adapter (before the host device is made).
-fn auto_tune_requested() -> bool {
-    crate::nvidia::choice(
-        crate::nvidia::configured(crate::nvidia::Switch::DrsAutoTuning),
-        crate::nvidia::env_value("LARP_DRS_AUTO_TUNING", false),
-    )
-    .unwrap_or(false)
-}
-
 fn get_dword(api: &Api, session: &Session<'_>, profile: Handle, id: u32) -> Result<Option<u32>, Refused> {
     let mut setting = zeroed::<Setting>();
     setting.version = crate::reflex::version::<Setting>();
@@ -352,14 +308,13 @@ fn raised_heap(before: u32) -> u32 {
 }
 
 /// Gives the setting of this program's profile (the module's comment) a
-/// heap of at least [`NEEDED`], through `api`; with `auto_tune` also writes
-/// [`TUNING`].
-fn write(api: &Api, auto_tune: bool) -> Result<Done, Refused> {
+/// heap of at least [`NEEDED`], through `api`.
+fn write(api: &Api) -> Result<Done, Refused> {
     let cache = user_cache_dir();
-    write_with(api, auto_tune, cache.as_deref())
+    write_with(api, cache.as_deref())
 }
 
-fn write_with(api: &Api, auto_tune: bool, user_cache: Option<&Path>) -> Result<Done, Refused> {
+fn write_with(api: &Api, user_cache: Option<&Path>) -> Result<Done, Refused> {
     let path = std::env::current_exe().map_err(|e| format!("the program's path: {e}"))?;
     let file = path.file_name().and_then(|n| n.to_str()).ok_or("the program's file name is not text")?;
     let mut full = path.to_str().and_then(text).ok_or("the program's path does not fit an NVAPI string")?;
@@ -423,33 +378,11 @@ fn write_with(api: &Api, auto_tune: bool, user_cache: Option<&Path>) -> Result<D
             }
         },
     };
-    let mut tuned = Vec::new();
-    if auto_tune {
-        for &(id, value) in &TUNING {
-            let before = get_dword(api, &session, profile, id)?;
-            if before == Some(value) {
-                continue;
-            }
-            match set_dword(api, &session, profile, id, value) {
-                Ok(()) => {
-                    tuned.push(Tuned { id, before, now: value });
-                    changed = true;
-                }
-                Err(e) if e.status == SETTING_NOT_FOUND => {
-                    tracing::debug!(
-                        setting = format_args!("{id:#010x}"),
-                        "NVIDIA driver profile: a DRS auto-tuning setting is not exposed by this driver"
-                    );
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    }
     if changed {
         // SAFETY: the session.
         ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings")?;
     }
-    Ok(Done { added, before, now, tuned, fallback })
+    Ok(Done { added, before, now, fallback })
 }
 
 /// Applies [`SETTING`], or `None` when the installed driver does not expose
@@ -565,13 +498,8 @@ pub enum Outcome {
 }
 
 /// Gives this program's profile a shader heap of at least [`NEEDED`] (the
-/// module's comment), saying what was found or done. `LARP_DRS_AUTO_TUNING=1`
-/// also writes [`TUNING`].
+/// module's comment), saying what was found or done.
 pub fn ensure() -> Outcome {
-    ensure_with(auto_tune_requested())
-}
-
-fn ensure_with(auto_tune: bool) -> Outcome {
     // GPU unit tests can create a real host. Keep the test executable out
     // of the driver's settings database (hodenbaer #1496, 15fe5a33).
     if cfg!(test) {
@@ -584,8 +512,8 @@ fn ensure_with(auto_tune: bool) -> Outcome {
         Ok(api) => api,
         Err(why) => return Outcome::NotHere(why),
     };
-    match write(&api, auto_tune) {
-        Ok(done) if done.fallback.is_none() && !done.added && done.before == done.now && done.tuned.is_empty() => {
+    match write(&api) {
+        Ok(done) if done.fallback.is_none() && !done.added && done.before == done.now => {
             Outcome::Set(done.now)
         }
         Ok(done) => Outcome::Written(done),
@@ -604,25 +532,6 @@ fn shader_heap_is_a_size_and_a_larger_heap_is_kept() {
 }
 
 #[test]
-fn auto_tuning_uses_unlimited_cache_and_low_latency_on() {
-    assert_eq!(
-        TUNING,
-        [
-            (0x00AC_8497, u32::MAX),
-            (0x007B_A09E, 1),
-            (0x0005_F543, 1),
-            (0x1083_5000, 0),
-        ]
-    );
-    for on in ["1", " on ", "TRUE", "yes"] {
-        assert!(auto_tune_enabled(Some(on)), "{on}");
-    }
-    for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no")] {
-        assert!(!auto_tune_enabled(off), "{off:?}");
-    }
-}
-
-#[test]
 fn gpu_tests_leave_the_driver_profile_alone() {
     assert!(matches!(ensure(), Outcome::NotHere(why) if why == "driver profile changes disabled in GPU tests"));
 }
@@ -637,7 +546,7 @@ pub(crate) fn apply() {
         Outcome::Set(now) => {
             tracing::info!(%setting, value = format_args!("{now:#010x}"), "NVIDIA driver profile: the shader heap setting is set");
         }
-        Outcome::Written(Done { added, before, now, tuned, fallback }) => {
+        Outcome::Written(Done { added, before, now, fallback }) => {
             match fallback {
                 Some(Fallback::ShaderCacheSize { id, before: cache_before, now: cache_now }) => tracing::warn!(
                     %setting,
@@ -665,14 +574,6 @@ pub(crate) fn apply() {
                      the profile before this, the next start has it for certain"
                 ),
             }
-            if !tuned.is_empty() {
-                let list = tuned
-                    .iter()
-                    .map(|t| format!("{:#010x} -> {:#010x}", t.id, t.now))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                tracing::info!(settings = %list, "NVIDIA driver profile: DRS auto-tuning settings written");
-            }
         }
         Outcome::Refused { why, needs_administrator: true } => tracing::warn!(
             %setting,
@@ -697,32 +598,19 @@ pub(crate) fn apply() {
 /// write needs administrator rights, 3 nothing to do here (no NVIDIA
 /// driver settings).
 pub fn command() -> i32 {
-    command_with(false)
-}
-
-/// `larp nvprofile --drs-auto-tune`: like [`command`], and also writes the
-/// DRS auto-tuning settings when `drs_auto_tune` or the environment asks.
-pub fn command_with(drs_auto_tune: bool) -> i32 {
-    let auto_tune = drs_auto_tune || auto_tune_from_env();
     let path = std::env::current_exe().map_or_else(|_| "this program".to_owned(), |p| p.display().to_string());
-    match ensure_with(auto_tune) {
+    match ensure() {
         Outcome::NotHere(why) => {
             println!("NVIDIA driver profile: nothing to set here ({why})");
             3
         }
         Outcome::Set(now) => {
-            if auto_tune {
-                println!(
-                    "NVIDIA driver profile: the shader heap and DRS auto-tuning settings are set for {path} ({SETTING:#010x} = {now:#010x})"
-                );
-            } else {
-                println!(
-                    "NVIDIA driver profile: the shader heap setting is set for {path} ({SETTING:#010x} = {now:#010x})"
-                );
-            }
+            println!(
+                "NVIDIA driver profile: the shader heap setting is set for {path} ({SETTING:#010x} = {now:#010x})"
+            );
             0
         }
-        Outcome::Written(Done { added, before, now, tuned, fallback }) => {
+        Outcome::Written(Done { added, before, now, fallback }) => {
             let profile = if added { format!(" in profile \"{PROFILE}\", the program added to it") } else { String::new() };
             match fallback {
                 Some(Fallback::ShaderCacheSize { id, before: cache_before, now: cache_now }) => {
@@ -742,13 +630,6 @@ pub fn command_with(drs_auto_tune: bool) -> i32 {
                     "NVIDIA driver profile: the shader heap setting written for {path}{profile} ({SETTING:#010x}: \
                      {before:#010x} -> {now:#010x})"
                 ),
-            }
-            for t in tuned {
-                let before = t.before.map_or_else(|| "unset".to_owned(), |v| format!("{v:#010x}"));
-                println!(
-                    "NVIDIA driver profile: DRS auto-tuning {:#010x}: {before} -> {:#010x}",
-                    t.id, t.now
-                );
             }
             0
         }
@@ -881,7 +762,7 @@ mod fallback_tests {
     fn missing_shader_heap_falls_back_to_standard_shader_cache_size() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset(supported(&[PS_SHADERDISKCACHE_MAX_SIZE]));
-        let done = write_with(&api(), false, None).unwrap();
+        let done = write_with(&api(), None).unwrap();
         assert_eq!(
             done.fallback,
             Some(Fallback::ShaderCacheSize {
@@ -907,7 +788,7 @@ mod fallback_tests {
             values: HashMap::from([(SETTING, 0), (CACHE_SIZE, 0)]),
             ..Fake::default()
         });
-        let done = write_with(&api(), false, None).unwrap();
+        let done = write_with(&api(), None).unwrap();
         assert_eq!(
             done.fallback,
             Some(Fallback::ShaderCacheSize {
@@ -926,7 +807,7 @@ mod fallback_tests {
     fn missing_alias_falls_back_to_the_official_cache_size_id() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset(supported(&[CACHE_SIZE]));
-        let done = write_with(&api(), false, None).unwrap();
+        let done = write_with(&api(), None).unwrap();
         assert_eq!(
             done.fallback,
             Some(Fallback::ShaderCacheSize { id: CACHE_SIZE, before: Some(0), now: UNLIMITED })
@@ -946,7 +827,7 @@ mod fallback_tests {
         std::fs::write(root.join("one.nvph"), b"one").unwrap();
         std::fs::write(root.join("two.bin"), b"two").unwrap();
         std::fs::write(root.join("keep").join("nested.nvph"), b"nested").unwrap();
-        let done = write_with(&api(), false, Some(&root)).unwrap();
+        let done = write_with(&api(), Some(&root)).unwrap();
         assert_eq!(
             done.fallback,
             Some(Fallback::UserCache { path: root.display().to_string(), removed: 2 })
@@ -958,7 +839,7 @@ mod fallback_tests {
         assert!(!fake.saved, "nothing was written to the driver profile");
         // A later launch keeps newly prewarmed entries: the cleanup is one-time.
         std::fs::write(root.join("three.nvph"), b"three").unwrap();
-        let again = write_with(&api(), false, Some(&root)).unwrap();
+        let again = write_with(&api(), Some(&root)).unwrap();
         assert_eq!(
             again.fallback,
             Some(Fallback::UserCache { path: root.display().to_string(), removed: 0 })
@@ -976,7 +857,7 @@ mod fallback_tests {
     fn existing_shader_heap_is_still_used_when_exposed() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset(Fake { primary: true, ..Fake::default() });
-        let done = write_with(&api(), false, None).unwrap();
+        let done = write_with(&api(), None).unwrap();
         assert_eq!(done.fallback, None);
         assert_eq!((done.before, done.now), (0, NEEDED));
         let fake = take();
@@ -988,7 +869,7 @@ mod fallback_tests {
             values: HashMap::from([(SETTING, 0x8000_0000)]),
             ..Fake::default()
         });
-        let done = write_with(&api(), false, None).unwrap();
+        let done = write_with(&api(), None).unwrap();
         assert_eq!(done.fallback, None);
         assert_eq!((done.before, done.now), (0x8000_0000, 0x8000_0000));
         let fake = take();
@@ -1004,7 +885,7 @@ mod fallback_tests {
             values: HashMap::from([(PS_SHADERDISKCACHE_MAX_SIZE, UNLIMITED)]),
             ..Fake::default()
         });
-        let done = write_with(&api(), false, None).unwrap();
+        let done = write_with(&api(), None).unwrap();
         assert_eq!(
             done.fallback,
             Some(Fallback::ShaderCacheSize {

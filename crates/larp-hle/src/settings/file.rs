@@ -33,7 +33,6 @@ fn entry(line: &str) -> Option<(&str, &str)> {
 pub(super) fn section(page: Page) -> &'static str {
     match page {
         Page::Picture => "picture",
-        Page::Nvidia => "nvidia",
         Page::Untested => "untested",
     }
 }
@@ -160,18 +159,15 @@ pub(super) fn default_text() -> String {
 ; `default` leaves the title's own value (the layer's, for one of the layer's options): with every key at
 ; default this file changes nothing. The menu over the game (F10) shows the same options and writes
 ; each change here at once, keeping these comments. An environment variable that sets the same thing
-; (each option's comment names it) wins over this file, except NVIDIA RTX switches and mapped
-; placement where it sets the default and an explicit choice wins. Unknown keys and values not
+; (each option's comment names it) wins over this file, except mapped placement where it sets the
+; default and an explicit choice wins. Unknown keys and values not
 ; listed are reported in the log and ignored.
 ",
     );
-    for page in [Page::Picture, Page::Nvidia, Page::Untested] {
+    for page in [Page::Picture, Page::Untested] {
         out.push('\n');
         match page {
             Page::Picture => out.push_str("; Settings whose effect was read in the title's code.\n"),
-            Page::Nvidia => out.push_str(
-                "; NVIDIA RTX: switches the layer applies at the next start (F10: NVIDIA RTX).\n",
-            ),
             Page::Untested => out.push_str(
                 "; Untested: settings the title reads whose effect on this host is not known. Quality levels:\n\
                  ; low, medium, high, ultra.\n",

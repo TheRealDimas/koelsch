@@ -130,7 +130,7 @@ function isAmdGpu(): boolean {
 
 /** Highlight the vendor tab that matches the detected GPU, without disabling the other tabs. */
 function matchesVendorTab(tab: string): boolean {
-  return (tab === 'nvidia' && isNvidiaGpu()) || (tab === 'amd' && isAmdGpu()) || (tab === 'intel' && isIntelGpu())
+  return (tab === 'amd' && isAmdGpu()) || (tab === 'intel' && isIntelGpu())
 }
 
 function selectedRuntimes() {

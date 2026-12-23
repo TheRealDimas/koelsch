@@ -59,8 +59,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Acquire, Ordering::Relaxed, Orderin
 /// size from address 0.
 const SPAN: usize = 64 << 10;
 
-/// Opt-in CPU-mapped card memory (`LARP_HEAP_DIRECT=1|on|true|auto`, and
-/// the F10/file `nvidia_rebar_heap_tuning` switch;
+/// Opt-in CPU-mapped card memory (`LARP_HEAP_DIRECT=1|on|true|auto`;
 /// adapted from VGLALALA/vodka-rdna#79, @ddxsuperman). Defaults off because
 /// the parallel `written_sharded` path measured higher mean/1%-low FPS and
 /// lower P95/P99 latency on 6C/12T CPU-bound city runs. Read once.
@@ -68,31 +67,18 @@ pub(crate) fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         direct_requested(
-            crate::nvidia::env_value("LARP_HEAP_DIRECT", true),
-            crate::nvidia::active(crate::nvidia::Switch::RebarHeapTuning),
+            crate::env_bool("LARP_HEAP_DIRECT"),
             crate::amd::ags_depth_bounds_sam_enabled(),
             crate::intel::rebar_heap_tuning(),
         )
     })
 }
 
-/// NVIDIA's ReBAR switch (F10/file choice, else the raw `LARP_HEAP_DIRECT`
-/// default) wins; else AMD's launcher SAM switch or Intel's IGCL ReBAR heap
-/// switch asks for CPU-mapped card memory (only used where the device reports
-/// `GPUUploadHeapSupported`).
-fn direct_requested(env: Option<bool>, nvidia_active: Option<bool>, amd_sam: bool, intel_rebar: bool) -> bool {
-    crate::nvidia::choice(nvidia_active, env).unwrap_or(amd_sam || intel_rebar)
-}
-
-#[cfg(test)]
-fn requested(value: Option<&str>) -> bool {
-    value.is_some_and(|v| {
-        let v = v.trim();
-        v == "1"
-            || v.eq_ignore_ascii_case("auto")
-            || v.eq_ignore_ascii_case("on")
-            || v.eq_ignore_ascii_case("true")
-    })
+/// The raw `LARP_HEAP_DIRECT` default wins; else AMD's launcher SAM switch
+/// or Intel's IGCL ReBAR heap switch asks for CPU-mapped card memory (only
+/// used where the device reports `GPUUploadHeapSupported`).
+fn direct_requested(env: Option<bool>, amd_sam: bool, intel_rebar: bool) -> bool {
+    env.unwrap_or(amd_sam || intel_rebar)
 }
 
 /// Whether the fed heap may be made in CPU-mapped card memory: requires
@@ -536,13 +522,14 @@ mod tests {
 
     #[test]
     fn direct_is_opt_in_by_default() {
-        assert!(!super::requested(None));
-        for value in ["auto", "1", "on", " TRUE "] {
-            assert!(super::requested(Some(value)), "{value}");
+        assert_eq!(crate::parse_bool(None), None);
+        for value in ["auto", "1", "on", " TRUE ", "yes"] {
+            assert_eq!(crate::parse_bool(Some(value)), Some(true), "{value}");
         }
-        for value in ["0", "off", " false ", "OFF", "unknown"] {
-            assert!(!super::requested(Some(value)), "{value}");
+        for value in ["0", "off", " false ", "OFF", "no"] {
+            assert_eq!(crate::parse_bool(Some(value)), Some(false), "{value}");
         }
+        assert_eq!(crate::parse_bool(Some("unknown")), None);
     }
 
     #[test]
@@ -553,23 +540,18 @@ mod tests {
 
     #[test]
     fn intel_igcl_rebar_switch_requests_direct_heap_unless_explicitly_overridden() {
-        assert!(super::direct_requested(None, None, true, false));
-        assert!(super::direct_requested(None, None, false, true));
-        assert!(!super::direct_requested(Some(false), None, false, true));
+        assert!(super::direct_requested(None, true, false));
+        assert!(super::direct_requested(None, false, true));
+        assert!(!super::direct_requested(Some(false), false, true));
     }
 
     #[test]
     fn amd_sam_switch_requests_direct_heap_unless_explicitly_overridden() {
-        assert!(super::direct_requested(None, None, true, false));
-        assert!(super::direct_requested(None, None, false, true));
-        assert!(!super::direct_requested(None, None, false, false));
-        assert!(!super::direct_requested(Some(false), None, true, true));
-        assert!(super::direct_requested(Some(true), None, false, false));
-        assert!(super::direct_requested(None, Some(true), false, false));
-        assert!(!super::direct_requested(None, Some(false), true, false));
-        assert!(!super::direct_requested(None, Some(false), false, true));
-        assert!(!super::direct_requested(Some(true), Some(false), false, false));
-        assert!(super::direct_requested(Some(false), Some(true), false, false));
+        assert!(super::direct_requested(None, true, false));
+        assert!(super::direct_requested(None, false, true));
+        assert!(!super::direct_requested(None, false, false));
+        assert!(!super::direct_requested(Some(false), true, true));
+        assert!(super::direct_requested(Some(true), false, false));
     }
 
     #[test]

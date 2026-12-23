@@ -77,26 +77,9 @@ When a selected feature needs a missing runtime (XeSS, Neural Rendering, Frame W
 
 Each vendor tab has a **One-Click Master Optimization Switch**. It enables every supported feature with a verified runtime, skips missing optional DLLs with a link to **System -> Runtimes**, and supports atomic **Undo**. On the wrong GPU it shows a hint and stays disabled.
 
-### NVIDIA RTX
+### NVIDIA
 
-The **NVIDIA RTX** tab exposes independent switches for supported RTX cards. The same switches are in the in-game **F10** menu under **NVIDIA RTX** and save to `settings.ini`. An explicit F10 choice overrides the launcher's switch on later starts; leave a switch at default to follow the launcher again.
-
-- **RTX Neural Texture Compression (NTC):** AI texture compression to cut VRAM use and reduce pop-in (optional runtime).
-- **NVIDIA RTX IO:** GPU asset decompression through DirectStorage/GDeflate to reduce traversal stutters (optional runtime).
-- **ReBAR Heap Tuning:** maps unified memory directly into dedicated VRAM through Resizable BAR.
-- **GPU Work Graphs and NVAPI Multi-Draw Indirect:** lets the GPU schedule draw calls itself instead of using software indirect guards (requires NVAPI and D3D12 Ultimate extensions).
-- **RTX Mega Geometry:** updates complex ray-tracing meshes incrementally instead of rebuilding them every frame.
-- **Opacity Micromaps (OMM) and Displaced Micro-Meshes (DMM):** speeds up ray-traced foliage, fences and fine geometry.
-- **Shader Execution Reordering (SER):** groups divergent ray-tracing and shader threads for steadier frame times.
-- **NVAPI Direct Queue and PSO Cache Overrides:** padded copy/direct transfers and driver shader-cache overrides to reduce stutters.
-- **NVAPI Driver Settings (DRS) Auto-Tuning:** sets shader cache and low-latency driver profiles on launch.
-- **NVAPI Fast-Clear and Depth Bounds Extensions:** skips shading outside light volumes for faster night and neon scenes.
-- **NVAPI Async Compute and Copy Queue Priority:** keeps background compute from stalling presentation or causing cloth flicker.
-- **NVAPI Virtual Memory and Tiled Resource Aliasing:** shares VRAM pages across textures and buffers to reduce crashes on 8 GB cards.
-- **NVAPI Variable Rate Shading (VRS) Tier 2:** lowers shading detail in motion blur and at screen edges to raise FPS.
-- **Nsight Aftermath Crash Diagnostics:** saves lightweight `.nv-gpudmp` crash dumps on GPU hangs to locate faulty shaders (optional runtime; turn on **Aftermath Diagnostics** in F10 or set `LARP_AFTERMATH`).
-- **DLSS 5 Neural Rendering** and its resolution control.
-- **NVIDIA DeepDVC Clarity and Vibrance:** evaluates the final SDR back buffer through Streamline when the optional plugin is available; HDR10 output is left unchanged. Intensity ranges from 0 to 100% (default 50%).
+NVIDIA cards use the **Upscaling & Frame Gen** controls: DLSS (with Ray Reconstruction, DLSS 5 Neural Rendering and DLSS INT8), NVIDIA Reflex, experimental Reflex 2 Frame Warp and DLSS Frame Generation. The same options are in the in-game **F10** Picture page and save to `settings.ini`.
 
 ### AMD Radeon
 

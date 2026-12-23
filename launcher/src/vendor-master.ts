@@ -6,7 +6,7 @@ import { state } from './state'
 import type { LaunchOptions } from './types'
 import { esc } from './ui'
 
-export type VendorTab = 'nvidia' | 'amd' | 'intel'
+export type VendorTab = 'amd' | 'intel'
 export type VendorMasterState = 'on' | 'mixed' | 'off'
 
 export interface VendorFeatureMeta {
@@ -23,15 +23,6 @@ export interface VendorMasterMeta {
 // Optional runtime packages that unlock a vendor feature. A feature with no
 // entry is hardware-only. Each list accepts any verified package in the list.
 const RUNTIME_DEPENDENCIES: Partial<Record<keyof LaunchOptions, readonly string[]>> = {
-  nvidiaNtc: ['ntc'],
-  nvidiaRtxIo: ['rtxio'],
-  nvidiaWorkGraphs: ['nvapi', 'agility'],
-  nvidiaMegaGeometry: ['nvapi', 'agility'],
-  nvidiaOmmDmm: ['nvapi', 'agility'],
-  nvidiaSer: ['nvapi', 'agility'],
-  nvidiaVrsTier2: ['nvapi', 'agility'],
-  nvidiaAftermathDiagnostics: ['aftermath'],
-  nvidiaDeepDvc: ['streamline', 'deepdvc'],
   amdFsrFrameGen: ['amd-fidelityfx'],
   amdAntiLag2: ['amd-antilag2'],
   amdRayDenoiserVrs: ['amd-fidelityfx'],
@@ -43,15 +34,9 @@ const RUNTIME_DEPENDENCIES: Partial<Record<keyof LaunchOptions, readonly string[
   intelXeLowLatency: ['xess'],
   intelIgclRebarOptimization: ['intel-igcl'],
   intelVrsTier2ExecuteIndirect: ['intel-igcl'],
-  intelDstorageXeDecompression: ['rtxio'],
 }
 
 export const VENDOR_MASTER: Record<VendorTab, VendorMasterMeta> = {
-  nvidia: {
-    tab: 'nvidia',
-    label: 'Enable All NVIDIA RTX Optimizations',
-    description: 'Turns on every supported NVIDIA RTX performance, memory, and latency optimization for your GPU in one click.',
-  },
   amd: {
     tab: 'amd',
     label: 'Enable All AMD Radeon Optimizations',
@@ -158,9 +143,8 @@ export function renderVendorMasterCard(tab: VendorTab): string {
     ? esc(t('Enabled {0} of {1} features — install missing optional runtimes to unlock the rest', snapshot.enabledCount, snapshot.supportedCount))
     : esc(t('Enabled {0} of {1} features', snapshot.enabledCount, snapshot.supportedCount))
   const blockedHint = blocked
-    ? `<p class="vendor-master-hint" role="note">${tab === 'nvidia'
-      ? esc(t('Requires an NVIDIA RTX GPU.'))
-      : tab === 'amd' ? esc(t('Requires an AMD Radeon RDNA 2+ GPU.')) : esc(t('Requires an Intel Arc GPU.'))}</p>`
+    ? `<p class="vendor-master-hint" role="note">${tab === 'amd'
+      ? esc(t('Requires an AMD Radeon RDNA 2+ GPU.')) : esc(t('Requires an Intel Arc GPU.'))}</p>`
     : ''
   const undo = vendorUndoAvailable(tab)
   const disabled = blocked || !!state.editingProfile || state.updateInstalling

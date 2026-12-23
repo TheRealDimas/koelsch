@@ -27,13 +27,20 @@ mod barriers;
 mod byteviews;
 mod cullfirst;
 pub mod nvprofile;
-pub mod nvidia;
-pub mod nvtx;
-pub mod rtxmu;
-mod nvapi;
-/// Whether this build has NVIDIA Aftermath crash dumps (`aftermath` feature).
-pub fn aftermath_built() -> bool {
-    cfg!(feature = "aftermath")
+
+/// Reads a boolean environment variable: `1`/`on`/`true`/`yes`/`auto` is
+/// true, `0`/`off`/`false`/`no` is false, anything else is unset.
+pub(crate) fn env_bool(name: &str) -> Option<bool> {
+    parse_bool(std::env::var(name).ok().as_deref())
+}
+
+/// Parses a boolean text value as [`env_bool`] does.
+pub(crate) fn parse_bool(value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" | "auto" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
 }
 mod pix;
 mod made;
@@ -121,7 +128,6 @@ pub mod query;
 pub mod queue;
 mod queues;
 pub mod reflex;
-pub mod rtx_runtime;
 pub mod streamline;
 pub mod regions;
 mod residency;
@@ -158,7 +164,10 @@ pub use stall::ticks;
 pub mod streamed;
 pub mod tablefill;
 mod vendor;
-pub use vendor::{TranslationFixture, TranslationProfile, stand_in_for};
+pub use vendor::{TranslationFixture, TranslationProfile, runs_under_wine, stand_in_for};
+pub use sampler::{
+    ask_manual_mip_bias, ask_texture_sharpness, parse_texture_sharpness, upscaler_bias_is_whole,
+};
 mod vmcalls;
 mod watch;
 pub mod wcheap;

@@ -23,7 +23,7 @@ const PROMOTE_TILES: usize = 8;
 
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::nvidia::env_value("LARP_MIXED_TILES", false).unwrap_or(false))
+    *ON.get_or_init(|| crate::env_bool("LARP_MIXED_TILES").unwrap_or(false))
 }
 
 pub(crate) fn pool_selected(len: u64) -> bool {

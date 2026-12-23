@@ -393,7 +393,6 @@ fn translate(
     t: &mut Tally,
     checks: &mut Checks,
 ) {
-    let _nvtx = larp_gpu::nvtx::range(c"shader translation");
     let example = || format!("{}{}", path.display(), source.label());
     let Some(bytes) = source.bytes() else {
         return t.fail("corrupt record".into(), example);
@@ -490,7 +489,6 @@ fn translate_program(
     t: &mut Tally,
     checks: &mut Checks,
 ) -> bool {
-    let _nvtx = larp_gpu::nvtx::range(c"shader translation");
     let _zone = larp_tracy::zone!("translate program", "{:?}", p.stage);
     t.programs += 1;
     let mut emitted = false;
@@ -560,7 +558,9 @@ fn translate_program(
             if let (Some(r), Some(i), Some(s)) = (res, raised, structured) {
                 let label = || format!("{} {:?}", example(), p.stage);
                 *counter(t, p.stage, 0) += 1;
-                match emit::emit(container, p, &program, &s, &i, &r) {
+                let result = emit::emit(container, p, &program, &s, &i, &r);
+                digests::report_placement_skip();
+                match result {
                     Ok(mut shader) => {
                         *counter(t, p.stage, 1) += 1;
                         emitted = true;
@@ -976,6 +976,67 @@ fn worker_threads(
 }
 
 mod control;
+// Both offline caches store a scope header, fixed-width fingerprints and a
+// trailing BLAKE3 checksum. Treat missing, oversized or corrupt data as cold.
+const MAX_FINGERPRINTS: usize = 1 << 20;
+type Fingerprints = HashSet<[u8; 32]>;
+
+fn load_fingerprint_set(path: &Path, header: &[u8]) -> Fingerprints {
+    use std::io::Read;
+
+    fn read(path: &Path, header: &[u8]) -> Option<Fingerprints> {
+        let mut file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let len = usize::try_from(meta.len()).ok()?;
+        let payload = len.checked_sub(header.len() + 32)?;
+        if payload > MAX_FINGERPRINTS * 32 || !payload.is_multiple_of(32) {
+            return None;
+        }
+        let mut data = vec![0; len];
+        file.read_exact(&mut data).ok()?;
+        let (body, checksum) = data.split_at(len - 32);
+        if !body.starts_with(header) || blake3::hash(body).as_bytes() != checksum {
+            return None;
+        }
+        Some(body[header.len()..].as_chunks::<32>().0.iter().copied().collect())
+    }
+
+    read(path, header).unwrap_or_default()
+}
+
+fn save_fingerprint_set<'a>(
+    path: &Path,
+    header: &[u8],
+    set: impl ExactSizeIterator<Item = &'a [u8; 32]>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+
+    if set.len() > MAX_FINGERPRINTS {
+        return Err(std::io::Error::other("too many shader fingerprints"));
+    }
+    let mut data = Vec::with_capacity(header.len() + (set.len() + 1) * 32);
+    data.extend_from_slice(header);
+    for hash in set {
+        data.extend_from_slice(hash);
+    }
+    let checksum = blake3::hash(&data);
+    data.extend_from_slice(checksum.as_bytes());
+
+    let nonce = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+    let temp = path.with_extension(format!("{}-{nonce}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&temp)?;
+    let write = file.write_all(&data).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = write.and_then(|_| std::fs::rename(&temp, path)) {
+        let _ = std::fs::remove_file(temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
 mod discovery;
 mod journal;
 pub(crate) mod digests;

@@ -31,14 +31,10 @@ pub(crate) fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
 pub(crate) fn run_nvprofile_elevated(_: &Path, _: &Path) -> bool {
     false
 }
-pub(crate) fn run_nvprofile_elevated_with(_: &Path, _: &Path, _: bool) -> bool {
-    false
-}
-pub(crate) fn ensure_nvprofile_with(
+pub(crate) fn ensure_nvprofile(
     _: Option<&str>,
     _: &Path,
     _: &Path,
-    _: bool,
     _: &mut crate::process::Output,
 ) {
 }

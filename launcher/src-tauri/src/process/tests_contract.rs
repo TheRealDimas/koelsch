@@ -526,7 +526,6 @@ fn intel_switches_change_play_env_and_clear_on_other_vendors() {
     launch.intel_igcl_rebar_optimization = true;
     launch.intel_xe_wave_simd_scheduling = true;
     launch.intel_vrs_tier2_execute_indirect = true;
-    launch.intel_dstorage_xe_decompression = true;
     let mut intel = config.clone();
     assert!(!configure_for_vendor(&mut intel, Kind::Play, Some(0x8086)).unwrap());
     let mut expected = play();
@@ -537,7 +536,6 @@ fn intel_switches_change_play_env_and_clear_on_other_vendors() {
         ("LARP_INTEL_IGCL_REBAR", "1"),
         ("LARP_INTEL_WAVE_SIMD", "1"),
         ("LARP_INTEL_VRS_TIER2", "1"),
-        ("LARP_INTEL_DSTORAGE_XE", "1"),
     ]);
     assert_command(
         &action(&intel, root, Kind::Play, false),
@@ -553,170 +551,18 @@ fn intel_switches_change_play_env_and_clear_on_other_vendors() {
     assert!(!other.launch.intel_igcl_rebar_optimization);
     assert!(!other.launch.intel_xe_wave_simd_scheduling);
     assert!(!other.launch.intel_vrs_tier2_execute_indirect);
-    assert!(!other.launch.intel_dstorage_xe_decompression);
     assert!(config.launch.intel_xess_ai_upscaling, "the saved profile is not changed");
-}
-
-#[test]
-fn nvidia_switches_change_play_env_and_clear_on_other_vendors() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let mut config = fixture(root);
-    let launch = &mut config.launch;
-    launch.nvidia_ntc = true;
-    launch.nvidia_rtx_io = true;
-    launch.nvidia_rebar_heap_tuning = true;
-    launch.nvidia_work_graphs = true;
-    launch.nvidia_mega_geometry = true;
-    launch.nvidia_omm_dmm = true;
-    launch.nvidia_ser = true;
-    launch.nvidia_direct_queue_pso = true;
-    launch.nvidia_drs_auto_tuning = true;
-    launch.nvidia_fast_clear_depth_bounds = true;
-    launch.nvidia_async_priority = true;
-    launch.nvidia_virtual_memory_aliasing = true;
-    launch.nvidia_vrs_tier2 = true;
-    launch.nvidia_aftermath_diagnostics = true;
-    launch.nvidia_deep_dvc = true;
-    launch.nvidia_deep_dvc_intensity = 70;
-    let play_args = [
-        "run",
-        "@/game $ 雪/game_scarlett_master.exe",
-        "--execute",
-        "--console",
-        "series-s",
-        "--",
-        "-skipToIIS",
-    ];
-
-    let mut nvidia = config.clone();
-    assert!(configure_for_vendor(&mut nvidia, Kind::Play, Some(0x10de)).unwrap());
-    let mut expected = play();
-    expected.extend([
-        ("LARP_NTC", "1"),
-        ("LARP_RTX_IO", "1"),
-        ("LARP_WORK_GRAPHS", "1"),
-        ("LARP_MEGA_GEOMETRY", "1"),
-        ("LARP_OMM_DMM", "1"),
-        ("LARP_FAST_CLEAR_DEPTH_BOUNDS", "1"),
-        ("LARP_VRS_TIER2", "1"),
-        ("LARP_HEAP_DIRECT", "1"),
-        ("LARP_OBJECT_DIRECT", "1"),
-        ("LARP_DRS_AUTO_TUNING", "1"),
-        ("LARP_DIRECT_QUEUE_PSO", "1"),
-        ("LARP_SER", "1"),
-        ("LARP_ASYNC_PRIORITY", "1"),
-        ("LARP_ALIAS_SHARE", "1"),
-        ("LARP_ALIAS_TILED", "1"),
-        ("LARP_AFTERMATH", "@/crashes"),
-        ("LARP_DEEPDVC", "1"),
-        ("LARP_DEEPDVC_INTENSITY", "0.70"),
-    ]);
-    assert_command(&action(&nvidia, root, Kind::Play, false), root, &play_args, expected);
-    let mut shader_env = basic();
-    shader_env.extend([
-        ("LARP_NTC", "1"),
-        ("LARP_RTX_IO", "1"),
-        ("LARP_WORK_GRAPHS", "1"),
-        ("LARP_MEGA_GEOMETRY", "1"),
-        ("LARP_OMM_DMM", "1"),
-        ("LARP_FAST_CLEAR_DEPTH_BOUNDS", "1"),
-        ("LARP_VRS_TIER2", "1"),
-        ("LARP_DIRECT_QUEUE_PSO", "1"),
-        ("LARP_DRS_AUTO_TUNING", "1"),
-        ("LARP_SER", "1"),
-    ]);
-    assert_command(
-        &action(&nvidia, root, Kind::Shaders, false),
-        root,
-        &["prepare-shaders", "@/game $ 雪", "--pipelines"],
-        shader_env,
-    );
-
-    let mut amd = config.clone();
-    assert!(!configure_for_vendor(&mut amd, Kind::Play, Some(0x1002)).unwrap());
-    for (name, value) in [
-        ("nvidia_ntc", amd.launch.nvidia_ntc),
-        ("nvidia_rtx_io", amd.launch.nvidia_rtx_io),
-        ("nvidia_rebar_heap_tuning", amd.launch.nvidia_rebar_heap_tuning),
-        ("nvidia_work_graphs", amd.launch.nvidia_work_graphs),
-        ("nvidia_mega_geometry", amd.launch.nvidia_mega_geometry),
-        ("nvidia_omm_dmm", amd.launch.nvidia_omm_dmm),
-        ("nvidia_ser", amd.launch.nvidia_ser),
-        ("nvidia_direct_queue_pso", amd.launch.nvidia_direct_queue_pso),
-        ("nvidia_drs_auto_tuning", amd.launch.nvidia_drs_auto_tuning),
-        ("nvidia_fast_clear_depth_bounds", amd.launch.nvidia_fast_clear_depth_bounds),
-        ("nvidia_async_priority", amd.launch.nvidia_async_priority),
-        ("nvidia_virtual_memory_aliasing", amd.launch.nvidia_virtual_memory_aliasing),
-        ("nvidia_vrs_tier2", amd.launch.nvidia_vrs_tier2),
-        ("nvidia_aftermath_diagnostics", amd.launch.nvidia_aftermath_diagnostics),
-        ("nvidia_deep_dvc", amd.launch.nvidia_deep_dvc),
-    ] {
-        assert!(!value, "{name} must be cleared for a non-NVIDIA launch");
-    }
-    assert_eq!(amd.launch.nvidia_deep_dvc_intensity, 50);
-    assert_command(&action(&amd, root, Kind::Play, false), root, &play_args, play());
-    assert!(config.launch.nvidia_ntc, "the saved profile is not changed");
-
-    let mut amd_vendor = config.clone();
-    amd_vendor.launch.amd_fsr_frame_gen = true;
-    amd_vendor.launch.amd_antilag2 = true;
-    amd_vendor.launch.amd_ray_denoiser_vrs = true;
-    amd_vendor.launch.amd_ags_wave64 = true;
-    amd_vendor.launch.amd_ags_depth_bounds_sam = true;
-    amd_vendor.launch.amd_rgd_crash_diagnostics = true;
-    assert!(!configure_for_vendor(&mut amd_vendor, Kind::Play, Some(0x1002)).unwrap());
-    let mut expected = play();
-    expected.extend([
-        ("LARP_AMD_FSR_FG", "1"),
-        ("LARP_AMD_ANTILAG2", "1"),
-        ("LARP_AMD_RAY_DENOISER_VRS", "1"),
-        ("LARP_AMD_AGS_WAVE64", "1"),
-        ("LARP_AMD_AGS_DEPTH_BOUNDS_SAM", "1"),
-        ("LARP_AMD_RGD_DIAGNOSTICS", "1"),
-        ("LARP_AMD_FIDELITYFX_PATH", "@/amd-fidelityfx"),
-        ("LARP_AMD_ANTILAG2_PATH", "@/amd-antilag2"),
-        ("LARP_AMD_AGS_PATH", "@/amd-ags-rgd"),
-    ]);
-    assert_command(&action(&amd_vendor, root, Kind::Play, false), root, &play_args, expected);
-    let mut non_amd = amd_vendor.clone();
-    configure_for_vendor(&mut non_amd, Kind::Play, Some(0x10de)).unwrap();
-    for (name, value) in [
-        ("amd_fsr_frame_gen", non_amd.launch.amd_fsr_frame_gen),
-        ("amd_antilag2", non_amd.launch.amd_antilag2),
-        ("amd_ray_denoiser_vrs", non_amd.launch.amd_ray_denoiser_vrs),
-        ("amd_ags_wave64", non_amd.launch.amd_ags_wave64),
-        ("amd_ags_depth_bounds_sam", non_amd.launch.amd_ags_depth_bounds_sam),
-        ("amd_rgd_crash_diagnostics", non_amd.launch.amd_rgd_crash_diagnostics),
-    ] {
-        assert!(!value, "{name} must be cleared for a non-AMD launch");
-    }
-
-    let mut profile = fixture(root);
-    profile.launch.nvidia_drs_auto_tuning = true;
-    profile.paths.game_dir.clear();
-    assert_command(
-        &action(&profile, root, Kind::Profile, false),
-        root,
-        &["nvprofile", "--drs-auto-tune"],
-        Env::from([("LARP_LOG", "info"), ("NO_COLOR", "1")]),
-    );
-    let probe = nvprofile_probe_with(Some("NVIDIA"), &profile.paths.larp_exe, root, true).unwrap();
-    assert_command(&probe, root, &["nvprofile", "--drs-auto-tune"], Env::new());
 }
 
 // Independent snapshot, including launch settings supplied by the shared title schema.
 const MANAGED: &str = "
     LOG GPU_ID GAME_DIR CACHE_DIR SHADER_REPLACE DATA_DIR DLSS_PATH FSR_PATH AMD_FIDELITYFX_PATH AMD_ANTILAG2_PATH AMD_AGS_PATH
     AMD_FSR_FG AMD_ANTILAG2 AMD_RAY_DENOISER_VRS AMD_AGS_WAVE64 AMD_AGS_DEPTH_BOUNDS_SAM AMD_RGD_DIAGNOSTICS
-    INTEL_XESS INTEL_XESS_MFG INTEL_XELL INTEL_IGCL_REBAR INTEL_WAVE_SIMD INTEL_VRS_TIER2 INTEL_DSTORAGE_XE
+    INTEL_XESS INTEL_XESS_MFG INTEL_XELL INTEL_IGCL_REBAR INTEL_WAVE_SIMD INTEL_VRS_TIER2
     AMD_X3D_PINNING AMD_AVX512 INTEL_HYBRID_ISOLATION CPU_BOOST_TIMER_LOCK
     XESS_PATH STREAMLINE_DIR MNK_BINDINGS OVERLAY_THEME XESS_FG MFG_UNLOCKER DLSS_PRESET
     DLSS_INT8 DLSS_INT8_DIR OWNED RT SUBRENDER_WORKERS LAZY_PIPELINES PERF_OVERLAY
     HIDE_PIPELINE_BANNER GAME_LANGUAGE ULTRAWIDE MODS_DIR NO_TEARING VSYNC ASYNC_COMPUTE
-    ASYNC_PRIORITY DRS_AUTO_TUNING DIRECT_QUEUE_PSO SER
-    NTC RTX_IO WORK_GRAPHS MEGA_GEOMETRY OMM_DMM FAST_CLEAR_DEPTH_BOUNDS VRS_TIER2
-    DEEPDVC DEEPDVC_INTENSITY
     WEATHER_FIX RAIN_FIX DS_TRIGGERS DS_HAPTICS DS_TRIGGER_STRENGTH DS_LIGHTBAR MIP_BIAS
     KEPT_MIPS_MB DSTORAGE_CACHE_GB RESOLUTION DISPLAY_MODE HDR HDR_PAPER_WHITE FRAME_RATE UPSCALER
     UPSCALER_SCALE SHARPENING SHARPENER RR FRAME_GENERATION FRAME_GENERATOR REFLEX
@@ -732,7 +578,7 @@ fn every_action_removes_stale_managed_values_and_inherits_user_overrides() {
             for key in MANAGED_LARP_ENV_KEYS
                 .iter()
                 .copied()
-                .chain(SETTINGS.iter().filter(|def| !def.f10_only()).filter_map(|def| def.env))
+                .chain(SETTINGS.iter().filter(|def| !def.env_is_default()).filter_map(|def| def.env))
             {
                 child.env(key, "stale");
             }

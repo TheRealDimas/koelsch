@@ -67,7 +67,6 @@
 
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT,
-    D3D12_COMMAND_QUEUE_PRIORITY_HIGH, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
 };
 
 /// The host queue of the title's graphics queue, of the layer's own sends,
@@ -75,30 +74,6 @@ use windows::Win32::Graphics::Direct3D12::{
 pub(crate) const GRAPHICS: usize = 0;
 /// The host queue of the title's compute queues.
 pub(crate) const COMPUTE: usize = 1;
-
-/// Direct/padded queue behavior requested by `nvidia_direct_queue_pso` (or
-/// raw `LARP_DIRECT_QUEUE_PSO`) on an NVIDIA adapter. It keeps title compute
-/// work on the direct host queue and does not bypass cached pipeline blobs.
-pub(crate) fn direct_queue_requested() -> bool {
-    let on = crate::nvidia::env_or_active("LARP_DIRECT_QUEUE_PSO", false, crate::nvidia::Switch::DirectQueuePso);
-    if on {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| {
-            tracing::info!("host queues: direct/padded queue behavior requested (nvidia_direct_queue_pso)");
-        });
-    }
-    on
-}
-
-fn compute_on_compute_queue(async_on: bool, direct_queue: bool) -> bool {
-    async_on && !direct_queue
-}
-
-/// Whether the title's compute queues use a true D3D12 compute queue. Direct
-/// queue behavior keeps them on the direct host queue.
-pub(crate) fn compute_on_own_queue() -> bool {
-    compute_on_compute_queue(async_compute(), direct_queue_requested())
-}
 
 /// The type of host queue [`COMPUTE`]. A second direct queue takes the
 /// host lists as they are made (all direct) and every resource state the
@@ -110,7 +85,7 @@ pub(crate) fn compute_on_own_queue() -> bool {
 /// `LARP_ASYNC_COMPUTE=1`: run the title's compute queues on a true D3D12
 /// `D3D12_COMMAND_LIST_TYPE_COMPUTE` queue (with compute-typed allocators/lists
 /// and sanitized compute barriers) so compute work can overlap graphics on GPU.
-/// Disabled when `LARP_ONE_QUEUE=1` or direct queue behavior is requested.
+/// Disabled when `LARP_ONE_QUEUE=1`.
 pub(crate) fn async_compute() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -127,30 +102,9 @@ pub(crate) fn async_compute() -> bool {
     })
 }
 
-/// `nvidia_async_priority` / `LARP_ASYNC_PRIORITY`: raise the graphics queue's
-/// D3D12 priority on NVIDIA adapters so background compute and copy work
-/// cannot delay frame presentation. Ignored on every other vendor. Returns
-/// the D3D12 priority.
-pub(crate) fn graphics_priority(nvidia: bool) -> i32 {
-    let requested = crate::nvidia::async_priority_requested();
-    if requested && !nvidia {
-        tracing::info!("host queues: async priority ignored on a non-NVIDIA adapter");
-    }
-    let high = graphics_priority_high(nvidia, requested);
-    if high {
-        tracing::info!("host queues: graphics queue priority HIGH (async priority on)");
-    }
-    if high { D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0 } else { D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0 }
-}
-
-
-fn graphics_priority_high(nvidia: bool, requested: bool) -> bool {
-    nvidia && requested
-}
-
 /// The D3D12 command queue type for host queue [`COMPUTE`].
 pub(crate) fn compute_type() -> D3D12_COMMAND_LIST_TYPE {
-    if compute_on_own_queue() {
+    if async_compute() {
         D3D12_COMMAND_LIST_TYPE_COMPUTE
     } else {
         D3D12_COMMAND_LIST_TYPE_DIRECT
@@ -159,7 +113,7 @@ pub(crate) fn compute_type() -> D3D12_COMMAND_LIST_TYPE {
 
 /// The `crate::allocators` kind for a list submitted to `compute_queue`.
 pub(crate) fn allocator_kind(compute_queue: bool) -> usize {
-    if compute_queue && compute_on_own_queue() {
+    if compute_queue && async_compute() {
         crate::allocators::COMPUTE
     } else {
         crate::allocators::DIRECT
@@ -314,7 +268,7 @@ fn recent_compute(frame: u64, last: u64) -> bool {
 /// Expose the upload fence ahead of title work only while compute is active.
 pub(crate) fn split_async_prelude() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| compute_on_own_queue() && !std::env::var("LARP_ASYNC_PRELUDE_SPLIT")
+    *ON.get_or_init(|| async_compute() && !std::env::var("LARP_ASYNC_PRELUDE_SPLIT")
         .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")))
         && recent_compute(crate::frame::current(), LAST_COMPUTE_FRAME.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -325,14 +279,6 @@ fn async_prelude_requires_recent_compute() {
     assert!(recent_compute(0, 0));
     assert!(recent_compute(12, 8));
     assert!(!recent_compute(13, 8));
-}
-
-#[test]
-fn direct_queue_override_keeps_compute_work_on_the_direct_queue() {
-    assert!(compute_on_compute_queue(true, false));
-    assert!(!compute_on_compute_queue(true, true));
-    assert!(!compute_on_compute_queue(false, false));
-    assert!(!compute_on_compute_queue(false, true));
 }
 
 /// A submission is prepared for host queue `queue`.
@@ -570,16 +516,4 @@ pub(crate) fn line(frames: f64) {
         u[GRAPHICS][2],
         u[COMPUTE][2],
     );
-}
-
-#[cfg(test)]
-mod priority_tests {
-    use super::*;
-
-    #[test]
-    fn async_priority_high_priority_is_nvidia_only() {
-        assert!(graphics_priority_high(true, true));
-        assert!(!graphics_priority_high(false, true));
-        assert!(!graphics_priority_high(true, false));
-    }
 }

@@ -114,7 +114,6 @@ export function consoleProfileEdit(id: string, from = activeConsoleProfile()): G
     intelIgclRebarOptimization: true,
     intelXeWaveSimdScheduling: true,
     intelVrsTier2ExecuteIndirect: true,
-    intelDstorageXeDecompression: true,
   } : {}
   // Intel Arc: Series X keeps XeSS 2x Multi-Frame Generation, PS5 Pro uses 4x.
   const intelUpscale: Values = intel ? {

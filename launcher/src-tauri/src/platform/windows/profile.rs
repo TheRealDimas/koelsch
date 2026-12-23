@@ -19,16 +19,9 @@ pub(crate) fn ps_single_quote(text: &str) -> String {
 #[cfg(windows)]
 #[allow(dead_code)]
 pub(crate) fn run_nvprofile_elevated(exe: &Path, root: &Path) -> bool {
-    run_nvprofile_elevated_with(exe, root, false)
-}
-
-#[cfg(windows)]
-pub(crate) fn run_nvprofile_elevated_with(exe: &Path, root: &Path, drs_auto_tune: bool) -> bool {
-    let arguments = if drs_auto_tune { "nvprofile --drs-auto-tune" } else { "nvprofile" };
     let script = format!(
-        "try {{ $p = Start-Process -FilePath {} -ArgumentList '{}' -WorkingDirectory {} -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop }} catch {{ exit 1223 }}; if (-not $p) {{ exit 1223 }}; exit $p.ExitCode",
+        "try {{ $p = Start-Process -FilePath {} -ArgumentList 'nvprofile' -WorkingDirectory {} -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop }} catch {{ exit 1223 }}; if (-not $p) {{ exit 1223 }}; exit $p.ExitCode",
         ps_single_quote(&exe.to_string_lossy()),
-        arguments,
         ps_single_quote(&root.to_string_lossy()),
     );
     command("powershell.exe")
@@ -45,37 +38,24 @@ pub(crate) fn run_nvprofile_elevated_with(exe: &Path, root: &Path, drs_auto_tune
 }
 
 pub(crate) fn nvprofile_probe(gpu: Option<&str>, exe: &Path, root: &Path) -> Option<Command> {
-    nvprofile_probe_with(gpu, exe, root, false)
-}
-
-pub(crate) fn nvprofile_probe_with(
-    gpu: Option<&str>,
-    exe: &Path,
-    root: &Path,
-    drs_auto_tune: bool,
-) -> Option<Command> {
     if !gpu.is_some_and(|name| name.to_ascii_lowercase().contains("nvidia")) || !exe.is_file() {
         return None;
     }
     let mut probe = command(exe);
     probe.current_dir(root).arg("nvprofile");
-    if drs_auto_tune {
-        probe.arg("--drs-auto-tune");
-    }
     Some(probe)
 }
 
 /// Silently ensures the NVIDIA driver shader-heap profile is registered for
 /// `koelsch.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
-pub(crate) fn ensure_nvprofile_with(
+pub(crate) fn ensure_nvprofile(
     gpu: Option<&str>,
     exe: &Path,
     root: &Path,
-    drs_auto_tune: bool,
     output: &mut Output,
 ) {
-    let Some(mut probe) = nvprofile_probe_with(gpu, exe, root, drs_auto_tune) else {
+    let Some(mut probe) = nvprofile_probe(gpu, exe, root) else {
         return;
     };
     let Ok(status) = probe.status() else {
@@ -84,7 +64,7 @@ pub(crate) fn ensure_nvprofile_with(
     if status.code() == Some(2) {
         output.message("Applying NVIDIA driver shader profile (UAC prompt)…");
         output.note("NVIDIA driver shader heap profile needs one-time administrator approval.");
-        if run_nvprofile_elevated_with(exe, root, drs_auto_tune) {
+        if run_nvprofile_elevated(exe, root) {
             output.note("NVIDIA driver shader heap profile applied.");
         } else {
             output.note("Skipped NVIDIA driver shader heap profile (elevation canceled or failed); continuing launch.");

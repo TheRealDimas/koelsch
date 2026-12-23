@@ -85,7 +85,6 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_INTEL_IGCL_REBAR",
     "LARP_INTEL_WAVE_SIMD",
     "LARP_INTEL_VRS_TIER2",
-    "LARP_INTEL_DSTORAGE_XE",
     "LARP_AMD_X3D_PINNING",
     "LARP_AMD_AVX512",
     "LARP_INTEL_HYBRID_ISOLATION",
@@ -111,19 +110,6 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_NO_TEARING",
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
-    "LARP_ASYNC_PRIORITY",
-    "LARP_NTC",
-    "LARP_RTX_IO",
-    "LARP_WORK_GRAPHS",
-    "LARP_MEGA_GEOMETRY",
-    "LARP_OMM_DMM",
-    "LARP_SER",
-    "LARP_DIRECT_QUEUE_PSO",
-    "LARP_DRS_AUTO_TUNING",
-    "LARP_FAST_CLEAR_DEPTH_BOUNDS",
-    "LARP_VRS_TIER2",
-    "LARP_DEEPDVC",
-    "LARP_DEEPDVC_INTENSITY",
     "LARP_WEATHER_FIX",
     "LARP_RAIN_FIX",
     "LARP_DS_TRIGGERS",
@@ -145,7 +131,7 @@ pub(crate) fn is_managed_larp_env(upper_name: &str) -> bool {
     MANAGED_LARP_ENV_KEYS.contains(&upper_name)
         || SETTINGS
             .iter()
-            .filter(|def| !def.f10_only() && !def.env_is_default())
+            .filter(|def| !def.env_is_default())
             .filter_map(|def| def.env)
             .any(|key| key.eq_ignore_ascii_case(upper_name))
 }
@@ -279,39 +265,6 @@ pub(super) fn build(
             .env("LARP_INTEL_HYBRID_ISOLATION", if launch.intel_hybrid_isolation { "1" } else { "0" })
             .env("LARP_CPU_BOOST_TIMER_LOCK", if launch.cpu_boost_timer_lock { "1" } else { "0" });
     }
-    // Pipeline compilation switches must match Play so warm manifests and PSO
-    // blob identities name the same pipelines. Set them before the Shaders
-    // early returns below.
-    if launch.nvidia_ser {
-        child.env("LARP_SER", "1");
-    }
-    if launch.nvidia_ntc {
-        child.env("LARP_NTC", "1");
-    }
-    if launch.nvidia_rtx_io {
-        child.env("LARP_RTX_IO", "1");
-    }
-    if launch.nvidia_work_graphs {
-        child.env("LARP_WORK_GRAPHS", "1");
-    }
-    if launch.nvidia_mega_geometry {
-        child.env("LARP_MEGA_GEOMETRY", "1");
-    }
-    if launch.nvidia_omm_dmm {
-        child.env("LARP_OMM_DMM", "1");
-    }
-    if launch.nvidia_fast_clear_depth_bounds {
-        child.env("LARP_FAST_CLEAR_DEPTH_BOUNDS", "1");
-    }
-    if launch.nvidia_vrs_tier2 {
-        child.env("LARP_VRS_TIER2", "1");
-    }
-    if launch.nvidia_direct_queue_pso {
-        child.env("LARP_DIRECT_QUEUE_PSO", "1");
-    }
-    if launch.nvidia_drs_auto_tuning {
-        child.env("LARP_DRS_AUTO_TUNING", "1");
-    }
     if launch.amd_fsr_frame_gen {
         child.env("LARP_AMD_FSR_FG", "1");
     }
@@ -347,9 +300,6 @@ pub(super) fn build(
     }
     if launch.intel_vrs_tier2_execute_indirect {
         child.env("LARP_INTEL_VRS_TIER2", "1");
-    }
-    if launch.intel_dstorage_xe_decompression {
-        child.env("LARP_INTEL_DSTORAGE_XE", "1");
     }
     if launch.handheld_mode {
         // Handheld profiles cap pipeline and prewarm workers so APU thermals and
@@ -778,28 +728,6 @@ pub(super) fn build(
 
     if kind == Kind::Shaders {
         return Ok(child);
-    }
-    // NVIDIA RTX launch switches with core consumers. Only Play uses the
-    // device queues, heaps and crash dumps; non-NVIDIA launches clear them
-    // first. NTC and RTX IO load their optional runtimes in the guarded probe,
-    // while title assets stay on the standard texture and CPU asset paths.
-    if launch.nvidia_rebar_heap_tuning {
-        child.env("LARP_HEAP_DIRECT", "1").env("LARP_OBJECT_DIRECT", "1");
-    }
-    if launch.nvidia_async_priority {
-        child.env("LARP_ASYNC_PRIORITY", "1");
-    }
-    if launch.nvidia_virtual_memory_aliasing {
-        child.env("LARP_ALIAS_SHARE", "1").env("LARP_ALIAS_TILED", "1");
-    }
-    if launch.nvidia_aftermath_diagnostics {
-        child.env("LARP_AFTERMATH", root.join("crashes"));
-    }
-    if launch.nvidia_deep_dvc {
-        let intensity = f32::from(launch.nvidia_deep_dvc_intensity.min(100)) / 100.0;
-        child
-            .env("LARP_DEEPDVC", "1")
-            .env("LARP_DEEPDVC_INTENSITY", format!("{intensity:.2}"));
     }
     ctx.play(&mut child, config);
     child.args(["--console", &launch.console]);

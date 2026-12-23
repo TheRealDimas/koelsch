@@ -12429,13 +12429,6 @@ impl State {
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached on `self.last_sig`.
         let signature = &self.last_sig.2.as_ref().unwrap().0;
-        // NVAPI multi-draw / batched submission hook: while GPU Work Graphs &
-        // NVAPI Multi-Draw Indirect is on, ExecuteIndirect is counted and logged
-        // through the NVAPI submission path; the standard D3D12 call carries it
-        // because public NVAPI has no D3D12 multi-draw function.
-        if crate::nvapi::multi_draw_indirect_active() {
-            crate::nvapi::note_multi_draw_indirect(max);
-        }
         if let Some((param, dword)) = parts {
             unsafe {
                 for part in 0..crate::indirect::SPLIT {
@@ -13388,11 +13381,8 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
         format!("DEPTH BOUNDS {min}..{max}")
     });
     if crate::host::host().is_some_and(|h| h.depth_bounds()) {
-        // Bind both vendor extension paths alongside the core D3D12 call:
-        // NVIDIA via NvAPI_D3D12_SetDepthBoundsTestValues and AMD via
-        // agsDriverExtensionsDX12_SetDepthBounds. Each stays guarded and
-        // silently falls back to OMSetDepthBounds when unavailable.
-        let _ = crate::nvapi::set_depth_bounds_test_values(&list.list, min, max);
+        // AMD's extension path alongside the core D3D12 call: guarded and
+        // silently falling back to OMSetDepthBounds when unavailable.
         let _ = crate::amd::set_depth_bounds(&list.list, min, max);
         // The list's `ID3D12GraphicsCommandList7`, already held, has
         // `OMSetDepthBounds` (from List1): no QueryInterface per call.

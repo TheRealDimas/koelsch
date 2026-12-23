@@ -5,7 +5,7 @@
 Runs the local runtime and launcher checks without packaging or launching the game.
 .DESCRIPTION
 Runtime and Full check v0.7.2 cache compatibility after the CLI build. Source
-checks always run. Use the release DXC for the 182-file shader comparison.
+checks always run. Use the release DXC for the 185-file shader comparison.
 VODKA_SHADER_REPLACE_DIR selects a staged package instead of the default paths.
 .PARAMETER Scope
 Runtime runs the core library and CLI tests. Launcher builds the UI and tests

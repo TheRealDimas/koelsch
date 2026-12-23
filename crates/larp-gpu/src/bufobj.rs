@@ -65,28 +65,20 @@ pub(crate) mod seen;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod rings;
 
-/// `LARP_OBJECT_DIRECT=1` (opt-in, default off; LarpCity #5707) or the
-/// F10/file `nvidia_rebar_heap_tuning` switch: an object's copy in
-/// CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`), written in place
-/// at first use and a write lock's close where safe
+/// `LARP_OBJECT_DIRECT=1` (opt-in, default off; LarpCity #5707): an
+/// object's copy in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`),
+/// written in place at first use and a write lock's close where safe
 /// (`crate::shadow::objdirect`). Also enabled by the Intel Arc IGCL ReBAR
 /// switch when the card reports Resizable BAR active. Read once.
 pub(crate) fn direct_wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        direct_requested(
-            crate::nvidia::env_value("LARP_OBJECT_DIRECT", false),
-            crate::nvidia::active(crate::nvidia::Switch::RebarHeapTuning),
-            crate::intel::rebar_heap_tuning(),
-        )
-    })
+    *ON.get_or_init(|| direct_requested(crate::env_bool("LARP_OBJECT_DIRECT"), crate::intel::rebar_heap_tuning()))
 }
 
-/// NVIDIA's ReBAR switch (F10/file choice, else the raw `LARP_OBJECT_DIRECT`
-/// default) wins; else Intel's IGCL ReBAR heap switch writes buffer objects
-/// in place.
-fn direct_requested(env: Option<bool>, nvidia_active: Option<bool>, intel_rebar: bool) -> bool {
-    crate::nvidia::choice(nvidia_active, env).unwrap_or(intel_rebar)
+/// The raw `LARP_OBJECT_DIRECT` default wins; else Intel's IGCL ReBAR heap
+/// switch writes buffer objects in place.
+fn direct_requested(env: Option<bool>, intel_rebar: bool) -> bool {
+    env.unwrap_or(intel_rebar)
 }
 
 /// The heap an object of the class lies in.
@@ -1118,14 +1110,10 @@ mod tests {
     use super::direct_requested;
 
     #[test]
-    fn intel_rebar_enables_object_direct_when_env_and_nvidia_are_silent() {
-        assert!(direct_requested(None, None, true));
-        assert!(!direct_requested(None, None, false));
-        assert!(!direct_requested(Some(false), None, true));
-        assert!(direct_requested(Some(true), None, false));
-        assert!(direct_requested(None, Some(true), false));
-        assert!(!direct_requested(None, Some(false), true));
-        assert!(!direct_requested(Some(true), Some(false), false));
-        assert!(direct_requested(Some(false), Some(true), false));
+    fn intel_rebar_enables_object_direct_when_env_is_silent() {
+        assert!(direct_requested(None, true));
+        assert!(!direct_requested(None, false));
+        assert!(!direct_requested(Some(false), true));
+        assert!(direct_requested(Some(true), false));
     }
 }

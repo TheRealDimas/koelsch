@@ -442,118 +442,9 @@ const PACKAGES: &[Package] = &[
         )],
     },
     Package {
-        id: "ntc",
-        title: "NVIDIA RTX Neural Texture Compression (NTC)",
-        detail: "Compresses textures with AI to cut VRAM usage and prevent pop-in.",
-        folder: "",
-        source: Source::Archive {
-            url: "https://github.com/NVIDIA-RTX/RTXNTC/releases/download/v0.10.1-beta/RTXNTC_windows_x64_v0.10.1b.zip",
-            pin: Some("ce87104df62184fd035b4b56fe6ffea870faf82da86295ec5ee6b1909aed9eed"),
-        },
-        members: &[
-            // The official RTXNTC SDK ships libntc.dll. Install it under a
-            // name the dynamic loader accepts, and keep the SDK notices.
-            Member::new(
-                "rtx_ntc.dll",
-                "bin/windows-x64/libntc.dll",
-                "52ffc8a52966f2ddac32aae8facc6d70aa06852524c588b93275c84acc81189e",
-            ),
-            Member::new(
-                "ntc-license.txt",
-                "LICENSE.txt",
-                "6e0ec32206e3036644a5832442755149c44446934b2f58271104af1a962ae61f",
-            ),
-            Member::new(
-                "ntc-third-party-licenses.txt",
-                "ThirdPartyLicenses.txt",
-                "c78d6ea2f3154705ebc84246c9eb0c419bcb362b256f4381cbd37e5b5ed1dcde",
-            ),
-        ],
-    },
-    Package {
-        id: "rtxio",
-        title: "NVIDIA RTX IO (GPU Decompression / GDeflate)",
-        detail: "Decompresses game assets directly on the GPU to eliminate traversal stutters.",
-        folder: "",
-        source: Source::Archive {
-            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.directstorage/1.4.0/microsoft.direct3d.directstorage.1.4.0.nupkg",
-            pin: Some("0838e7f71b14acfbd1ac7ecc5e943f6c95e4f4e679e8a67f8ff6e7c102414321"),
-        },
-        members: &[
-            // RTX IO uses Microsoft's DirectStorage runtime and the NVIDIA
-            // driver's GDeflate path. nvngx_rtxio.dll is not a public
-            // redistributable; the dynamic loader checks for it first when a
-            // driver provides it.
-            Member::new(
-                "dstorage.dll",
-                "native/bin/x64/dstorage.dll",
-                "7f8d110fff4aaba15ba50135daf0584faa098942dc24f5853abfc66bd617e19d",
-            ),
-            Member::new(
-                "dstoragecore.dll",
-                "native/bin/x64/dstoragecore.dll",
-                "7a5d3c9b5dee9ac9ac10af6761f5bb46b498f57c45b87bfa50aaf95210490cd8",
-            ),
-            Member::new(
-                "rtxio-license.txt",
-                "LICENSE.txt",
-                "bb689acff3c600d66216dab91dfcec34016cb0b7dffd7a19bd8b761df7932803",
-            ),
-            Member::new(
-                "rtxio-notices.txt",
-                "NOTICES.txt",
-                "f4fa68f4ac01bc7ec29c589fb819225f0c360f710ee53d6066c356f2b18cdd90",
-            ),
-        ],
-    },
-    Package {
-        id: "aftermath",
-        title: "NVIDIA Nsight Aftermath SDK 2026.3",
-        detail: "Captures lightweight GPU crash dumps to pinpoint faulty shaders on TDR hangs.",
-        folder: "",
-        source: Source::Archive {
-            url: "https://developer.nvidia.com/downloads/assets/tools/secure/nsight-aftermath-sdk/2026_3_0/windows_x64/NVIDIA_Nsight_Aftermath_SDK_2026.3.0.26197-windows_x64.zip",
-            pin: Some("e38136a60110199559b7365d3ea4ec0cb5588dc2b0f593877d864e0299659a3f"),
-        },
-        members: &[
-            Member::new(
-                "GFSDK_Aftermath_Lib.x64.dll",
-                "lib/x64/GFSDK_Aftermath_Lib.x64.dll",
-                "e119d214ecbc8abbbe9f3dc4990a77b999e4fd268071e0a1145c25e487cc0dd7",
-            ),
-            Member::new(
-                "aftermath-license.txt",
-                "LICENSE",
-                "606b69fb994b63e2122711694cde23a656bf861a8a27c2bab42acf5897230d4b",
-            ),
-        ],
-    },
-    Package {
         id: "intel-igcl",
         title: "Intel Graphics Control Library (IGCL) & D3D12 Extensions",
         detail: "Enables Arc driver telemetry, ReBAR verification, and low-level D3D12 queue/VRS tuning.",
-        folder: "",
-        source: Source::Archive {
-            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
-            pin: Some("70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc"),
-        },
-        members: &[
-            Member::new(
-                "D3D12/D3D12Core.dll",
-                "build/native/bin/x64/D3D12Core.dll",
-                "70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0",
-            ),
-            Member::new(
-                "D3D12/LICENSE.txt",
-                "LICENSE.txt",
-                "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af",
-            ),
-        ],
-    },
-    Package {
-        id: "nvapi",
-        title: "NVAPI & D3D12 Ultimate Runtime Extensions",
-        detail: "Enables low-level RTX driver, queue, ray-tracing, and shader-reordering hooks (Work Graphs, SER, Mega Geometry, OMM/DMM, VRS).",
         folder: "",
         source: Source::Archive {
             url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
@@ -660,7 +551,6 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
 /// copied into the runtime folder.
 fn system_members(package: &Package) -> &'static [&'static str] {
     match package.id {
-        "nvapi" => &["nvapi64.dll"],
         "intel-igcl" => &["ControlLib.dll"],
         _ => &[],
     }
@@ -1004,10 +894,9 @@ fn install_one(
     current: &Status,
 ) -> Result<()> {
     let absent = system_missing(package);
-    let driver = if package.id == "intel-igcl" { "Intel graphics" } else { "NVIDIA" };
     ensure!(
         absent.is_empty(),
-        "{} is provided by the {driver} driver. Install or update the {driver} driver first.",
+        "{} is provided by the Intel graphics driver. Install or update the Intel graphics driver first.",
         absent.join(", ")
     );
     let (dir, _guard) = prepare_dir(root, package)?;

@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { launcherScript, statements } from './launcher-source.mjs'
 import {
-  amdFields, dualsenseFields, friendlyDescriptions, intelFields, launchFields, nvidiaFields, pathFields, percentageKeys, percentageSlider,
+  amdFields, dualsenseFields, friendlyDescriptions, intelFields, launchFields, pathFields, percentageKeys, percentageSlider,
   segmentedTitleControls, titleRowOverrides, titleSwitchOff,
 } from '../src/controls.ts'
 import { LAUNCHER_LANGUAGES, setLanguage, t } from '../src/i18n.ts'
@@ -35,7 +35,7 @@ const definitions = [
 
 test('each editable launcher, title, path and binding setting has exactly one section', () => {
   const sections = settingsSections(definitions)
-  assert.equal(sections.length, 13)
+  assert.equal(sections.length, 12)
   assert.equal(raw.length, 81)
   assert.deepEqual(sections.find(s => s.id === 'experimental').keys, raw.map(m => m[1]))
   const actions = [...bindings.match(/const ACTION_KEYS:[^=]+= &(\[[^;]+\]);/)[1].matchAll(/"(\w+)"/g)].map(m => m[1])
@@ -63,57 +63,6 @@ test('Game pairs the experimental rain toggle with its live F10 override', () =>
   assert.ok(game.keys.includes('rainFix'))
   assert.ok(game.keys.includes('rain_fix'))
   assert.equal(regular.find(m => m[1] === 'rain_fix')[3], 'Now')
-})
-
-test('NVIDIA RTX lists all 15 feature switches with their explanations', () => {
-  const nvidia = settingsSections(definitions).find(s => s.id === 'nvidia')
-  assert.equal(nvidia.label, 'NVIDIA RTX')
-  assert.deepEqual(nvidia.keys, nvidiaFields)
-  const expected = [
-    ['nvidiaNtc', 'RTX Neural Texture Compression (NTC)', 'Compresses textures with AI to cut VRAM usage and prevent pop-in.'],
-    ['neural_rendering', 'Pre-Upscale DLSS 5 Neural Rendering', 'Runs neural rendering at internal resolution before upscaling for higher FPS.'],
-    ['nvidiaRtxIo', 'NVIDIA RTX IO (GPU Decompression)', 'Decompresses game assets directly on the GPU to eliminate traversal stutters.'],
-    ['nvidiaRebarHeapTuning', 'ReBAR Heap Tuning', 'Maps unified memory straight into dedicated VRAM via Resizable BAR.'],
-    ['nvidiaWorkGraphs', 'GPU Work Graphs & NVAPI Multi-Draw Indirect', 'Lets the GPU schedule draw calls itself, replacing slow software indirect guards.'],
-    ['nvidiaMegaGeometry', 'RTX Mega Geometry', 'Updates complex ray-tracing meshes incrementally instead of rebuilding them every frame.'],
-    ['nvidiaOmmDmm', 'Opacity Micromaps (OMM) & Displaced Micro-Meshes (DMM)', 'Speeds up ray-traced foliage, fences, and fine geometry.'],
-    ['nvidiaSer', 'Shader Execution Reordering (SER)', 'Regroups divergent ray-tracing and RDNA2-translated shader threads for smoother frame times.'],
-    ['nvidiaDirectQueuePso', 'NVAPI Direct Queue & PSO Cache Overrides', 'Applies padded copy/direct queue transfers while keeping cached shader and PSO blobs reusable.'],
-    ['nvidiaDrsAutoTuning', 'NVAPI Driver Settings (DRS) Auto-Tuning', 'Automatically configures optimal shader cache and low-latency driver profiles on launch.'],
-    ['nvidiaFastClearDepthBounds', 'NVAPI Fast-Clear & Depth Bounds Extensions', 'Skips shading pixels outside light volumes for faster night and neon scenes.'],
-    ['nvidiaAsyncPriority', 'NVAPI Async Compute & Copy Queue Priority', 'Prevents background compute tasks from stalling frame presentation or causing cloth flicker.'],
-    ['nvidiaVirtualMemoryAliasing', 'NVAPI Virtual Memory & Tiled Resource Aliasing', 'Shares VRAM pages across textures and buffers to prevent crashes on 8 GB GPUs.'],
-    ['nvidiaVrsTier2', 'NVAPI Variable Rate Shading (VRS) Tier 2', 'Lowers shading detail in motion blur and screen edges to boost FPS.'],
-    ['nvidiaAftermathDiagnostics', 'Nsight Aftermath Crash Diagnostics', 'Saves lightweight .nv-gpudmp files when a GPU hang occurs to pinpoint faulty shaders.'],
-    ['nvidiaDeepDvc', 'NVIDIA DeepDVC Clarity & Vibrance', 'Boosts contrast and color vibrance in the final picture for a sharper, more vivid image.'],
-  ]
-  assert.deepEqual(nvidia.keys, [
-    'nvidiaNtc', 'neural_rendering', 'neural_rendering_scale',
-    ...expected.filter(([key]) => key !== 'nvidiaNtc' && key !== 'neural_rendering').map(([key]) => key),
-    'nvidiaDeepDvcIntensity',
-  ])
-  for (const [key, label, description] of expected) {
-    if (key === 'neural_rendering') {
-      assert.equal(titleRowOverrides.neural_rendering.label, label)
-      assert.equal(titleRowOverrides.neural_rendering.description, description)
-      assert.equal(titleSwitchOff.neural_rendering, 'off')
-      assert.ok(definitions.some(def => def.key === key))
-      continue
-    }
-    const field = launchFields.find(f => f.key === key)
-    assert.equal(field.control, 'toggle', key)
-    assert.equal(field.tab, 'nvidia', key)
-    assert.equal(field.label, label, key)
-    assert.equal(field.description, description, key)
-  }
-  const intensity = launchFields.find(f => f.key === 'nvidiaDeepDvcIntensity')
-  assert.equal(intensity.control, 'slider')
-  assert.equal(intensity.tab, 'nvidia')
-  assert.equal(intensity.label, 'DeepDVC Intensity')
-  assert.equal(intensity.description, 'Sets how strongly DeepDVC boosts contrast and vibrance.')
-  assert.equal(intensity.min, 0)
-  assert.equal(intensity.max, 100)
-  assert.equal(intensity.unit, '%')
 })
 
 test('AMD Radeon lists all six feature switches with their plain-English explanations', () => {
@@ -149,7 +98,6 @@ test('Intel Arc lists all 7 feature switches with their explanations', () => {
     ['intelIgclRebarOptimization', 'IGCL Driver & ReBAR Heap Optimization', 'Maps unified console memory straight into Arc VRAM via Resizable BAR and warns if ReBAR is off.'],
     ['intelXeWaveSimdScheduling', 'Xe-Core Wave & SIMD Shader Scheduling', 'Tunes translated Xbox shaders for Intel Xe SIMD lanes to prevent register spills and stutters.'],
     ['intelVrsTier2ExecuteIndirect', 'Arc Hardware VRS Tier 2 & ExecuteIndirect', 'Uses hardware variable-rate shading and GPU indirect draw dispatch to boost FPS in dense scenes.'],
-    ['intelDstorageXeDecompression', 'DirectStorage GPU Decompression (Xe Compute)', 'Decompresses game assets on Arc compute units to eliminate fast-driving texture pop-in.'],
   ]
   assert.deepEqual(intel.keys, expected.map(([key]) => key))
   for (const [key, label, description] of expected) {
@@ -187,7 +135,7 @@ test('Intel launch toggles save their boolean state and flash label', () => {
     assert.equal(config.launch[field.key], false, field.key)
     assert.equal(saved.at(-1), field.label + ': Off', field.key)
   }
-  assert.equal(saved.length, 14)
+  assert.equal(saved.length, 12)
 })
 
 test('AMD launch toggles save their boolean state and flash label', () => {
@@ -219,7 +167,7 @@ test('AMD launch toggles save their boolean state and flash label', () => {
   assert.equal(saved.length, 12)
 })
 
-test('NVIDIA launch toggles save their boolean state and flash label', () => {
+test('vendor launch toggles save their boolean state and flash label', () => {
   const names = ['handleLaunchInput', 'setLaunchOptionValue']
   const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
   const config = { launch: {} }
@@ -232,7 +180,8 @@ test('NVIDIA launch toggles save their boolean state and flash label', () => {
   }
   runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), state)
   const toggle = key => Object.assign(new FakeInput(), { type: 'checkbox', reportValidity: () => true, key })
-  for (const field of launchFields.filter(f => f.control === 'toggle' && f.tab === 'nvidia')) {
+  const toggles = launchFields.filter(f => f.control === 'toggle' && (f.tab === 'amd' || f.tab === 'intel'))
+  for (const field of toggles) {
     config.launch[field.key] = false
     const on = toggle(field.key)
     on.checked = true
@@ -245,7 +194,7 @@ test('NVIDIA launch toggles save their boolean state and flash label', () => {
     assert.equal(config.launch[field.key], false, field.key)
     assert.equal(saved.at(-1), field.label + ': Off', field.key)
   }
-  assert.equal(saved.length, 30)
+  assert.equal(saved.length, toggles.length * 2)
 })
 
 const stickKeys = ['left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve']

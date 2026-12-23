@@ -28,13 +28,12 @@ The Play page is the main dashboard. It contains:
 
 ## Settings page
 
-Settings has 13 tabs and a search box plus a changed-only filter. Any section can be reset to defaults.
+Settings has 12 tabs and a search box plus a changed-only filter. Any section can be reset to defaults.
 
 | Tab | Main controls |
 | --- | --- |
 | **Display** | Resolution presets (16:9, 16:10, 3440×1440), Borderless or Windowed mode, VSync, Allow Tearing, frame-rate cap, gamma, HDR10, performance overlay options, shader-progress visibility, ultrawide |
 | **Upscaling & Frame Gen** | Upscaler (DLSS, FSR, XeSS, game TAAU), mode, sharpening, frame generation, latency reduction, quick setup buttons |
-| **NVIDIA RTX** | RTX feature switches, One-Click Master Optimization Switch, DLSS 5 Neural Rendering controls |
 | **AMD Radeon** | FidelityFX, Anti-Lag 2 and RDNA feature switches, master switch |
 | **Intel Arc** | XeSS, XeLL, IGCL and Xe-Core switches, master switch |
 | **Quality & World** | Texture detail, draw distance scale, crowd and traffic density |

@@ -565,8 +565,7 @@ test('Trim simulates whole profile and tier steps and restores both with one Und
 })
 test('PS5 Pro applies curated detail, NVIDIA synergy and keeps custom launch toggles', () => {
   const custom = {
-    useMfgUnlocker: true, nvidiaSer: true, nvidiaMegaGeometry: true, nvidiaNtc: true,
-    nvidiaWorkGraphs: true, nvidiaOmmDmm: true,
+    useMfgUnlocker: true, mfgUnlocker: 'custom.dll',
   }
   for (const nvidia of [true, false]) {
     const app = fixture()
@@ -781,7 +780,6 @@ test('Handheld profiles tune resolution, upscaling, latency and unified VRAM by 
     assert.equal(app.config.launch.cardBudget, 5120)
     assert.equal(app.config.launch.streamBudget, 2048)
     assert.equal(app.config.launch.amdAntiLag2, antiLag)
-    assert.equal(app.config.launch.nvidiaRebarHeapTuning, vendorId === 0x10de)
     assert.equal(app.values.upscaler, upscaler)
     assert.equal(app.values.upscaler_mode, 'balanced')
     assert.equal(app.values.frame_rate, '45')
@@ -814,7 +812,6 @@ test('Handheld Mode and console switches undo every changed launch and setting i
   const baseLaunch = {
     console: 'series-x', resolution: '1920x1080', handheldMode: false, handheldProfile: 'balanced',
     cardBudget: null, streamBudget: null, dstorageCacheGb: null,
-    nvidiaRebarHeapTuning: true, nvidiaRtxIo: true, nvidiaVrsTier2: true,
     amdAntiLag2: false, amdAgsWave64: false, amdAgsDepthBoundsSam: false,
     amdRayDenoiserVrs: false, amdFsrFrameGen: false,
   }

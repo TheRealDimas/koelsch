@@ -813,7 +813,7 @@ mod tests {
         for nullable in [false, true] {
             let mut json = serde_json::json!({
                 "tag_name":"v0.5.0", "draft":false, "prerelease":false,
-                "html_url":"https://github.com/TheRealDimas/koelsch/releases/tag/v0.5.0"
+                "html_url":"https://github.com/undrrtd-dev/koelsch/releases/tag/v0.5.0"
             });
             if nullable {
                 json["name"] = serde_json::Value::Null;
@@ -868,14 +868,14 @@ mod tests {
         assert_eq!(info.current_version, CURRENT_VERSION);
         assert_eq!(info.latest_version, "0.0.7-beta");
         assert_eq!(info.release_name, "KOELSCH v0.0.7-beta");
-        assert_eq!(info.release_url, "https://github.com/TheRealDimas/koelsch/releases/tag/v0.0.7-beta");
+        assert_eq!(info.release_url, "https://github.com/undrrtd-dev/koelsch/releases/tag/v0.0.7-beta");
         assert_eq!(
             info.asset_url.as_deref(),
-            Some("https://github.com/TheRealDimas/koelsch/releases/download/v0.0.7-beta/koelsch-win64.zip")
+            Some("https://github.com/undrrtd-dev/koelsch/releases/download/v0.0.7-beta/koelsch-win64.zip")
         );
         assert_eq!(
             info.checksums_url.as_deref(),
-            Some("https://github.com/TheRealDimas/koelsch/releases/download/v0.0.7-beta/SHA256SUMS.txt")
+            Some("https://github.com/undrrtd-dev/koelsch/releases/download/v0.0.7-beta/SHA256SUMS.txt")
         );
         assert_eq!(info.asset_size, None);
         assert_eq!(info.source, "GitHub");
@@ -917,11 +917,11 @@ mod tests {
     #[test]
     fn html_release_pages_yield_only_canonical_older_tags() {
         let html = r#"
-<a href="/TheRealDimas/koelsch/releases/tag/v0.0.1-beta">old</a>
-<a href="/TheRealDimas/koelsch/releases/tag/v0.0.7-beta">new</a>
-<a href="/TheRealDimas/koelsch/releases/tag/v0.0.7-beta">duplicate</a>
-<a href="/TheRealDimas/koelsch/releases/tag/not-a-tag">invalid</a>
-<a href="/TheRealDimas/koelsch/releases/download/v0.0.8-beta/koelsch-win64.zip">asset</a>"#;
+<a href="/undrrtd-dev/koelsch/releases/tag/v0.0.1-beta">old</a>
+<a href="/undrrtd-dev/koelsch/releases/tag/v0.0.7-beta">new</a>
+<a href="/undrrtd-dev/koelsch/releases/tag/v0.0.7-beta">duplicate</a>
+<a href="/undrrtd-dev/koelsch/releases/tag/not-a-tag">invalid</a>
+<a href="/undrrtd-dev/koelsch/releases/download/v0.0.8-beta/koelsch-win64.zip">asset</a>"#;
         assert_eq!(
             html_release_tags(html),
             ["v0.0.1-beta", "v0.0.7-beta"]

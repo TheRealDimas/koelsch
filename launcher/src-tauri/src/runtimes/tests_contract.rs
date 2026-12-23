@@ -63,34 +63,10 @@ fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
         ),
         ("mfg", "mfg", "pinned", "MFGUnlocker.dll"),
         (
-            "ntc",
-            "",
-            "pinned",
-            "rtx_ntc.dll ntc-license.txt ntc-third-party-licenses.txt",
-        ),
-        (
-            "rtxio",
-            "",
-            "pinned",
-            "dstorage.dll dstoragecore.dll rtxio-license.txt rtxio-notices.txt",
-        ),
-        (
-            "aftermath",
-            "",
-            "pinned",
-            "GFSDK_Aftermath_Lib.x64.dll aftermath-license.txt",
-        ),
-        (
             "intel-igcl",
             "",
             "pinned",
             "ControlLib.dll D3D12/D3D12Core.dll D3D12/LICENSE.txt",
-        ),
-        (
-            "nvapi",
-            "",
-            "pinned",
-            "nvapi64.dll D3D12/D3D12Core.dll D3D12/LICENSE.txt",
         ),
     ];
     let temp = tempfile::tempdir().unwrap();
@@ -99,8 +75,8 @@ fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
     assert_eq!(missing.len(), installed.len());
     for (a, b) in missing.iter().zip(&installed) {
         assert_eq!((a.id, a.folder), (b.id, b.folder));
-        if a.id == "nvapi" || a.id == "intel-igcl" {
-            // nvapi64.dll comes from the driver; status(root) checks System32.
+        if a.id == "intel-igcl" {
+            // ControlLib.dll comes from the driver; status(root) checks System32.
             assert!(b.missing.iter().all(|name| a.missing.contains(name)));
         } else {
             assert_eq!(to_value(a).unwrap(), to_value(b).unwrap());
@@ -282,7 +258,7 @@ fn runtime_progress_payload() {
 #[cfg(target_os="linux")]
 #[test]
 fn linux_runtime_catalog_and_direct_lookup_exclude_windows_only_packages(){
- for id in ["agility", "ntc", "rtxio", "aftermath", "nvapi", "intel-igcl"] {
+ for id in ["agility", "intel-igcl"] {
   assert!(lookup(id).is_err(), "{id}");
   assert!(!list(None).iter().any(|p| p.id == id), "{id}");
  }
@@ -290,9 +266,9 @@ fn linux_runtime_catalog_and_direct_lookup_exclude_windows_only_packages(){
 }
 
 #[test]
-fn powershell_downloader_matches_new_rtx_packages() {
+fn powershell_downloader_matches_intel_package() {
     let script = include_str!("../../../../scripts/get-runtimes.ps1").to_ascii_uppercase();
-    for id in ["ntc", "rtxio", "aftermath", "nvapi", "intel-igcl"] {
+    for id in ["intel-igcl"] {
         let package = lookup(id).unwrap();
         let Source::Archive { url, pin: Some(pin) } = package.source else {
             panic!("{id} must be a pinned archive");
@@ -314,20 +290,17 @@ fn powershell_downloader_matches_new_rtx_packages() {
             }
         }
     }
-    assert!(script.contains("NVAPI64.DLL"));
     assert!(script.contains("CONTROLLIB.DLL"));
 }
 
 #[test]
-fn nvapi_checks_the_driver_file_and_agility_runtime() {
-    let nvapi = lookup("nvapi").unwrap();
-    assert_eq!(system_members(nvapi), ["nvapi64.dll"]);
+fn intel_igcl_checks_the_driver_file_and_runtime() {
     let igcl = lookup("intel-igcl").unwrap();
     assert_eq!(system_members(igcl), ["ControlLib.dll"]);
     assert!(igcl.members.iter().any(|m| m.name == "D3D12/D3D12Core.dll"));
+    assert!(igcl.members.iter().any(|m| m.name == "D3D12/LICENSE.txt"));
     assert!(system_members(lookup("sdl").unwrap()).is_empty());
-    assert!(nvapi.members.iter().any(|m| m.name == "D3D12/D3D12Core.dll"));
-    assert!(nvapi.members.iter().any(|m| m.name == "D3D12/LICENSE.txt"));
+    assert!(lookup("nvapi").is_err());
 }
 
 #[test]

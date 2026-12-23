@@ -297,11 +297,10 @@ impl Runner {
                 warn_foreign_shaders(config, root, output);
                 if nvidia {
                     let gpu = crate::hardware::for_config(config).gpu;
-                    ensure_nvprofile_with(
+                    ensure_nvprofile(
                         gpu.as_deref(),
                         &config.paths.larp_exe,
                         root,
-                        config.launch.nvidia_drs_auto_tuning,
                         output,
                     );
                 }
@@ -309,16 +308,6 @@ impl Runner {
             Kind::Shaders => {
                 crate::pcsetup::repair_bundled_promoted_sidecars(config, root);
                 warn_foreign_shaders(config, root, output);
-                if nvidia && config.launch.nvidia_drs_auto_tuning {
-                    let gpu = crate::hardware::for_config(config).gpu;
-                    ensure_nvprofile_with(
-                        gpu.as_deref(),
-                        &config.paths.larp_exe,
-                        root,
-                        true,
-                        output,
-                    );
-                }
             }
             Kind::Profile => {}
         };
@@ -332,11 +321,7 @@ impl Runner {
             && !self.active.lock().unwrap().cancelled
         {
             output.message("Applying NVIDIA shader profile (UAC prompt)…");
-            if run_nvprofile_elevated_with(
-                &config.paths.larp_exe,
-                root,
-                config.launch.nvidia_drs_auto_tuning,
-            ) {
+            if run_nvprofile_elevated(&config.paths.larp_exe, root) {
                 let recheck = planned(ctx, config, root, kind, false)?;
                 return self.execute(recheck, output, false);
             }

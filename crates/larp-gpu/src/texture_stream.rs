@@ -107,11 +107,7 @@ pub fn set(next: Mode) {
 /// Menu status line for the setting.
 pub fn status() -> String {
     let m = mode();
-            let backend = match crate::rtx_runtime::decompression_priority() {
-        crate::rtx_runtime::HardwareDecompression::Ntc => "NTC",
-        crate::rtx_runtime::HardwareDecompression::DirectStorage => "DirectStorage",
-        crate::rtx_runtime::HardwareDecompression::CpuFallback => "CPU workers",
-    };
+    let backend = "CPU workers";
     format!(
         "{} active: {} mip jump, {:.0}% prefetch lead, {} upload ring, {} decompression{}.",
         m.label(),
