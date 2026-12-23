@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.5 - Setup result colors and shader scan labels
+
+### Launcher
+- **Setup fix results:** A completed setup fix such as the NVIDIA shader cache profile now shows its result in green on success and in red on failure. After a successful fix, the passed checks list opens so the green result stays visible.
+- **NVIDIA profile check:** Windows child processes receive a fallback `ALLUSERSPROFILE` folder when the parent environment lacks it. The NVIDIA shader cache profile check now reads the same driver settings database as elevated fixes and other programs, so a check turns green on every launch method.
+- **Shader scan labels:** During a scan, the Prepare drawer shows **Shaders found** with the unique shader count and a `{0} / {1} files scanned` fraction. The Logs panel names the count **Shaders found** while scanning. All labels are translated in 13 languages.
+- **Version 0.1.5:** Manifests, lockfiles, CLI version strings and overlay badges report 0.1.5.
+
+### Cache impact
+- No shader translator, pipeline, texture or DirectStorage cache changes. Existing caches stay compatible.
+
 ## 0.1.4 - Adaptive frame pacing and mapped placement
 
 ### Runtime

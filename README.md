@@ -15,7 +15,7 @@ Rather than modifying or redistributing game code, KOELSCH operates as a clean-r
 
 ## Current Status & Multi-Title Roadmap
 
-• Stable release: v0.1.4 adds adaptive frame pacing, an in-game and launcher mapped placement switch, a graphics adapter picker, DirectStorage cache segment rotation, and texture prewarm up to available VRAM without a percentage cap or System RAM staging, and keeps the rest of the v0.1.3 feature set and caches compatible.
+• Stable release: v0.1.5 shows completed setup fixes in green on success and in red on failure, keeps the passed checks list open so the result stays visible, gives Windows child processes a fallback `ALLUSERSPROFILE` folder so the NVIDIA shader cache profile check matches elevated fixes, and labels shader scanning in the Prepare drawer with **Shaders found** and a file scan fraction. It keeps the rest of the v0.1.4 feature set and caches compatible.
 • Expanding Library Support: Engineering continues to generalize larp system-call stubs, audio and storage handlers, and shader translation passes so KOELSCH can boot and run as many user-supplied Xbox Series titles as possible out of the box.
 • Multi-title isolation: Library roots and game folders are unlimited, and every title keeps its own TitleId-scoped saves, mods, DLC, overrides and virtual filesystem.
 
