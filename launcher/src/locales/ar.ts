@@ -1232,6 +1232,7 @@ export default {
   "Shader replacements": "المظللات البديلة",
   "Shader translation finished in compatibility mode": "اكتمل تحويل المظللات في وضع التوافق",
   "Shaders": "المظللات",
+  "Shaders found": "المظللات المكتشفة",
   "Shaders{0}": "المظللات{0}",
   "Shadows & Ray Tracing": "الظلال وتتبع الأشعة",
   "Sharpening strength (adv.)": "قوة زيادة الحدة (متقدم)",

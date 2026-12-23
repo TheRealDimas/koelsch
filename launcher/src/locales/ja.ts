@@ -1153,6 +1153,7 @@ export default {
   "Shader replacements": "シェーダーの置き換え",
   "Shader translation finished in compatibility mode": "互換モードでシェーダーの変換が完了しました",
   "Shaders": "シェーダー",
+  "Shaders found": "検出したシェーダー",
   "Shadows & Ray Tracing": "影とレイトレーシング",
   "Shadows of particles.": "パーティクルの影。",
   "Sharpening filter used with DLSS: AMD RCAS (anti-ringing + denoise, default) or AMD CAS (contrast-adaptive micro-contrast). Switches live.": "DLSS で使うシャープ化フィルター: AMD RCAS (リンギング抑制 + ノイズ除去、デフォルト) または AMD CAS (コントラスト適応型のマイクロコントラスト)。すぐに切り替わります。",

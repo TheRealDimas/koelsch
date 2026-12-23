@@ -1382,6 +1382,7 @@ export default {
   "Shader replacements": "셰이더 교체 파일",
   "Shader translation finished in compatibility mode": "호환 모드 셰이더 번역 완료",
   "Shaders": "셰이더",
+  "Shaders found": "발견된 셰이더",
   "Shaders{0}": "셰이더{0}",
   "Shadows & Ray Tracing": "그림자 및 레이 트레이싱",
   "Shadows of particles.": "연기·먼지·파티클이 만드는 그림자 사용 여부입니다.",

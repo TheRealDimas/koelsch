@@ -1232,6 +1232,7 @@ export default {
   "Shader replacements": "Alternatif shader dosyaları",
   "Shader translation finished in compatibility mode": "Uyumluluk modunda shader dönüştürme tamamlandı",
   "Shaders": "Shader'lar",
+  "Shaders found": "Bulunan gölgelendiriciler",
   "Shaders{0}": "Shader'lar{0}",
   "Shadows & Ray Tracing": "Gölgeler ve ışın izleme",
   "Sharpening strength (adv.)": "Keskinleştirme gücü (gelişmiş)",

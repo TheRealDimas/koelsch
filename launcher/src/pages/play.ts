@@ -91,8 +91,12 @@ function updateShaderDrawer(): void {
   const cPipes = el('shader-c-pipelines')
   const cElapsed = el('shader-c-elapsed')
 
+  const scanning = state.shaderStats.scanning
+  const scanFiles = scanning ? state.shaderStats.scanFiles : null
+  const scanTotalFiles = scanning ? state.shaderStats.scanTotalFiles : null
+  const scanUnique = scanning ? state.shaderStats.scanUnique : null
   const label = el('shader-counter-label')
-  if (label) label.textContent = t(state.shaderStats.label)
+  if (label) label.textContent = t(scanning ? 'Shaders found' : state.shaderStats.label)
   // Use the same stage-aware values as the Play and Logs progress panels.
   const synced = typeof progressValues === 'function' ? progressValues() : null
   const done = synced ? synced.done : state.process.done ?? state.shaderStats.done
@@ -116,9 +120,11 @@ function updateShaderDrawer(): void {
   if (pctEl) pctEl.textContent = pct != null ? `${pct}%` : '…'
   const counts = el('shader-counts')
   if (counts) {
-    counts.textContent = done != null && total != null
-      ? t('{0} / {1}', done.toLocaleString(getLanguage()), total.toLocaleString(getLanguage()))
-      : ''
+    counts.textContent = scanning && scanFiles != null && scanTotalFiles != null
+      ? t('{0} / {1} files scanned', scanFiles.toLocaleString(getLanguage()), scanTotalFiles.toLocaleString(getLanguage()))
+      : done != null && total != null
+        ? t('{0} / {1}', done.toLocaleString(getLanguage()), total.toLocaleString(getLanguage()))
+        : ''
   }
   const eta = el('shader-eta')
   if (eta) {
@@ -137,8 +143,9 @@ function updateShaderDrawer(): void {
   }
 
   if (cTrans) {
-    cTrans.textContent =
-      done != null && total != null ? t('{0} / {1}', done.toLocaleString(getLanguage()), total.toLocaleString(getLanguage())) : done != null ? done.toLocaleString(getLanguage()) : '—'
+    cTrans.textContent = scanning
+      ? scanUnique != null ? scanUnique.toLocaleString(getLanguage()) : '—'
+      : done != null && total != null ? t('{0} / {1}', done.toLocaleString(getLanguage()), total.toLocaleString(getLanguage())) : done != null ? done.toLocaleString(getLanguage()) : '—'
   }
   if (cCached) cCached.textContent = state.shaderStats.cached != null ? state.shaderStats.cached.toLocaleString(getLanguage()) : '—'
   if (cPipes) cPipes.textContent = state.shaderStats.pipelines != null ? state.shaderStats.pipelines.toLocaleString(getLanguage()) : '—'

@@ -319,7 +319,7 @@ function logsProgressCellsHtml(v: { done: number | null; total: number | null })
   return `<dl class="shader-counters logs-progress-counters">
     ${cell('logs-c-progress', t(label), progress)}
     ${scanning
-      ? cell('logs-c-shaders', t('Shaders'), format(stats?.scanUnique))
+      ? cell('logs-c-shaders', t('Shaders found'), format(stats?.scanUnique))
       : cell('logs-c-cached', t('Cached'), format(stats?.cached))}
     ${cell('logs-c-pipelines', t('Pipelines'), format(stats?.pipelines))}
     ${cell('logs-c-failed', t('Failed'), format(stats?.failureCount))}

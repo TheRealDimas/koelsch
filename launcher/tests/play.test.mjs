@@ -277,13 +277,38 @@ test('Prepare drawer and footer include scan progress before shader translation'
   s.updateShaderDrawer()
   assert.equal(s.elements['shader-msg'].textContent, 'Scanning game shader archives (~1–2 min on first pass)…')
   assert.equal(s.elements['shader-pct'].textContent, '2%')
-  assert.equal(s.elements['shader-counts'].textContent, '30 / 120')
+  assert.equal(s.elements['shader-counter-label'].textContent, 'Shaders found')
+  assert.equal(s.elements['shader-c-translated'].textContent, '12')
+  assert.equal(s.elements['shader-counts'].textContent, '30 / 120 files scanned', 'the scan fraction must name files, not shaders')
 
   s.shaderStats.ingest('PROGRESS 0/100')
   s.updateShaderDrawer()
   assert.equal(s.elements['shader-msg'].textContent, 'Preparing shaders')
   assert.equal(s.elements['shader-pct'].textContent, '7%')
+  assert.equal(s.elements['shader-counter-label'].textContent, 'Processed')
+  assert.equal(s.elements['shader-c-translated'].textContent, '0 / 100')
   assert.equal(s.elements['shader-counts'].textContent, '0 / 100')
+})
+
+test('the first scan snapshot shows found shaders separately from the file count', () => {
+  const s = fixture()
+  s.process = { kind: 'shaders', active: true }
+  for (const id of ['shader-drawer', 'shader-msg', 'shader-pct', 'shader-counts', 'shader-eta', 'shader-track',
+    'shader-fill', 'shader-c-translated', 'shader-counter-label']) {
+    s.elements[id] = { textContent: '', style: {}, hidden: false, classList: { toggle() {} },
+      setAttribute() {}, removeAttribute() {} }
+  }
+  for (const line of [
+    'PREWARM_STAGE 1/3 shaders',
+    'containers   scanning for shaders (files scanned: 1/110, unique shaders: 1, processed: 0)',
+  ]) s.shaderStats.ingest(line)
+  s.updateShaderDrawer()
+  assert.equal(s.elements['shader-counter-label'].textContent, 'Shaders found')
+  assert.equal(s.elements['shader-c-translated'].textContent, '1')
+  assert.equal(s.elements['shader-counts'].textContent, '1 / 110 files scanned')
+  s.shaderStats.scanUnique = null
+  s.updateShaderDrawer()
+  assert.equal(s.elements['shader-c-translated'].textContent, '—')
 })
 
 test('footer bar uses the same stage-aware progress and counts as the Logs panel', () => {

@@ -1395,6 +1395,7 @@ export default {
   "Shader replacements": "著色器替換",
   "Shader translation finished in compatibility mode": "已在相容模式下完成著色器轉換",
   "Shaders": "著色器",
+  "Shaders found": "已找到著色器",
   "Shaders {0}%": "著色器 {0}%",
   "Shaders · {0}%": "著色器 · {0}%",
   "Shaders{0}": "著色器{0}",

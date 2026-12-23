@@ -1409,6 +1409,7 @@ export default {
   "Shader replacements": "Замены шейдеров",
   "Shader translation finished in compatibility mode": "Преобразование шейдеров в режиме совместимости завершено",
   "Shaders": "Шейдеры",
+  "Shaders found": "Найдено шейдеров",
   "Shaders{0}": "Шейдеры{0}",
   "Shadows & Ray Tracing": "Тени и трассировка лучей",
   "Shadows of particles.": "Тени частиц.",

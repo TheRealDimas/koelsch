@@ -1370,6 +1370,7 @@ export default {
   "Shader replacements": "着色器替换",
   "Shader translation finished in compatibility mode": "已在兼容模式下完成着色器转换",
   "Shaders": "着色器",
+  "Shaders found": "已找到着色器",
   "Shaders{0}": "着色器{0}",
   "Shadows & Ray Tracing": "阴影与光线追踪",
   "Shadows of particles.": "粒子投射的阴影。",

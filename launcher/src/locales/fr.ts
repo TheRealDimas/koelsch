@@ -1400,6 +1400,7 @@ export default {
   "Shader replacements": "Remplacements de shaders",
   "Shader translation finished in compatibility mode": "Conversion des shaders terminée en mode de compatibilité",
   "Shaders": "Shaders",
+  "Shaders found": "Shaders trouvés",
   "Shaders{0}": "Shaders{0}",
   "Shadows & Ray Tracing": "Ombres et ray tracing",
   "Shadows of particles.": "Ombres des particules.",

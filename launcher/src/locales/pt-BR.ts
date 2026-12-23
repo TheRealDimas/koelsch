@@ -1232,6 +1232,7 @@ export default {
   "Shader replacements": "Shaders substitutos",
   "Shader translation finished in compatibility mode": "Conversão de shaders concluída no modo de compatibilidade",
   "Shaders": "Shaders",
+  "Shaders found": "Shaders encontrados",
   "Shaders{0}": "Shaders{0}",
   "Shadows & Ray Tracing": "Sombras e ray tracing",
   "Sharpening strength (adv.)": "Intensidade da nitidez (avançado)",
