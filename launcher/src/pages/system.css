@@ -72,6 +72,16 @@
   border-radius: 6px;
   background: color-mix(in srgb, var(--warn) 9%, transparent);
 }
+.system-page .setup-row .runtime-files-note.setup-result[data-result="ok"] {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 42%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.system-page .setup-row .runtime-files-note.setup-result[data-result="error"] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+}
 .system-page .setup-row .runtime-actions {
   flex-direction: row;
   align-items: center;

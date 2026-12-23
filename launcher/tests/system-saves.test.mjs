@@ -7,7 +7,7 @@ import { t } from '../src/i18n.ts'
 
 const names = ['esc', 'tx', 'renderSetup', 'renderHardware', 'renderSetupRow', 'renderRuntimeRow', 'renderRuntimes',
   'renderRuntimeBadgeHtml', 'runtimeDot', 'runSetupAction', 'compactGpuName', 'formatBytes', 'larpRootDir',
-  'isBulkSetupFix', 'confirmSaveImport', 'confirmSaveRestore', 'slotCount', 'saveDate']
+  'isBulkSetupFix', 'revealPassedCheck', 'confirmSaveImport', 'confirmSaveRestore', 'slotCount', 'saveDate']
 const functions = statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name.text))
 assert.equal(functions.length, names.length)
 const script = launcherScript(functions.map(n => n.getText().replace(/^export /, '')).join('\n'))
@@ -74,6 +74,39 @@ test('System shows the preferred adapter driver even without an NVIDIA setup che
   s.setupChecks = []
   s.hardware.driverVersion = '32.0.21001.9024'
   assert.match(s.renderHardware(), /32\.0\.21001\.9024/)
+})
+
+test('System colors setup results green on success and red on failure', () => {
+  const s = fixture()
+  const check = { status: 'warn', id: 'nvprofile', title: 'NVIDIA shader cache profile', detail: 'Default 512 MB', fix: 'Apply NVIDIA profile' }
+  s.setupResults = { nvprofile: 'NVIDIA shader cache profile applied.' }
+  s.setupResultErrors = { nvprofile: false }
+  assert.match(s.renderSetupRow(check), /runtime-files-note setup-result" data-result="ok"[^>]*>NVIDIA shader cache profile applied\./)
+  s.setupResultErrors = { nvprofile: true }
+  assert.match(s.renderSetupRow(check), /runtime-files-note setup-result" data-result="error"[^>]*>NVIDIA shader cache profile applied\./)
+  assert.doesNotMatch(s.renderSetupRow(check), /data-result="ok"/)
+})
+
+test('System keeps a successful fix result visible after the check passes', async () => {
+  const s = fixture()
+  s.tab = 'System'
+  s.passedChecksOpen = false
+  let renders = 0
+  s.renderPane = () => renders++
+  s.setNotice = () => {}
+  s.setupChecks = [{ status: 'warn', id: 'nvprofile', title: 'NVIDIA shader cache profile', detail: 'Default 512 MB', fix: 'Apply NVIDIA profile' }]
+  s.applySetupFix = async id => {
+    s.setupResults[id] = 'NVIDIA shader cache profile applied.'
+    s.setupResultErrors = { [id]: false }
+    return true
+  }
+  s.refreshPcChecks = async () => {
+    s.setupChecks = [{ status: 'ok', id: 'nvprofile', title: 'NVIDIA shader cache profile', detail: 'Shader heap raised' }]
+  }
+  await s.runSetupAction('setup-fix', { dataset: { fix: 'nvprofile' } })
+  assert.equal(s.passedChecksOpen, true)
+  assert.equal(renders, 1)
+  assert.match(s.renderSetup(), /<details id="passed-checks" open>[^]*setup-result" data-result="ok"[^>]*>NVIDIA shader cache profile applied\./)
 })
 
 test('components group by plan and preserve each secondary action and inline progress', () => {

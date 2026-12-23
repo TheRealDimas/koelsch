@@ -6,7 +6,33 @@ pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    // NVAPI finds the driver's settings database through ALLUSERSPROFILE.
+    // A stripped parent environment can omit it; give children the standard
+    // folder so checks and the game see the same profile as other programs.
+    if std::env::var_os("ALLUSERSPROFILE").is_none_or(|value| value.is_empty()) {
+        command.env(
+            "ALLUSERSPROFILE",
+            all_users_profile(
+                std::env::var_os("ProgramData"),
+                std::env::var_os("SystemDrive"),
+            ),
+        );
+    }
     command
+}
+
+fn all_users_profile(
+    program_data: Option<std::ffi::OsString>,
+    system_drive: Option<std::ffi::OsString>,
+) -> std::ffi::OsString {
+    if let Some(program_data) = program_data.filter(|value| !value.is_empty()) {
+        return program_data;
+    }
+    let mut path = system_drive
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "C:".into());
+    path.push(r"\ProgramData");
+    path
 }
 
 use crate::{config::Config, process::Kind};
@@ -192,6 +218,26 @@ impl LaunchContext {
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[test]
+    fn fills_the_driver_database_folder_for_sparse_environments() {
+        assert_eq!(
+            all_users_profile(None, None),
+            std::ffi::OsString::from(r"C:\ProgramData")
+        );
+        assert_eq!(
+            all_users_profile(Some("".into()), Some("D:".into())),
+            std::ffi::OsString::from(r"D:\ProgramData")
+        );
+        assert_eq!(
+            all_users_profile(Some(r"E:\Shared".into()), Some("D:".into())),
+            std::ffi::OsString::from(r"E:\Shared")
+        );
+        assert_eq!(
+            all_users_profile(None, Some("".into())),
+            std::ffi::OsString::from(r"C:\ProgramData")
+        );
+    }
 
     #[test]
     fn stop_posts_once_and_waits_only_until_the_original_deadline() {

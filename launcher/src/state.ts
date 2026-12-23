@@ -137,6 +137,7 @@ class LauncherState {
   passedChecksOpen = false
   setupBusy: string | null = null
   setupResults: Record<string, string> = {}
+  setupResultErrors?: Record<string, boolean>
   saveOverview?: {
     dataDir: string
     titleId?: string | null

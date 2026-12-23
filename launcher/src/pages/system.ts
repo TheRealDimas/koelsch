@@ -391,16 +391,19 @@ async function applySetupFix(id: string): Promise<boolean> {
         clearTrimUndo(true)
       }
       state.setupResults[id] = t('Recommended settings applied.')
+      ;(state.setupResultErrors ??= {})[id] = false
     } else if (id === 'gpu') {
       await invoke<void>('open_link', { name: 'larpcity-releases' })
     } else if (id === 'driver') {
       await invoke<void>('open_link', { name: 'nvidia-driver' })
     } else {
       state.setupResults[id] = await invoke<string>('pc_fix', { config: state.config, id })
+      ;(state.setupResultErrors ??= {})[id] = false
     }
     return true
   } catch (error) {
     state.setupResults[id] = String(error)
+    ;(state.setupResultErrors ??= {})[id] = true
     return false
   } finally {
     state.setupBusy = null
@@ -417,12 +420,21 @@ async function applyAllSetupFixes(): Promise<void> {
     if (!await applySetupFix(check.id)) errors.push(backendText(state.setupResults[check.id]))
   }
   await refreshPcChecks()
+  for (const check of fixable) revealPassedCheck(check.id, true)
   if (errors.length) {
     setNotice(errors.join('\n'), true)
     return
   }
   const reboot = fixable.some(c => c.reboot)
   setNotice(reboot ? t('Recommended fixes applied. Restart Windows so the pagefile / GPU scheduling changes take effect.') : t('Recommended fixes applied.'))
+}
+
+/** Keep a successful result visible after its check moves into the passed list. */
+function revealPassedCheck(id: string, ok: boolean): void {
+  if (!ok || !state.setupResults[id] || state.passedChecksOpen) return
+  if (state.tab !== 'System' || !state.setupChecks.some(c => c.id === id && c.status === 'ok')) return
+  state.passedChecksOpen = true
+  views.renderPane()
 }
 
 function renderHardware(): string {
@@ -468,6 +480,7 @@ function renderSetupRow(check: SetupCheck): string {
   const dot = check.status === 'ok' ? 'ok' : check.status === 'info' ? 'hollow' : 'warn'
   const busy = state.setupBusy === check.id
   const result = state.setupResults[check.id]
+  const resultError = state.setupResultErrors?.[check.id] === true
   const flags = [check.admin ? t('Admin') : '', check.reboot ? t('Restart') : ''].filter(Boolean)
   return `
     <article class="runtime-row setup-row" data-status="${esc(check.status)}">
@@ -479,7 +492,7 @@ function renderSetupRow(check: SetupCheck): string {
           ${check.status === 'info' ? `<span class="runtime-tag">${tx('Info')}</span>` : ''}
         </div>
         ${check.detail && check.detail !== check.title ? `<p class="runtime-detail">${esc(backendText(check.detail))}</p>` : ''}
-        ${result ? `<p class="runtime-files-note">${esc(backendText(result))}</p>` : ''}
+        ${result ? `<p class="runtime-files-note setup-result" data-result="${resultError ? 'error' : 'ok'}">${esc(backendText(result))}</p>` : ''}
       </div>
       ${check.fix ? `<div class="runtime-actions" role="group" aria-label="${tx(check.title)}">
         ${flags.map(flag => `<span class="runtime-tag">${esc(flag)}</span>`).join('')}
@@ -549,13 +562,17 @@ async function runSetupAction(name: string, triggerBtn?: HTMLButtonElement): Pro
   switch (name) {
     case 'setup-recheck':
       if (state.setupLoading || state.runtimeLoading || state.runtimeBusy) return
-      for (const check of state.setupChecks) delete state.setupResults[check.id]
+      for (const check of state.setupChecks) {
+        delete state.setupResults[check.id]
+        if (state.setupResultErrors) delete state.setupResultErrors[check.id]
+      }
       await Promise.all([refreshPcChecks(), refreshRuntimes()])
       break
     case 'setup-pagefile':
       if (state.setupChecks.some(c => c.id === 'pagefile' && c.fix)) {
         const ok = await applySetupFix('pagefile')
         await refreshPcChecks()
+        revealPassedCheck('pagefile', ok)
         setNotice(state.setupResults.pagefile, !ok)
       }
       break
@@ -564,6 +581,7 @@ async function runSetupAction(name: string, triggerBtn?: HTMLButtonElement): Pro
       if (id) {
         const ok = await applySetupFix(id)
         await refreshPcChecks()
+        revealPassedCheck(id, ok)
         if (state.setupResults[id] && (!ok || state.setupChecks.some(c => c.id === id && c.status === 'ok'))) {
           setNotice(state.setupResults[id], !ok)
         }
