@@ -12,12 +12,14 @@
 //! work. Both limits are per process, so the game keeps the normal search and
 //! its mods.
 
-use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
 
 /// Call first in `main`, before anything can load a DLL or start a thread.
 pub(crate) fn restrict() {
     // SAFETY: documented process-local flag; unlike SetDllDirectoryW, this is
-    // not inherited by child processes, so vodka.exe keeps normal mod search.
+    // not inherited by child processes, so koelsch.exe keeps normal mod search.
     // If it fails, the launcher still runs with the import protection.
     unsafe {
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -37,7 +39,13 @@ mod tests {
     };
 
     /// Windows DLLs that mods replace. None is on the KnownDLLs list.
-    const PROXIES: [&str; 5] = ["winmm.dll", "dxgi.dll", "d3d12.dll", "version.dll", "dinput8.dll"];
+    const PROXIES: [&str; 5] = [
+        "winmm.dll",
+        "dxgi.dll",
+        "d3d12.dll",
+        "version.dll",
+        "dinput8.dll",
+    ];
     const PROBE: &str = "platform::windows::dll_search::tests::probe_beside_proxies";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -66,15 +74,25 @@ mod tests {
     #[test]
     #[cfg(target_env = "msvc")]
     fn the_linker_limits_static_imports_to_system32() {
-        assert_eq!(u32::from(dependent_load_flags()), LOAD_LIBRARY_SEARCH_SYSTEM32.0);
+        assert_eq!(
+            u32::from(dependent_load_flags()),
+            LOAD_LIBRARY_SEARCH_SYSTEM32.0
+        );
     }
 
     #[test]
     fn main_restricts_the_search_before_anything_else() {
         let source = include_str!("../../main.rs");
         let body = source.split_once("\nfn main() {").unwrap().1;
-        let first: String = body.lines().filter(|line| !line.trim_start().starts_with("//")).take(3).collect();
-        assert_eq!(first.split_whitespace().collect::<String>(), "#[cfg(windows)]platform::dll_search::restrict();");
+        let first: String = body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .take(3)
+            .collect();
+        assert_eq!(
+            first.split_whitespace().collect::<String>(),
+            "#[cfg(windows)]platform::dll_search::restrict();"
+        );
     }
 
     /// Runs a copy of this executable from a folder of unloadable proxies.
@@ -98,8 +116,12 @@ mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success() && text.contains("1 passed"), "{}\n{text}{}", output.status,
-            String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{}\n{text}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -109,14 +131,24 @@ mod tests {
         // SAFETY: a null buffer is never passed; no library is unloaded here.
         let system = unsafe {
             let mut buffer = [0; 260];
-            let length = windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buffer)) as usize;
+            let length =
+                windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buffer))
+                    as usize;
             PathBuf::from(String::from_utf16_lossy(&buffer[..length]))
         };
         for name in PROXIES {
             // SAFETY: loads a Windows DLL by name, as Direct3D and drivers do.
-            let module = unsafe { LoadLibraryW(&HSTRING::from(name)) }.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let module = unsafe { LoadLibraryW(&HSTRING::from(name)) }
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
             let path = module_path(module);
-            assert!(path.parent().unwrap().as_os_str().eq_ignore_ascii_case(&system), "{}", path.display());
+            assert!(
+                path.parent()
+                    .unwrap()
+                    .as_os_str()
+                    .eq_ignore_ascii_case(&system),
+                "{}",
+                path.display()
+            );
         }
     }
 }

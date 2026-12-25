@@ -10,9 +10,6 @@ use crate::config;
 use crate::{Reply, reply};
 use quick_xml::{Reader, events::Event};
 
-#[path = "../../../crates/larp-game/src/manifest.rs"]
-mod manifest;
-
 // Called under the settings lock before Config::load can migrate a saved config.
 // A broken link or an unreadable config is not a new installation.
 pub fn no_config(path: &Path) -> bool {
@@ -30,14 +27,15 @@ pub async fn inspect_game_dir(path: PathBuf) -> Reply<Option<String>> {
 pub(crate) fn resolve_game_path(path: PathBuf) -> Reply<(PathBuf, PathBuf)> {
     #[cfg(target_os = "linux")]
     {
-        let file = reply(crate::platform::Environment::capture().game(&path))?;
-        let folder = file.parent().ok_or("Missing game folder")?.to_owned();
+        let env = crate::platform::Environment::capture();
+        let file = reply(env.game(&path))?;
+        let folder = reply(env.game_folder(&path, &file))?;
         Ok((folder, file))
     }
     #[cfg(windows)]
     {
         reply(config::validate_path("gameDir", &path))?;
-        let file = path.join(config::GAME_EXE);
+        let file = crate::library::game_executable(&path);
         Ok((path, file))
     }
 }
@@ -67,7 +65,7 @@ fn image_version(path: &Path) -> Option<String> {
 }
 
 fn manifest_version(path: &Path) -> Option<String> {
-    let file = manifest::find_title_manifest(path)?;
+    let file = crate::package::find_title_manifest(path)?;
     // Only read the package identity near the start of the manifest.
     let mut reader = Reader::from_reader(BufReader::new(File::open(file).ok()?.take(256 * 1024)));
     let mut buffer = Vec::new();
@@ -104,7 +102,11 @@ mod tests {
             let fallback = dir.join(name);
             fs::write(&fallback, r#"<Game><Identity Version="1.2.3.4"/></Game>"#).unwrap();
             assert_eq!(manifest_version(dir).as_deref(), Some("1.2.3.4"));
-            for name in ["MicrosoftGame.Config", "MicrosoftGame.config", "mICROSOFTgame.CONFIG"] {
+            for name in [
+                "MicrosoftGame.Config",
+                "MicrosoftGame.config",
+                "mICROSOFTgame.CONFIG",
+            ] {
                 let primary = dir.join(name);
                 fs::write(&primary, r#"<Game><Identity Version="5.6.7.8"/></Game>"#).unwrap();
                 assert_eq!(manifest_version(dir).as_deref(), Some("5.6.7.8"));
@@ -143,7 +145,10 @@ mod tests {
             (game.as_path(), standard.as_path()),
             (custom.as_path(), custom.as_path()),
         ] {
-            assert_eq!(resolve_game_path(path.to_owned()).unwrap(), (game.clone(), file.to_owned()));
+            assert_eq!(
+                resolve_game_path(path.to_owned()).unwrap(),
+                (game.clone(), file.to_owned())
+            );
             assert_eq!(inspect(path).unwrap(), None);
         }
     }

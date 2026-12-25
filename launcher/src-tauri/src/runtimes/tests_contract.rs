@@ -224,12 +224,12 @@ fn runtime_progress_payload() {
     }
 }
 
-#[cfg(target_os="linux")]
+#[cfg(target_os = "linux")]
 #[test]
-fn linux_runtime_catalog_and_direct_lookup_exclude_agility(){
- assert!(lookup("agility").is_err());
- assert!(!list(None).iter().any(|p|p.id=="agility"));
- assert!(lookup("sdl").is_ok());
+fn linux_runtime_catalog_and_direct_lookup_exclude_agility() {
+    assert!(lookup("agility").is_err());
+    assert!(!list(None).iter().any(|p| p.id == "agility"));
+    assert!(lookup("sdl").is_ok());
 }
 
 #[test]
@@ -241,7 +241,10 @@ fn folder_actions_resolve_only_known_components_within_the_install() {
     assert_eq!(component_dir(root, Some("dlss")).unwrap(), root);
     assert!(component_dir(root, Some("../data")).is_err());
     fs::create_dir(root.join("dlss")).unwrap();
-    assert_eq!(component_dir(root, Some("dlss")).unwrap(), root.join("dlss"));
+    assert_eq!(
+        component_dir(root, Some("dlss")).unwrap(),
+        root.join("dlss")
+    );
     #[cfg(target_os = "linux")]
     {
         let other = tempfile::tempdir().unwrap();

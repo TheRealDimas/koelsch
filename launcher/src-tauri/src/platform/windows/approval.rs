@@ -3,7 +3,7 @@
 //! two helpers from changing anything at the same time.
 //!
 //! - The launcher stores the approval in its user's registry, under the
-//!   volatile key `HKCU\Software\VODKA\PcSetup\Approvals` (nothing in it
+//!   volatile key `HKCU\Software\KOELSCH\PcSetup\Approvals` (nothing in it
 //!   outlives the logon), named by the operation ID. The record holds the
 //!   verb, the preview's fingerprint, the runner, an expiry and the SHA-256
 //!   of a fresh random nonce. Only the helper's command line carries the
@@ -20,24 +20,26 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_USERS, KEY_CREATE_SUB_KEY, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
-    REG_OPTION_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW,
-    RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_USERS, KEY_CREATE_SUB_KEY, KEY_QUERY_VALUE, KEY_SET_VALUE,
+    REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 /// How long an approval stays valid after Apply, the Windows prompt included.
 pub(crate) const APPROVAL_TTL_SECS: u64 = 5 * 60;
 /// Machine-wide, so helpers of different users and sessions exclude each other.
-pub(crate) const HELPER_LOCK: &str = r"Global\VODKA-PcSetup-Helper";
+pub(crate) const HELPER_LOCK: &str = r"Global\KOELSCH-PcSetup-Helper";
 /// How long a helper waits for another one to finish.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-const PARENT: PCWSTR = w!(r"Software\VODKA\PcSetup");
+const PARENT: PCWSTR = w!(r"Software\KOELSCH\PcSetup");
 const APPROVALS: PCWSTR = w!("Approvals");
-const APPROVALS_PATH: &str = r"Software\VODKA\PcSetup\Approvals";
+const APPROVALS_PATH: &str = r"Software\KOELSCH\PcSetup\Approvals";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,7 +58,11 @@ fn sha256_hex(text: &str) -> String {
 
 /// Compares without stopping at the first difference.
 fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 impl Approval {
@@ -73,7 +79,14 @@ impl Approval {
     /// The helper's arguments match this record exactly, its nonce hashes
     /// to the stored hash, and it is neither expired nor dated further
     /// ahead than an approval can be.
-    pub(crate) fn accepts(&self, verb: &str, token: &str, exe: Option<&str>, nonce: &str, now: u64) -> bool {
+    pub(crate) fn accepts(
+        &self,
+        verb: &str,
+        token: &str,
+        exe: Option<&str>,
+        nonce: &str,
+        now: u64,
+    ) -> bool {
         let exe_matches = match (self.exe.as_deref(), exe) {
             (None, None) => true,
             (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
@@ -105,17 +118,23 @@ pub(crate) fn consume(
     nonce: &str,
     now: u64,
 ) -> bool {
-    store.take(operation).is_some_and(|approval| approval.accepts(verb, token, exe, nonce, now))
+    store
+        .take(operation)
+        .is_some_and(|approval| approval.accepts(verb, token, exe, nonce, now))
 }
 
 /// `n` random bytes from the system's preferred generator, as hex.
 pub(crate) fn random_hex(n: usize) -> Option<String> {
-    use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
     let mut bytes = vec![0u8; n];
     // SAFETY: a writable buffer of its own length and no algorithm handle,
     // as BCRYPT_USE_SYSTEM_PREFERRED_RNG requires.
     let status = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
-    status.is_ok().then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
+    status
+        .is_ok()
+        .then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A string SID such as `S-1-5-21-...`, and nothing a registry path could
@@ -144,7 +163,13 @@ pub(crate) fn current_sid() -> Option<String> {
         let mut size = 0u32;
         let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
         let mut buffer = vec![0u64; (size as usize).div_ceil(8).max(1)];
-        let read = GetTokenInformation(token, TokenUser, Some(buffer.as_mut_ptr().cast()), size, &mut size);
+        let read = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            size,
+            &mut size,
+        );
         let _ = CloseHandle(token);
         read.ok()?;
         let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
@@ -174,7 +199,17 @@ impl LauncherApprovals {
         // SAFETY: constant names and out handles. The parent is an ordinary
         // key; only the approvals below it are volatile.
         let status = unsafe {
-            RegCreateKeyExW(HKEY_CURRENT_USER, PARENT, None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_CREATE_SUB_KEY, None, &mut parent, None)
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PARENT,
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_CREATE_SUB_KEY,
+                None,
+                &mut parent,
+                None,
+            )
         };
         if status != ERROR_SUCCESS {
             return Err(status.0);
@@ -183,7 +218,17 @@ impl LauncherApprovals {
         let mut key = HKEY::default();
         // SAFETY: as above.
         let status = unsafe {
-            RegCreateKeyExW(parent.0, APPROVALS, None, PCWSTR::null(), REG_OPTION_VOLATILE, KEY_SET_VALUE | KEY_QUERY_VALUE, None, &mut key, None)
+            RegCreateKeyExW(
+                parent.0,
+                APPROVALS,
+                None,
+                PCWSTR::null(),
+                REG_OPTION_VOLATILE,
+                KEY_SET_VALUE | KEY_QUERY_VALUE,
+                None,
+                &mut key,
+                None,
+            )
         };
         if status != ERROR_SUCCESS {
             return Err(status.0);
@@ -193,11 +238,20 @@ impl LauncherApprovals {
 
     pub(crate) fn put(operation: &str, approval: &Approval) -> Result<(), u32> {
         let text = serde_json::to_string(approval).map_err(|_| 13u32)?;
-        let bytes: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+        let bytes: Vec<u8> = text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let key = Self::key()?;
         // SAFETY: an open key, a terminated name and a terminated REG_SZ.
-        let status = unsafe { RegSetValueExW(key.0, &HSTRING::from(operation), None, REG_SZ, Some(&bytes)) };
-        if status == ERROR_SUCCESS { Ok(()) } else { Err(status.0) }
+        let status =
+            unsafe { RegSetValueExW(key.0, &HSTRING::from(operation), None, REG_SZ, Some(&bytes)) };
+        if status == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(status.0)
+        }
     }
 
     /// Removes an approval the helper did not consume (a declined prompt,
@@ -217,21 +271,42 @@ pub(crate) struct HelperApprovals<'a> {
 
 impl Approvals for HelperApprovals<'_> {
     fn take(&mut self, operation: &str) -> Option<Approval> {
-        if !valid_sid(self.sid) || operation.is_empty() || !operation.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !valid_sid(self.sid)
+            || operation.is_empty()
+            || !operation.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return None;
         }
         let path = HSTRING::from(format!(r"{}\{APPROVALS_PATH}", self.sid));
         let name = HSTRING::from(operation);
         let mut key = HKEY::default();
         // SAFETY: a terminated path and an out handle.
-        let status = unsafe { RegOpenKeyExW(HKEY_USERS, &path, None, KEY_QUERY_VALUE | KEY_SET_VALUE, &mut key) };
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_USERS,
+                &path,
+                None,
+                KEY_QUERY_VALUE | KEY_SET_VALUE,
+                &mut key,
+            )
+        };
         if status != ERROR_SUCCESS {
             return None;
         }
         let key = Key(key);
         let mut size = 0u32;
         // SAFETY: a size query without a data buffer.
-        let status = unsafe { RegGetValueW(key.0, PCWSTR::null(), &name, RRF_RT_REG_SZ, None, None, Some(&mut size)) };
+        let status = unsafe {
+            RegGetValueW(
+                key.0,
+                PCWSTR::null(),
+                &name,
+                RRF_RT_REG_SZ,
+                None,
+                None,
+                Some(&mut size),
+            )
+        };
         if status != ERROR_SUCCESS || size as usize > 64 * 1024 {
             return None;
         }
@@ -239,7 +314,15 @@ impl Approvals for HelperApprovals<'_> {
         let mut len = (data.len() * 2) as u32;
         // SAFETY: `len` is the writable byte capacity of `data`.
         let status = unsafe {
-            RegGetValueW(key.0, PCWSTR::null(), &name, RRF_RT_REG_SZ, None, Some(data.as_mut_ptr().cast()), Some(&mut len))
+            RegGetValueW(
+                key.0,
+                PCWSTR::null(),
+                &name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(data.as_mut_ptr().cast()),
+                Some(&mut len),
+            )
         };
         // Single use: only a record this helper removed is ever trusted.
         // SAFETY: an open key and a terminated name.
@@ -292,7 +375,7 @@ mod tests {
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const NONCE: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-    const EXE: &str = r"D:\VODKA\vodka.exe";
+    const EXE: &str = r"D:\KOELSCH\koelsch.exe";
 
     #[derive(Default)]
     struct Memory(Vec<(String, Approval)>);
@@ -308,25 +391,72 @@ mod tests {
     fn an_approval_is_single_use_and_bound_to_every_argument() {
         let now = 1_000_000;
         let mut store = Memory::default();
-        store.0.push(("op1".into(), Approval::new("dxr-apply", TOKEN, Some(EXE), NONCE, now)));
+        store.0.push((
+            "op1".into(),
+            Approval::new("dxr-apply", TOKEN, Some(EXE), NONCE, now),
+        ));
         // Only the hash of the nonce is stored.
-        assert!(!serde_json::to_string(&store.0[0].1).unwrap().contains(NONCE));
-        assert!(consume(&mut store, "op1", "dxr-apply", TOKEN, Some(&EXE.to_uppercase()), NONCE, now + 10));
+        assert!(
+            !serde_json::to_string(&store.0[0].1)
+                .unwrap()
+                .contains(NONCE)
+        );
+        assert!(consume(
+            &mut store,
+            "op1",
+            "dxr-apply",
+            TOKEN,
+            Some(&EXE.to_uppercase()),
+            NONCE,
+            now + 10
+        ));
         // Consumed: a replay with the same arguments finds nothing.
-        assert!(!consume(&mut store, "op1", "dxr-apply", TOKEN, Some(EXE), NONCE, now + 10));
+        assert!(!consume(
+            &mut store,
+            "op1",
+            "dxr-apply",
+            TOKEN,
+            Some(EXE),
+            NONCE,
+            now + 10
+        ));
 
         let fresh = || Approval::new("pagefile-apply", TOKEN, None, NONCE, now);
         let other_token = TOKEN.replace('0', "1");
         let other_nonce = NONCE.replace('f', "e");
         for (verb, token, exe, nonce, at, why) in [
             ("pagefile-restore", TOKEN, None, NONCE, now, "verb"),
-            ("pagefile-apply", other_token.as_str(), None, NONCE, now, "fingerprint"),
+            (
+                "pagefile-apply",
+                other_token.as_str(),
+                None,
+                NONCE,
+                now,
+                "fingerprint",
+            ),
             ("pagefile-apply", TOKEN, Some(EXE), NONCE, now, "runner"),
-            ("pagefile-apply", TOKEN, None, other_nonce.as_str(), now, "nonce"),
-            ("pagefile-apply", TOKEN, None, NONCE, now + APPROVAL_TTL_SECS + 1, "expired"),
+            (
+                "pagefile-apply",
+                TOKEN,
+                None,
+                other_nonce.as_str(),
+                now,
+                "nonce",
+            ),
+            (
+                "pagefile-apply",
+                TOKEN,
+                None,
+                NONCE,
+                now + APPROVAL_TTL_SECS + 1,
+                "expired",
+            ),
         ] {
             let mut store = Memory(vec![("op".into(), fresh())]);
-            assert!(!consume(&mut store, "op", verb, token, exe, nonce, at), "{why}");
+            assert!(
+                !consume(&mut store, "op", verb, token, exe, nonce, at),
+                "{why}"
+            );
             // A refused record is consumed too.
             assert!(store.0.is_empty(), "{why}");
         }
@@ -334,10 +464,24 @@ mod tests {
         let mut future = fresh();
         future.expires = now + 10 * APPROVAL_TTL_SECS;
         assert!(!future.accepts("pagefile-apply", TOKEN, None, NONCE, now));
-        assert!(fresh().accepts("pagefile-apply", TOKEN, None, NONCE, now + APPROVAL_TTL_SECS));
+        assert!(fresh().accepts(
+            "pagefile-apply",
+            TOKEN,
+            None,
+            NONCE,
+            now + APPROVAL_TTL_SECS
+        ));
         // Another operation's record is not this one.
         let mut store = Memory(vec![("op".into(), fresh())]);
-        assert!(!consume(&mut store, "other", "pagefile-apply", TOKEN, None, NONCE, now));
+        assert!(!consume(
+            &mut store,
+            "other",
+            "pagefile-apply",
+            TOKEN,
+            None,
+            NONCE,
+            now
+        ));
         assert_eq!(store.0.len(), 1);
     }
 
@@ -346,7 +490,15 @@ mod tests {
         for good in ["S-1-5-21-1004336348-1177238915-682003330-512", "S-1-5-18"] {
             assert!(valid_sid(good), "{good}");
         }
-        for bad in ["", "S-1-", "S-1-5--1", r"S-1-5\..\x", "S-1-5-21 ", "s-1-5-18", "X-1-5-18"] {
+        for bad in [
+            "",
+            "S-1-",
+            "S-1-5--1",
+            r"S-1-5\..\x",
+            "S-1-5-21 ",
+            "s-1-5-18",
+            "X-1-5-18",
+        ] {
             assert!(!valid_sid(bad), "{bad}");
         }
         assert!(current_sid().is_some_and(|sid| valid_sid(&sid)));
@@ -359,7 +511,7 @@ mod tests {
     fn a_second_helper_waits_for_the_first_one() {
         use std::sync::mpsc::channel;
         // A name of this test's own, so a real helper is never involved.
-        let name = format!(r"Local\VODKA-PcSetup-Test-{}", random_hex(8).unwrap());
+        let name = format!(r"Local\KOELSCH-PcSetup-Test-{}", random_hex(8).unwrap());
         let (held, wait_held) = channel();
         let (release, wait_release) = channel::<()>();
         let first = {

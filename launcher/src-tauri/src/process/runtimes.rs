@@ -4,7 +4,7 @@ pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
     config::validate_path("larpExe", exe)?;
     Ok(exe
         .parent()
-        .context("The VODKA executable needs a parent directory")?
+        .context("The KOELSCH executable needs a parent directory")?
         .to_owned())
 }
 
@@ -107,7 +107,9 @@ pub(super) fn dlss_fg_runtime(
     }
     match nvidia_arch().as_deref() {
         Some("turing" | "ampere") if int8 => DlssFg::Int8,
-        Some("turing" | "ampere") if launch.use_mfg_unlocker && choice.starts_dlss() => DlssFg::Unlocker,
+        Some("turing" | "ampere") if launch.use_mfg_unlocker && choice.starts_dlss() => {
+            DlssFg::Unlocker
+        }
         // Native 2x is ready without a plugin (#3798).
         Some("ada")
             if launch.use_mfg_unlocker && choice.starts_dlss() && choice.multiplier != "2x" =>
@@ -187,7 +189,7 @@ pub(super) fn mfg_menu_marked_seen(text: &str) -> Option<String> {
 }
 
 pub(super) fn mark_mfg_menu_seen(root: &Path) {
-    // VODKA already configures the unlocker: keep its first-launch menu closed.
+    // KOELSCH already configures the unlocker: keep its first-launch menu closed.
     let ini = root.join(MFG_UI_INI);
     // Only a missing file is an empty one: a file that cannot be read as
     // text keeps the user's settings instead of being replaced.

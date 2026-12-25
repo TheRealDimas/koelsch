@@ -1,15 +1,15 @@
 //! Only explicit UI commands can change the fixed desktop entry. The shortcut
 //! targets this launcher, so moving settings or changing them needs no rewrite.
-use std::{fs, path::Path};
 #[cfg(test)]
 use std::path::PathBuf;
+use std::{fs, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, async_runtime};
 
-use crate::{Launcher, Reply, begin_operation, platform::shortcut as platform, reply};
 pub(crate) use crate::platform::instance::launcher_path;
+use crate::{Launcher, Reply, begin_operation, platform::shortcut as platform, reply};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,8 +136,8 @@ mod tests {
         let desktop = tempfile::tempdir().unwrap();
         let exe = desktop
             .path()
-            .join("Portable VODKA 日本語")
-            .join("vodka-launcher.exe");
+            .join("Portable KOELSCH 日本語")
+            .join("koelsch-launcher.exe");
         fs::create_dir(exe.parent().unwrap()).unwrap();
         fs::write(&exe, b"fixture").unwrap();
         (desktop, exe)

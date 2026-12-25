@@ -22,9 +22,7 @@ pub(crate) mod pagefile;
 pub(crate) mod shaders;
 mod sources;
 pub(crate) use crate::platform::checks::*;
-pub(crate) use shaders::{
-    audit_shader_replace, release_shader_name, resolve_shader_replace_dir,
-};
+pub(crate) use shaders::{audit_shader_replace, release_shader_name, resolve_shader_replace_dir};
 pub(crate) use sources::{SaveSource, find_saves};
 include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
 
@@ -57,16 +55,23 @@ fn shader_fingerprint_with<'a>(
         match fs::File::open(&path) {
             Ok(mut file) => {
                 let len = file.metadata()?.len();
-                anyhow::ensure!((1..=16 * 1024 * 1024).contains(&len), "Invalid size for {name}");
+                anyhow::ensure!(
+                    (1..=16 * 1024 * 1024).contains(&len),
+                    "Invalid size for {name}"
+                );
                 let read = std::io::copy(&mut file.by_ref().take(len + 1), &mut digest)?;
                 anyhow::ensure!(read == len, "Incomplete read of {name}");
             }
             Err(error)
                 if error.kind() == ErrorKind::NotFound
-                    && fs::symlink_metadata(&path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+                    && fs::symlink_metadata(&path)
+                        .is_err_and(|e| e.kind() == ErrorKind::NotFound)
                     && let Some(bytes) = supplied(name) =>
             {
-                anyhow::ensure!((1..=16 * 1024 * 1024).contains(&bytes.len()), "Invalid size for {name}");
+                anyhow::ensure!(
+                    (1..=16 * 1024 * 1024).contains(&bytes.len()),
+                    "Invalid size for {name}"
+                );
                 digest.update(bytes);
             }
             Err(error) => return Err(error).with_context(|| format!("Missing {name}")),
@@ -144,10 +149,18 @@ pub(crate) fn core_mismatch(selected: &Path) -> Option<CoreMismatch> {
         return None;
     }
     let launcher = std::env::current_exe().ok()?;
-    compare_cores(selected, &launcher.with_file_name("vodka.exe"), env!("VODKA_BUILD_ID"))
+    compare_cores(
+        selected,
+        &launcher.with_file_name("koelsch.exe"),
+        env!("VODKA_BUILD_ID"),
+    )
 }
 
-fn compare_cores(selected: &Path, sibling: &Path, launcher_build: &'static str) -> Option<CoreMismatch> {
+fn compare_cores(
+    selected: &Path,
+    sibling: &Path,
+    launcher_build: &'static str,
+) -> Option<CoreMismatch> {
     use crate::updater::installed_build_id;
 
     // An unstamped custom runner isn't evidence of a different release.
@@ -159,12 +172,21 @@ fn compare_cores(selected: &Path, sibling: &Path, launcher_build: &'static str) 
     };
     // A mixed installation can even have the old core beside the launcher.
     // Offer the picker in that case, never the same file as a replacement.
-    let bundled = sibling.canonicalize().ok().filter(|candidate| {
-        candidate != &resolved
-            && crate::config::validate_path("larpExe", sibling).is_ok()
-            && installed_build_id(candidate).as_deref() == Some(launcher_build)
-    }).map(|_| sibling.to_owned());
-    Some(CoreMismatch { launcher_build, selected_build, selected: selected.to_owned(), bundled })
+    let bundled = sibling
+        .canonicalize()
+        .ok()
+        .filter(|candidate| {
+            candidate != &resolved
+                && crate::config::validate_path("larpExe", sibling).is_ok()
+                && installed_build_id(candidate).as_deref() == Some(launcher_build)
+        })
+        .map(|_| sibling.to_owned());
+    Some(CoreMismatch {
+        launcher_build,
+        selected_build,
+        selected: selected.to_owned(),
+        bundled,
+    })
 }
 
 /// Runtimes whose release is known, to name them when they are selected
@@ -193,17 +215,22 @@ impl SelectedRuntime {
     }
 
     fn selected(config: &Config) -> Self {
-        Self::of(crate::updater::installed_build_id(&config.paths.larp_exe), env!("VODKA_BUILD_ID"))
+        Self::of(
+            crate::updater::installed_build_id(&config.paths.larp_exe),
+            env!("VODKA_BUILD_ID"),
+        )
     }
 
     fn describe(&self) -> String {
         match self {
             Self::Paired => format!("build {}", env!("VODKA_BUILD_ID")),
             Self::Unpaired(None) => "a runtime without a readable build ID".to_owned(),
-            Self::Unpaired(Some(id)) => match KNOWN_OLD_RUNTIMES.iter().find(|(known, _)| known == id) {
-                Some((_, version)) => format!("VODKA {version} (build {id})"),
-                None => format!("build {id}"),
-            },
+            Self::Unpaired(Some(id)) => {
+                match KNOWN_OLD_RUNTIMES.iter().find(|(known, _)| known == id) {
+                    Some((_, version)) => format!("KOELSCH {version} (build {id})"),
+                    None => format!("build {id}"),
+                }
+            }
         }
     }
 }
@@ -227,8 +254,8 @@ impl SidecarRepair {
         match self {
             Self::Nothing | Self::Restored(_) => None,
             Self::OtherRuntime(runtime) => Some(format!(
-                ". Missing declarations were not restored because the selected vodka.exe is {} and this launcher is build {}. \
-                 Select vodka.exe and shader-replace from the same release as this launcher.",
+                ". Missing declarations were not restored because the selected koelsch.exe is {} and this launcher is build {}. \
+                 Select koelsch.exe and shader-replace from the same release as this launcher.",
                 runtime.describe(),
                 env!("VODKA_BUILD_ID"),
             )),
@@ -243,7 +270,10 @@ impl SidecarRepair {
 
 /// The declarations an earlier updater could have skipped that are missing
 /// next to their shader, as plain files in a plain folder.
-fn missing_promoted_sidecars(dir: &Path, sidecars: &[(&'static str, &'static [u8])]) -> Vec<(&'static str, &'static [u8])> {
+fn missing_promoted_sidecars(
+    dir: &Path,
+    sidecars: &[(&'static str, &'static [u8])],
+) -> Vec<(&'static str, &'static [u8])> {
     use std::io::ErrorKind;
 
     if !unlinked_metadata(dir).is_some_and(|m| m.is_dir()) {
@@ -265,13 +295,19 @@ fn missing_promoted_sidecars(dir: &Path, sidecars: &[(&'static str, &'static [u8
 /// retired shaders and foreign pack markers) and linked files or folders
 /// before supplying any missing declarations.
 fn only_bundled_members(dir: &Path) -> bool {
-    let Ok(mut entries) = fs::read_dir(dir) else { return false };
+    let Ok(mut entries) = fs::read_dir(dir) else {
+        return false;
+    };
     entries.all(|entry| {
         let Ok(entry) = entry else { return false };
         let path = entry.path();
-        let Some(meta) = unlinked_metadata(&path) else { return false };
+        let Some(meta) = unlinked_metadata(&path) else {
+            return false;
+        };
         if meta.is_dir() && entry.file_name() == "nvidia-od" {
-            let Ok(mut variants) = fs::read_dir(path) else { return false };
+            let Ok(mut variants) = fs::read_dir(path) else {
+                return false;
+            };
             return variants.all(|file| {
                 file.is_ok_and(|file| {
                     file.path() == dir.join(SHADOW_OD)
@@ -279,7 +315,11 @@ fn only_bundled_members(dir: &Path) -> bool {
                 })
             });
         }
-        meta.is_file() && entry.file_name().to_str().is_some_and(|name| RELEASE_SHADERS.binary_search(&name).is_ok())
+        meta.is_file()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| RELEASE_SHADERS.binary_search(&name).is_ok())
     })
 }
 
@@ -306,7 +346,12 @@ fn restore_promoted_sidecars_checked(
     if !only_bundled_members(dir) {
         return SidecarRepair::OtherPack;
     }
-    let supplied = |name: &str| missing.iter().find(|(n, _)| *n == name).map(|&(_, bytes)| bytes);
+    let supplied = |name: &str| {
+        missing
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, bytes)| bytes)
+    };
     match shader_fingerprint_with(dir, &bundled_names(), supplied) {
         Ok(hash) if hash == expected => {}
         _ => return SidecarRepair::OtherPack,
@@ -326,12 +371,15 @@ fn restore_promoted_sidecars_checked(
 }
 
 fn restore_promoted_sidecars(config: &Config, dir: &Path) -> SidecarRepair {
-    restore_promoted_sidecars_checked(dir, PROMOTED_SIDECARS, SHADER_PACK_SHA256, || SelectedRuntime::selected(config))
+    restore_promoted_sidecars_checked(dir, PROMOTED_SIDECARS, SHADER_PACK_SHA256, || {
+        SelectedRuntime::selected(config)
+    })
 }
 
 pub(crate) fn repair_bundled_promoted_sidecars(config: &Config, root: &Path) {
     let bundled = root.join("shader-replace");
-    if config.paths.shader_replace.as_os_str().is_empty() || config.paths.shader_replace == bundled {
+    if config.paths.shader_replace.as_os_str().is_empty() || config.paths.shader_replace == bundled
+    {
         restore_promoted_sidecars(config, &bundled);
     }
 }
@@ -349,28 +397,39 @@ fn shader_pack_issue(
                 return None;
             }
             let runtime = runtime()?;
-            let pack = format!("shader-replace matches launcher build {launcher_build} (9-bit wide-tile format).");
+            let pack = format!(
+                "shader-replace matches launcher build {launcher_build} (9-bit wide-tile format)."
+            );
             let (status, detail) = match runtime {
                 SelectedRuntime::Paired => return None,
-                SelectedRuntime::Unpaired(Some(_)) => (Status::Bad, format!(
-                    "{pack} The selected vodka.exe is {}. Mixing tile formats across releases causes horizontal \
-                     shadow striping and broken lighting. Select vodka.exe and shader-replace from the same release.",
-                    runtime.describe()
-                )),
-                SelectedRuntime::Unpaired(None) => (Status::Warn, format!(
-                    "{pack} The selected vodka.exe has no matching release stamp (custom/dev build). \
+                SelectedRuntime::Unpaired(Some(_)) => (
+                    Status::Bad,
+                    format!(
+                        "{pack} The selected koelsch.exe is {}. Mixing tile formats across releases causes horizontal \
+                     shadow striping and broken lighting. Select koelsch.exe and shader-replace from the same release.",
+                        runtime.describe()
+                    ),
+                ),
+                SelectedRuntime::Unpaired(None) => (
+                    Status::Warn,
+                    format!(
+                        "{pack} The selected koelsch.exe has no matching release stamp (custom/dev build). \
                      A core based on v0.8.1 or older causes horizontal shadow striping with this pack. \
-                     If shadows or lighting look wrong, restore the official vodka.exe from this release."
-                )),
+                     If shadows or lighting look wrong, restore the official koelsch.exe from this release."
+                    ),
+                ),
             };
             return Some(Check::new("shaders", "Shader replacements", status, detail));
         }
         Ok(_) => "One or more files differ from the bundled shader pack.".to_owned(),
         Err(error) => format!("Cannot verify the bundled shader pack ({error})."),
     };
-    Some(Check::new("shaders", "Shader replacements", Status::Bad, format!(
-        "{issue} Restore the entire shader-replace folder from the matching release."
-    )))
+    Some(Check::new(
+        "shaders",
+        "Shader replacements",
+        Status::Bad,
+        format!("{issue} Restore the entire shader-replace folder from the matching release."),
+    ))
 }
 
 fn bundled_shader_issue(config: &Config, dir: &Path, launcher_build: &str) -> Option<Check> {
@@ -381,28 +440,40 @@ fn bundled_shader_issue(config: &Config, dir: &Path, launcher_build: &str) -> Op
         if crate::platform::WRAPPED || !exe.is_file() {
             return None;
         }
-        Some(SelectedRuntime::of(crate::updater::installed_build_id(exe), launcher_build))
+        Some(SelectedRuntime::of(
+            crate::updater::installed_build_id(exe),
+            launcher_build,
+        ))
     })
 }
 
-/// Older shader files are right for an older vodka.exe. A known other release
+/// Older shader files are right for an older koelsch.exe. A known other release
 /// is the subject of [`core_mismatch`], so only judge this launcher's own core
 /// and builds without a stamp.
 fn old_custom_shaders(config: &Config, root: &Path, launcher_build: &str) -> Option<Check> {
     let check = shaders::check_old_custom_folder(config, root)?;
     let runtime = crate::updater::installed_build_id(&config.paths.larp_exe);
-    (!matches!(SelectedRuntime::of(runtime, launcher_build), SelectedRuntime::Unpaired(Some(_)))).then_some(check)
+    (!matches!(
+        SelectedRuntime::of(runtime, launcher_build),
+        SelectedRuntime::Unpaired(Some(_))
+    ))
+    .then_some(check)
 }
 
 /// Read-only preflight for Play and Prepare Shaders. Health also checks
 /// integrity on dev launchers, but never pairs them by release stamp.
-pub(crate) fn shader_pack_warning(config: &Config, root: &Path, launcher_build: &str) -> Option<String> {
+pub(crate) fn shader_pack_warning(
+    config: &Config,
+    root: &Path,
+    launcher_build: &str,
+) -> Option<String> {
     if let Some(check) = old_custom_shaders(config, root, launcher_build) {
         return Some(check.detail);
     }
     let dir = root.join("shader-replace");
     if launcher_build == "dev"
-        || (!config.paths.shader_replace.as_os_str().is_empty() && config.paths.shader_replace != dir)
+        || (!config.paths.shader_replace.as_os_str().is_empty()
+            && config.paths.shader_replace != dir)
         || !dir.is_dir()
         || dir.join(".vodka-build").exists()
     {
@@ -435,7 +506,9 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
         }
         // Distinguish a missing pair from an orphaned declaration.
         if let Some(name) = RELEASE_SHADERS.iter().find(|name| {
-            !name.ends_with(".dxil") && dir.join(name).is_file() && !dir.join(name).with_extension("dxil").is_file()
+            !name.ends_with(".dxil")
+                && dir.join(name).is_file()
+                && !dir.join(name).with_extension("dxil").is_file()
         }) {
             check.detail.push_str(&format!(" Orphaned sidecar {name}."));
         }
@@ -444,11 +517,14 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
     if let Some(issue) = bundled_shader_issue(config, &dir, launcher_build) {
         return issue;
     }
-    if let Some(retired) = SHIPPED_SHADERS.iter().find(|name| {
-        RELEASE_SHADERS.binary_search(name).is_err() && dir.join(name).is_file()
-    }) {
+    if let Some(retired) = SHIPPED_SHADERS
+        .iter()
+        .find(|name| RELEASE_SHADERS.binary_search(name).is_err() && dir.join(name).is_file())
+    {
         check.status = Status::Warn;
-        check.detail = format!("Retired shader file {retired} found. Restore shader-replace from the matching release.");
+        check.detail = format!(
+            "Retired shader file {retired} found. Restore shader-replace from the matching release."
+        );
     }
     check
 }
@@ -478,7 +554,7 @@ pub struct Check {
     /// Label of a button that opens a preview of an exact, reversible change
     /// (never part of a bulk fix). `admin` and `reboot` describe it too.
     pub review: Option<&'static str>,
-    /// VODKA's earlier change is still in place and can be undone here,
+    /// KOELSCH's earlier change is still in place and can be undone here,
     /// even when the row is OK.
     pub restore: bool,
     /// A change is configured and waits for a restart of Windows.
@@ -616,8 +692,6 @@ const GAME_FILES: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn check_game_files(game_dir: &Path) -> Check {
-    use crate::config::GAME_EXE;
-
     let title = "Game files";
     if game_dir.as_os_str().is_empty() {
         return Check::new(
@@ -627,7 +701,7 @@ pub(crate) fn check_game_files(game_dir: &Path) -> Check {
             "Choose the game folder in Settings → Launcher → Folders first.",
         );
     }
-    check_game_executable(&game_dir.join(GAME_EXE))
+    check_game_executable(&crate::library::game_executable(game_dir))
 }
 
 pub(crate) fn check_game_executable(exe: &Path) -> Check {
@@ -649,6 +723,16 @@ pub(crate) fn check_game_executable(exe: &Path) -> Check {
             format!(
                 "Could not read a valid header from {name}. Check the game folder and verify the executable."
             ),
+        );
+    }
+    // These data files belong to the reference title. Other games keep their
+    // own layout, so only the executable header is checked for them.
+    if !name.eq_ignore_ascii_case(crate::config::GAME_EXE) {
+        return Check::new(
+            "gamefiles",
+            title,
+            Status::Ok,
+            "The game executable is present and readable.",
         );
     }
     let missing: Vec<&str> = GAME_FILES
@@ -697,7 +781,7 @@ mod tests {
     fn setup_runner_rejects_invalid_checks_and_fixes() {
         let temp = tempfile::tempdir().unwrap();
         let title = temp.path().join(crate::config::GAME_EXE);
-        let launcher = temp.path().join("VODKA-Launcher.exe");
+        let launcher = temp.path().join("KOELSCH-Launcher.exe");
         let missing = temp.path().join("missing.exe");
         fs::write(&title, b"fixture").unwrap();
         fs::write(&launcher, b"fixture").unwrap();
@@ -836,7 +920,6 @@ mod tests {
         assert_eq!(nvidia_version((15 << 16) | 7242), None);
         assert_eq!(nvidia_version((32u64 << 48) | (15 << 16) | 10000), None);
     }
-
 }
 
 #[cfg(test)]
@@ -854,16 +937,23 @@ mod shared_tests {
         config.paths.shader_replace.clear();
         let mut skipped = Vec::new();
         for name in RELEASE_SHADERS.iter().copied().chain([SHADOW_OD]) {
-            if matches!(name.rsplit('.').next(), Some("dxil" | "views" | "interface")) {
+            if matches!(
+                name.rsplit('.').next(),
+                Some("dxil" | "views" | "interface")
+            ) {
                 fs::copy(source.join(name), dir.join(name)).unwrap();
             } else {
                 skipped.push(name);
             }
         }
         assert_eq!(skipped.len(), 16);
-        assert_eq!(shaders::check_shader_replace(&config, temp.path()).status, Status::Warn);
+        assert_eq!(
+            shaders::check_shader_replace(&config, temp.path()).status,
+            Status::Warn
+        );
         let paired = || SelectedRuntime::Paired;
-        let repair = restore_promoted_sidecars_checked(&dir, PROMOTED_SIDECARS, SHADER_PACK_SHA256, paired);
+        let repair =
+            restore_promoted_sidecars_checked(&dir, PROMOTED_SIDECARS, SHADER_PACK_SHA256, paired);
         assert_eq!(repair, SidecarRepair::Restored(16));
         let check = check_shader_replace(&config, temp.path());
         assert_eq!(check.status, Status::Ok, "{}", check.detail);
@@ -874,19 +964,29 @@ mod shared_tests {
         }
         let shader = dir.join("2dc364df5d3278b8.compute.dxil");
         fs::write(&shader, b"tampered").unwrap();
-        let repair = restore_promoted_sidecars_checked(&dir, PROMOTED_SIDECARS, SHADER_PACK_SHA256, paired);
+        let repair =
+            restore_promoted_sidecars_checked(&dir, PROMOTED_SIDECARS, SHADER_PACK_SHA256, paired);
         assert_eq!(repair, SidecarRepair::OtherPack);
         assert!(skipped.iter().all(|name| !dir.join(name).exists()));
         assert_eq!(fs::read(shader).unwrap(), b"tampered");
-        assert!(bundled_fingerprint(&dir).is_err(), "missing declarations must stay missing");
+        assert!(
+            bundled_fingerprint(&dir).is_err(),
+            "missing declarations must stay missing"
+        );
         let supplied = |name: &str| embedded(name);
-        assert_ne!(shader_fingerprint_with(&dir, &bundled_names(), supplied).unwrap(), SHADER_PACK_SHA256);
+        assert_ne!(
+            shader_fingerprint_with(&dir, &bundled_names(), supplied).unwrap(),
+            SHADER_PACK_SHA256
+        );
     }
 
     const OLD_RUNTIME: &str = "88d765f72692-20261211220843";
 
     fn embedded(name: &str) -> Option<&'static [u8]> {
-        PROMOTED_SIDECARS.iter().find(|(n, _)| *n == name).map(|&(_, bytes)| bytes)
+        PROMOTED_SIDECARS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, bytes)| bytes)
     }
 
     /// A complete pack whose declarations are the launcher's own bytes, and
@@ -904,11 +1004,18 @@ mod shared_tests {
     fn a_complete_pack_holds_this_release_and_nothing_else() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("shader-replace");
-        assert!(!bundled_pack_complete(&dir, ""), "a folder that cannot be listed");
+        assert!(
+            !bundled_pack_complete(&dir, ""),
+            "a folder that cannot be listed"
+        );
         let expected = fixture_pack(&dir);
         assert!(bundled_pack_complete(&dir, &expected));
         assert!(!bundled_pack_complete(&dir, SHADER_PACK_SHA256));
-        for extra in ["0123456789abcdef.hlsl", "0123456789abcdef.compute.dxil", ".shader-pack-version"] {
+        for extra in [
+            "0123456789abcdef.hlsl",
+            "0123456789abcdef.compute.dxil",
+            ".shader-pack-version",
+        ] {
             fs::write(dir.join(extra), b"extra").unwrap();
             assert!(!bundled_pack_complete(&dir, &expected), "{extra}");
             fs::remove_file(dir.join(extra)).unwrap();
@@ -960,14 +1067,20 @@ mod shared_tests {
         let expected = fixture_pack(&dir);
         let removed = remove_sidecars(&dir);
         assert_eq!(removed.len(), 16);
-        assert_eq!(repair(&dir, &expected, SelectedRuntime::Paired), SidecarRepair::Restored(16));
+        assert_eq!(
+            repair(&dir, &expected, SelectedRuntime::Paired),
+            SidecarRepair::Restored(16)
+        );
         for name in removed {
             assert_eq!(fs::read(dir.join(name)).unwrap(), embedded(name).unwrap());
         }
         assert_eq!(bundled_fingerprint(&dir).unwrap(), expected);
         // Only some missing: the same verification, the same result.
         fs::remove_file(dir.join("940c2635dc1312f4.compute.tsrvs")).unwrap();
-        assert_eq!(repair(&dir, &expected, SelectedRuntime::Paired), SidecarRepair::Restored(1));
+        assert_eq!(
+            repair(&dir, &expected, SelectedRuntime::Paired),
+            SidecarRepair::Restored(1)
+        );
         assert_eq!(bundled_fingerprint(&dir).unwrap(), expected);
     }
 
@@ -980,7 +1093,10 @@ mod shared_tests {
         // The v0.6.0 inventory: older DXIL bytes, a newer shader and its
         // interface absent, a retired shader present.
         fs::write(dir.join("2dc364df5d3278b8.compute.dxil"), b"v0.6.0 shader").unwrap();
-        for name in ["0aa7934094794dbf.compute.dxil", "e4a9f58e3acfcf7b.compute.interface"] {
+        for name in [
+            "0aa7934094794dbf.compute.dxil",
+            "e4a9f58e3acfcf7b.compute.interface",
+        ] {
             if dir.join(name).is_file() {
                 fs::remove_file(dir.join(name)).unwrap();
             }
@@ -992,11 +1108,17 @@ mod shared_tests {
         let skipped = repair(&dir, &expected, old.clone());
         assert_eq!(skipped, SidecarRepair::OtherRuntime(old));
         let note = skipped.note().unwrap();
-        assert!(note.contains("VODKA v0.6.0") && note.contains(OLD_RUNTIME), "{note}");
+        assert!(
+            note.contains("KOELSCH v0.6.0") && note.contains(OLD_RUNTIME),
+            "{note}"
+        );
         assert_eq!(listing(&dir), before);
 
         // Even a launcher paired with its runtime never writes into it.
-        assert_eq!(repair(&dir, &expected, SelectedRuntime::Paired), SidecarRepair::OtherPack);
+        assert_eq!(
+            repair(&dir, &expected, SelectedRuntime::Paired),
+            SidecarRepair::OtherPack
+        );
         assert_eq!(listing(&dir), before);
     }
 
@@ -1014,7 +1136,11 @@ mod shared_tests {
         ] {
             let extra = dir.join(name);
             fs::write(&extra, b"custom").unwrap();
-            assert_eq!(repair(&dir, &expected, SelectedRuntime::Paired), SidecarRepair::OtherPack, "{name}");
+            assert_eq!(
+                repair(&dir, &expected, SelectedRuntime::Paired),
+                SidecarRepair::OtherPack,
+                "{name}"
+            );
             assert!(removed.iter().all(|file| !dir.join(file).exists()));
             assert_eq!(fs::read(&extra).unwrap(), b"custom");
             fs::remove_file(extra).unwrap();
@@ -1034,12 +1160,18 @@ mod shared_tests {
             .unwrap();
         fs::write(dir.join(other), b"changed").unwrap();
         let before = listing(&dir);
-        assert_eq!(repair(&dir, &expected, SelectedRuntime::Paired), SidecarRepair::OtherPack);
+        assert_eq!(
+            repair(&dir, &expected, SelectedRuntime::Paired),
+            SidecarRepair::OtherPack
+        );
         assert_eq!(listing(&dir), before);
         // Partial: that member missing altogether.
         fs::remove_file(dir.join(other)).unwrap();
         let before = listing(&dir);
-        assert_eq!(repair(&dir, &expected, SelectedRuntime::Paired), SidecarRepair::OtherPack);
+        assert_eq!(
+            repair(&dir, &expected, SelectedRuntime::Paired),
+            SidecarRepair::OtherPack
+        );
         assert_eq!(listing(&dir), before);
         // An existing declaration is never replaced, even when it differs.
         let temp = tempfile::tempdir().unwrap();
@@ -1048,7 +1180,10 @@ mod shared_tests {
         remove_sidecars(&dir);
         let kept = dir.join("2dc364df5d3278b8.compute.cbvs");
         fs::write(&kept, b"keep").unwrap();
-        assert_eq!(repair(&dir, &expected, SelectedRuntime::Paired), SidecarRepair::OtherPack);
+        assert_eq!(
+            repair(&dir, &expected, SelectedRuntime::Paired),
+            SidecarRepair::OtherPack
+        );
         assert_eq!(fs::read(&kept).unwrap(), b"keep");
         assert!(!dir.join("2dc364df5d3278b8.compute.srvs").exists());
     }
@@ -1072,14 +1207,15 @@ mod shared_tests {
         remove_sidecars(&bundled);
         let before = listing(&bundled);
         config.paths.shader_replace.clear();
-        config.paths.larp_exe = temp.path().join("vodka.exe");
+        config.paths.larp_exe = temp.path().join("koelsch.exe");
         repair_bundled_promoted_sidecars(&config, temp.path());
         assert_eq!(listing(&bundled), before);
         let check = check_shader_replace(&config, temp.path());
         assert_eq!(check.status, Status::Warn);
         assert!(check.fix.is_none());
         assert!(
-            check.detail.contains("were not restored") && check.detail.contains("without a readable build ID"),
+            check.detail.contains("were not restored")
+                && check.detail.contains("without a readable build ID"),
             "{}",
             check.detail
         );
@@ -1091,7 +1227,7 @@ mod shared_tests {
         const CURRENT: &str = "926b76cb0a93-20261215054955";
         let temp = tempfile::tempdir().unwrap();
         let selected = temp.path().join("custom.exe");
-        let sibling = temp.path().join("vodka.exe");
+        let sibling = temp.path().join("koelsch.exe");
         let stamp = |file: &Path, id: &str| {
             fs::write(file, format!("MZ\0VODKA-BUILD-ID:{id};")).unwrap();
         };
@@ -1105,7 +1241,12 @@ mod shared_tests {
         assert!(check().unwrap().bundled.is_none());
         stamp(&sibling, OLD_RUNTIME);
         assert!(check().unwrap().bundled.is_none());
-        assert!(compare_cores(&sibling, &temp.path().join("./vodka.exe"), CURRENT).unwrap().bundled.is_none());
+        assert!(
+            compare_cores(&sibling, &temp.path().join("./koelsch.exe"), CURRENT)
+                .unwrap()
+                .bundled
+                .is_none()
+        );
         stamp(&sibling, CURRENT);
         let offer = check().unwrap();
         assert_eq!(offer.selected, selected);
@@ -1119,16 +1260,32 @@ mod shared_tests {
     #[test]
     fn selected_runtime_pairs_only_with_the_same_build() {
         let launcher = "926b76cb0a93-20261215054955";
-        assert_eq!(SelectedRuntime::of(Some(launcher.to_owned()), launcher), SelectedRuntime::Paired);
+        assert_eq!(
+            SelectedRuntime::of(Some(launcher.to_owned()), launcher),
+            SelectedRuntime::Paired
+        );
         let temp = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.paths.larp_exe = temp.path().join("selected.exe");
-        fs::write(&config.paths.larp_exe, format!("MZ\0VODKA-BUILD-ID:{OLD_RUNTIME};")).unwrap();
-        assert_eq!(SelectedRuntime::selected(&config), SelectedRuntime::Unpaired(Some(OLD_RUNTIME.to_owned())));
-        assert_eq!(SelectedRuntime::of(None, launcher), SelectedRuntime::Unpaired(None));
+        fs::write(
+            &config.paths.larp_exe,
+            format!("MZ\0VODKA-BUILD-ID:{OLD_RUNTIME};"),
+        )
+        .unwrap();
+        assert_eq!(
+            SelectedRuntime::selected(&config),
+            SelectedRuntime::Unpaired(Some(OLD_RUNTIME.to_owned()))
+        );
+        assert_eq!(
+            SelectedRuntime::of(None, launcher),
+            SelectedRuntime::Unpaired(None)
+        );
         let old = SelectedRuntime::of(Some(OLD_RUNTIME.to_owned()), launcher);
         assert_eq!(old, SelectedRuntime::Unpaired(Some(OLD_RUNTIME.to_owned())));
-        assert_eq!(old.describe(), format!("VODKA v0.6.0 (build {OLD_RUNTIME})"));
+        assert_eq!(
+            old.describe(),
+            format!("KOELSCH v0.6.0 (build {OLD_RUNTIME})")
+        );
         let other = SelectedRuntime::of(Some("0123456789ab-20260101000000".to_owned()), launcher);
         assert_eq!(other.describe(), "build 0123456789ab-20260101000000");
     }
@@ -1137,18 +1294,27 @@ mod shared_tests {
     fn virtual_members_must_be_truly_absent_and_non_empty() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
-        let names = ["0123456789abcdef.compute.dxil", "0123456789abcdef.compute.srvs"];
+        let names = [
+            "0123456789abcdef.compute.dxil",
+            "0123456789abcdef.compute.srvs",
+        ];
         fs::write(dir.join(names[0]), b"shader").unwrap();
         fs::write(dir.join(names[1]), b"shift 7").unwrap();
         let on_disk = shader_fingerprint(dir, &names).unwrap();
         fs::remove_file(dir.join(names[1])).unwrap();
         let shift = |name: &str| (name == names[1]).then_some(b"shift 7".as_slice());
-        assert_eq!(shader_fingerprint_with(dir, &names, shift).unwrap(), on_disk);
+        assert_eq!(
+            shader_fingerprint_with(dir, &names, shift).unwrap(),
+            on_disk
+        );
         assert!(shader_fingerprint_with(dir, &names, |_| Some(b"".as_slice())).is_err());
         assert!(shader_fingerprint(dir, &names).is_err());
         // A file on disk always wins over the supplied bytes.
         fs::write(dir.join(names[1]), b"shift 6").unwrap();
-        assert_ne!(shader_fingerprint_with(dir, &names, shift).unwrap(), on_disk);
+        assert_ne!(
+            shader_fingerprint_with(dir, &names, shift).unwrap(),
+            on_disk
+        );
     }
 
     #[test]
@@ -1165,8 +1331,15 @@ mod shared_tests {
         remove_sidecars(&other);
         let dir = temp.path().join("shader-replace");
         symlink_dir(&other, &dir).unwrap();
-        assert_eq!(repair(&dir, &expected, SelectedRuntime::Paired), SidecarRepair::Nothing);
-        assert!(PROMOTED_SIDECARS.iter().all(|(name, _)| !other.join(name).exists()));
+        assert_eq!(
+            repair(&dir, &expected, SelectedRuntime::Paired),
+            SidecarRepair::Nothing
+        );
+        assert!(
+            PROMOTED_SIDECARS
+                .iter()
+                .all(|(name, _)| !other.join(name).exists())
+        );
 
         let real = temp.path().join("real");
         let expected = fixture_pack(&real);
@@ -1176,14 +1349,20 @@ mod shared_tests {
         symlink_file(other.join("2dc364df5d3278b8.compute.dxil"), &shader).unwrap();
         // The linked shader's declarations are not candidates, and the pack
         // with them absent is not this release's.
-        assert_eq!(repair(&real, &expected, SelectedRuntime::Paired), SidecarRepair::OtherPack);
+        assert_eq!(
+            repair(&real, &expected, SelectedRuntime::Paired),
+            SidecarRepair::OtherPack
+        );
         assert!(!shader.with_extension("cbvs").exists());
         fs::remove_file(&shader).unwrap();
         fs::copy(other.join("2dc364df5d3278b8.compute.dxil"), &shader).unwrap();
         let missing = other.join("missing");
         let sidecar = shader.with_extension("cbvs");
         symlink_file(&missing, &sidecar).unwrap();
-        assert_eq!(repair(&real, &expected, SelectedRuntime::Paired), SidecarRepair::OtherPack);
+        assert_eq!(
+            repair(&real, &expected, SelectedRuntime::Paired),
+            SidecarRepair::OtherPack
+        );
         assert_eq!(fs::read_link(sidecar).unwrap(), missing);
         assert!(!missing.exists());
         assert!(!shader.with_extension("srvs").exists());
@@ -1193,7 +1372,10 @@ mod shared_tests {
     fn fingerprint_binds_names_and_bytes_and_requires_every_member() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
-        let names = ["0123456789abcdef.compute.dxil", "0123456789abcdef.compute.srvs"];
+        let names = [
+            "0123456789abcdef.compute.dxil",
+            "0123456789abcdef.compute.srvs",
+        ];
         fs::write(dir.join(names[0]), b"shader").unwrap();
         assert!(shader_fingerprint(dir, &names).is_err());
         fs::write(dir.join(names[1]), b"shift 7").unwrap();
@@ -1210,7 +1392,8 @@ mod shared_tests {
     #[test]
     fn wide_tile_pack_requires_matching_release_and_warns_on_custom_cores() {
         let launcher = "123456789abc-20261220123456";
-        let check = |runtime| shader_pack_issue(Ok(SHADER_PACK_SHA256.to_owned()), launcher, || runtime);
+        let check =
+            |runtime| shader_pack_issue(Ok(SHADER_PACK_SHA256.to_owned()), launcher, || runtime);
         assert!(check(Some(SelectedRuntime::Paired)).is_none());
         assert!(check(None).is_none());
         for (id, version) in [
@@ -1221,19 +1404,32 @@ mod shared_tests {
             let issue = check(Some(SelectedRuntime::of(Some(id.to_owned()), launcher))).unwrap();
             assert_eq!(issue.status, Status::Bad);
             assert!(issue.fix.is_none());
-            for term in [launcher, version, id, "9-bit", "horizontal shadow striping", "same release"] {
+            for term in [
+                launcher,
+                version,
+                id,
+                "9-bit",
+                "horizontal shadow striping",
+                "same release",
+            ] {
                 assert!(issue.detail.contains(term), "{}", issue.detail);
             }
         }
         let temp = tempfile::tempdir().unwrap();
-        let exe = temp.path().join("vodka.exe");
+        let exe = temp.path().join("koelsch.exe");
         for bytes in ["MZ", "MZ\0VODKA-BUILD-ID:dev;"] {
             fs::write(&exe, bytes).unwrap();
             let runtime = SelectedRuntime::of(crate::updater::installed_build_id(&exe), launcher);
             let issue = check(Some(runtime)).unwrap();
             assert_eq!(issue.status, Status::Warn);
             assert!(issue.fix.is_none());
-            for term in [launcher, "custom/dev", "v0.8.1 or older", "horizontal shadow striping", "official vodka.exe"] {
+            for term in [
+                launcher,
+                "custom/dev",
+                "v0.8.1 or older",
+                "horizontal shadow striping",
+                "official koelsch.exe",
+            ] {
                 assert!(issue.detail.contains(term), "{}", issue.detail);
             }
         }
@@ -1262,18 +1458,29 @@ mod shared_tests {
         assert_eq!(check.status, Status::Bad);
         assert!(check.fix.is_none() && check.detail.contains("differ"));
         fs::remove_file(dir.join(SHADOW_OD)).unwrap();
-        assert!(check_shader_replace(&config, temp.path()).detail.contains(SHADOW_OD));
+        assert!(
+            check_shader_replace(&config, temp.path())
+                .detail
+                .contains(SHADOW_OD)
+        );
         fs::remove_file(dir.join("2dc364df5d3278b8.compute.dxil")).unwrap();
         let check = check_shader_replace(&config, temp.path());
         assert!(check.detail.contains("Orphaned") && check.fix.is_none());
         config.paths.shader_replace = dir.clone();
         // Naming the bundled directory explicitly must not bypass a release
         // check. A genuinely separate override still belongs to the user.
-        let status = if env!("VODKA_BUILD_ID") == "dev" { Status::Ok } else { Status::Bad };
+        let status = if env!("VODKA_BUILD_ID") == "dev" {
+            Status::Ok
+        } else {
+            Status::Bad
+        };
         assert_eq!(check_shader_replace(&config, temp.path()).status, status);
         config.paths.shader_replace = temp.path().join("custom");
         fs::rename(dir, &config.paths.shader_replace).unwrap();
-        assert_eq!(check_shader_replace(&config, temp.path()).status, Status::Ok);
+        assert_eq!(
+            check_shader_replace(&config, temp.path()).status,
+            Status::Ok
+        );
     }
 
     #[test]
@@ -1315,5 +1522,23 @@ mod shared_tests {
         let missing = check_game_files(temp.path());
         assert_eq!(missing.status, Status::Bad);
         assert!(missing.detail.contains(GAME_FILES[0].1));
+    }
+
+    #[test]
+    fn custom_title_executable_only_needs_a_readable_header() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Other");
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join("MicrosoftGame.Config"),
+            r#"<Game><Identity TitleId="00AB4321"/><ExecutableList><Executable Name="Other.exe"/></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        let mut header = [0u8; 64];
+        header[..2].copy_from_slice(b"MZ");
+        fs::write(folder.join("Other.exe"), header).unwrap();
+        assert_eq!(check_game_files(&folder).status, Status::Ok);
+        fs::write(folder.join("Other.exe"), b"not an executable").unwrap();
+        assert_eq!(check_game_files(&folder).status, Status::Bad);
     }
 }

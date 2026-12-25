@@ -210,7 +210,11 @@ mod tests {
         link_files(t.path(), 4, 16);
         let result = check(&[rtx(t.path())]).unwrap();
         assert_eq!(result.status, Status::Info);
-        assert!(result.detail.contains("PCIe x4 (max x16) (may drop while idle; recheck under load)"));
+        assert!(
+            result
+                .detail
+                .contains("PCIe x4 (max x16) (may drop while idle; recheck under load)")
+        );
         assert!(result.detail.contains("BAR unknown"));
     }
 

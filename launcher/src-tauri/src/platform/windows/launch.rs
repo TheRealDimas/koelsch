@@ -9,10 +9,7 @@ pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-use crate::{
-    config::{Config, GAME_EXE},
-    process::Kind,
-};
+use crate::{config::Config, process::Kind};
 use anyhow::Result;
 use std::{
     ffi::OsStr,
@@ -39,7 +36,7 @@ impl LaunchContext {
     }
     pub(crate) fn play(&self, cmd: &mut Command, c: &Config) {
         cmd.arg("run")
-            .arg(c.paths.game_dir.join(GAME_EXE))
+            .arg(crate::library::active_executable(&c.paths))
             .arg("--execute");
     }
     pub(crate) fn preflight(&self, _: &Command, _: bool) -> Result<String> {
@@ -69,7 +66,7 @@ impl RunningChild {
     ) -> Result<Self> {
         use anyhow::Context;
         Ok(Self {
-            child: installation.spawn(cmd).context("Starting vodka.exe")?,
+            child: installation.spawn(cmd).context("Starting koelsch.exe")?,
             stop_deadline: None,
         })
     }
@@ -218,10 +215,7 @@ mod stop_tests {
             game_window(false, &class("larp")),
             Some(GameWindow::Presenter)
         );
-        assert_eq!(
-            game_window(true, &class("title")),
-            Some(GameWindow::Title)
-        );
+        assert_eq!(game_window(true, &class("title")), Some(GameWindow::Title));
         for other in ["", "larp-backdrop", "#32770", "ModOverlay"] {
             assert_eq!(game_window(false, &class(other)), None, "{other}");
         }

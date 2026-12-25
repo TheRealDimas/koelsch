@@ -2,8 +2,8 @@ use super::*;
 
 const HOST: &str = "2026-12-12T10:41:33.655710Z ERROR larp_gpu::host: host device: no D3D12 device; command lists will not run error=Fehler (0x887E0003)";
 const SDK: &str = "Error: The D3D12 SDK version configuration of the host exe is invalid.";
-const INIT: &str = "Error: VODKA could not initialize Direct3D 12 (0x80004005).";
-const BARRIERS: &str = "Error: VODKA requires Direct3D 12 enhanced barriers (0x887A0004).";
+const INIT: &str = "Error: KOELSCH could not initialize Direct3D 12 (0x80004005).";
+const BARRIERS: &str = "Error: KOELSCH requires Direct3D 12 enhanced barriers (0x887A0004).";
 const PIECES: &str = "Error: no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound";
 const THROW: &str =
     "larp: unhandled exception 0xe06d7363 at KERNELBASE.dll+0xc56ca (C++ .J = 0x887e0003 thrown)";
@@ -461,7 +461,8 @@ fn tile_layout_failure_surfaces_the_repair_instead_of_a_crash_card() {
     #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt;
 
-    let guidance = "Incompatible lighting-tile shaders: restore vodka.exe and shader-replace/ together.";
+    let guidance =
+        "Incompatible lighting-tile shaders: restore koelsch.exe and shader-replace/ together.";
     let error = format!("Error: {guidance} Folder path. Affected files: example.compute.dxil");
     for kind in [Kind::Play, Kind::Shaders] {
         let mut report = RunReport {
@@ -475,11 +476,15 @@ fn tile_layout_failure_surfaces_the_repair_instead_of_a_crash_card() {
             compatibility_mode: false,
             diagnostics: diagnostics_for(kind, &[&error, "Stack backtrace:", "  0: example"]),
         };
-        let diagnose = |report: &RunReport| diagnose_exit(kind, report, Path::new(""), Path::new(""), None);
+        let diagnose =
+            |report: &RunReport| diagnose_exit(kind, report, Path::new(""), Path::new(""), None);
         let (message, hint, crash) = diagnose(&report);
         assert_eq!(message, guidance);
         assert!(hint.is_none() && crash.is_none());
-        for lines in [vec![&*error, "Error: another failure"], vec![&*error, THROW]] {
+        for lines in [
+            vec![&*error, "Error: another failure"],
+            vec![&*error, THROW],
+        ] {
             report.diagnostics = diagnostics_for(kind, &lines);
             assert_ne!(diagnose(&report).0, guidance);
         }
@@ -519,13 +524,17 @@ fn release_preflight_pairs_the_actual_pack_with_the_selected_core() {
     config.paths.shader_replace.clear();
     config.paths.larp_exe.clear();
     assert!(shader_pack_warning(&config, root, launcher).is_none());
-    config.paths.larp_exe = temp.path().join("vodka.exe");
+    config.paths.larp_exe = temp.path().join("koelsch.exe");
     for (stamp, expected) in [
         (launcher, None),
         ("da4549a76632-20261219050901", Some("v0.8.1")),
         ("dev", Some("custom/dev")),
     ] {
-        fs::write(&config.paths.larp_exe, format!("MZ\0VODKA-BUILD-ID:{stamp};")).unwrap();
+        fs::write(
+            &config.paths.larp_exe,
+            format!("MZ\0VODKA-BUILD-ID:{stamp};"),
+        )
+        .unwrap();
         let warning = shader_pack_warning(&config, root, launcher);
         if let Some(detail) = expected {
             let warning = warning.unwrap();
@@ -606,7 +615,7 @@ fn breakpoint_hints_require_the_actual_game_fault_site() {
 fn crash_record_is_scoped_to_this_process_and_launch() {
     let log = format!(
         "unix time 17, process 42\nlarp: panic on thread \"worker\": os error 1455\n\
-         unix time 19, process 42\nlarp: unhandled exception 0xc000001d at vodka.exe+0x28589f\n{}\
+         unix time 19, process 42\nlarp: unhandled exception 0xc000001d at koelsch.exe+0x28589f\n{}\
          unix time 20, process 142\nlarp: host GPU failure: device removed\n",
         "  #1  other.dll+0x1\n".repeat(40)
     );
@@ -620,9 +629,9 @@ fn crash_record_is_scoped_to_this_process_and_launch() {
 #[test]
 fn illegal_instruction_only_reports_a_matching_site() {
     let code = Some(0xC000_001D_u32 as i32);
-    let tail = "larp: unhandled exception 0xc000001d at vodka.exe+0x28589f (code 07 85 e9)";
+    let tail = "larp: unhandled exception 0xc000001d at koelsch.exe+0x28589f (code 07 85 e9)";
     let message = diagnose_run(Kind::Play, code, None, tail);
-    assert!(message.contains("illegal instruction (0xC000001D) at vodka.exe+0x28589f"));
+    assert!(message.contains("illegal instruction (0xC000001D) at koelsch.exe+0x28589f"));
     assert!(!message.contains("07 85"));
     for invalid in [
         String::new(),
@@ -768,7 +777,7 @@ fn fast_fail_needs_evidence_before_identifying_a_cause() {
     let code = Some(0xC000_0409_u32 as i32);
     for exit in [code, Some(101)] {
         let text = diagnose_run(Kind::Play, exit, panic, "");
-        assert!(text.contains("internal VODKA error") && text.contains("mips.rs:42"));
+        assert!(text.contains("internal KOELSCH error") && text.contains("mips.rs:42"));
         let pagefile = diagnose_run(
             Kind::Play,
             exit,
@@ -784,7 +793,7 @@ fn fast_fail_needs_evidence_before_identifying_a_cause() {
             panic,
             "larp: host GPU failure: device removed",
         );
-        assert!(gpu.contains("GPU failure") && !gpu.contains("internal VODKA error"));
+        assert!(gpu.contains("GPU failure") && !gpu.contains("internal KOELSCH error"));
     }
     let fault = "unhandled exception 0xc0000409 at other.dll+0x1234";
     for text in [
@@ -793,7 +802,7 @@ fn fast_fail_needs_evidence_before_identifying_a_cause() {
         diagnose_run(Kind::Play, Some(0xC000_0005_u32 as i32), panic, ""),
     ] {
         assert!(
-            !text.contains("internal VODKA error") && !text.contains("VRAM"),
+            !text.contains("internal KOELSCH error") && !text.contains("VRAM"),
             "{text}"
         );
     }
@@ -983,7 +992,7 @@ fn panics_are_not_reported_as_vram_problems() {
         Some(101),
         "panicked at crates\\larp-shader\\src\\emit\\bitcode\\opt.rs:4211:27:",
     );
-    assert!(text.contains("internal VODKA error (0x00000065)"));
+    assert!(text.contains("internal KOELSCH error (0x00000065)"));
     assert!(text.contains("opt.rs:4211"));
     assert!(!text.contains("VRAM"));
 }
@@ -1001,7 +1010,7 @@ const RTSS_AV: &[&str] = &[
     "  #5  sl.dlss_g.dll+0x4fd25",
     "  #6  sl.dlss_g.dll+0x550ab",
     "  #7  sl.interposer.dll+0x29158",
-    "  #8  vodka.exe+0xd38bef",
+    "  #8  koelsch.exe+0xd38bef",
 ];
 
 #[test]
@@ -1088,7 +1097,7 @@ fn rtss_play_advice_preserves_unmapped_site_and_real_codes() {
             assert!(card["exceptionCode"].is_null());
         }
         assert!(card["faultingModule"].is_null() && card["faultingOffset"].is_null());
-        assert!(message.contains("RTSS") && message.contains("vodka.exe"));
+        assert!(message.contains("RTSS") && message.contains("koelsch.exe"));
         assert!(
             message.contains("MSI Afterburner") && message.contains("disabling Frame Generation")
         );
@@ -1170,9 +1179,8 @@ fn rtss_short_stack_stops_collecting_at_first_non_frame_line() {
 #[test]
 fn zlib_rpf_assert_offsets_diagnose_as_corrupted_rpf() {
     for offset in ["0x1330a44", "0x1330a4a"] {
-        let tail = format!(
-            "unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+{offset}"
-        );
+        let tail =
+            format!("unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+{offset}");
         let message = diagnose_run(Kind::Play, Some(0x8000_0003u32 as i32), None, &tail);
         assert!(
             message.contains("Corrupted or truncated .rpf archive"),
@@ -1224,11 +1232,21 @@ fn crash_reporter_breakpoint_keeps_the_fault_it_follows() {
     ]);
     let stderr = d.fault.join("\n");
     let stripped = |header: &str| header.trim_start_matches("larp: ").to_owned();
-    assert_eq!(stderr, format!("{}\n{}", stripped(GAME_AV), stripped(REPORTER)));
+    assert_eq!(
+        stderr,
+        format!("{}\n{}", stripped(GAME_AV), stripped(REPORTER))
+    );
     // A second one is the same news.
-    assert_eq!(diagnostics(&[GAME_AV, REPORTER, REPORTER]).fault.join("\n"), stderr);
+    assert_eq!(
+        diagnostics(&[GAME_AV, REPORTER, REPORTER]).fault.join("\n"),
+        stderr
+    );
     // A fault printed without frames never borrows the breakpoint's.
-    let bare = diagnostics(&[GAME_AV, REPORTER, "  #0  larp-image-b99f876b74d4a77f.dll+0x22106e0"]);
+    let bare = diagnostics(&[
+        GAME_AV,
+        REPORTER,
+        "  #0  larp-image-b99f876b74d4a77f.dll+0x22106e0",
+    ]);
     assert!(bare.stack.frames.is_empty());
     // crashes.log holds one record per exception, the breakpoint's last.
     let log = format!(
@@ -1236,9 +1254,15 @@ fn crash_reporter_breakpoint_keeps_the_fault_it_follows() {
          unix time 19, process 42\n{REPORTER}\n  #0  larp-image-b99f876b74d4a77f.dll+0x22106e0\n"
     );
     let again = format!("{log}unix time 20, process 42\n{REPORTER}\n");
-    assert_eq!(latest_crash_record(&again, 42, 17), latest_crash_record(&log, 42, 17));
+    assert_eq!(
+        latest_crash_record(&again, 42, 17),
+        latest_crash_record(&log, 42, 17)
+    );
     let record = crash_record(&again, 42, 17).unwrap();
-    assert!(record.starts_with(GAME_AV) && record.ends_with(REPORTER), "{record}");
+    assert!(
+        record.starts_with(GAME_AV) && record.ends_with(REPORTER),
+        "{record}"
+    );
     let (header, stack) = FaultStack::from_record(&record);
     assert_eq!(header, Some(stripped(GAME_AV).as_str()));
     assert_eq!(stack.frames, ["VCRUNTIME140.dll+0x1cc66"]);
@@ -1257,13 +1281,20 @@ fn a_fault_and_its_crash_reporter_are_joined_from_stderr_and_the_crash_file() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("7952987A");
     fs::create_dir(&data).unwrap();
-    let frames: String = (0..9).map(|i| format!("  #{i}  VCRUNTIME140.dll+0x{i}\n")).collect();
+    let frames: String = (0..9)
+        .map(|i| format!("  #{i}  VCRUNTIME140.dll+0x{i}\n"))
+        .collect();
     let av = format!("{GAME_AV}\n{frames}");
     let lines: Vec<_> = av.lines().collect();
     let faults = format!("unix time 18, process 42\n{av}");
-    let both = format!("{faults}unix time 19, process 42\n{REPORTER}\nunix time 20, process 42\n{REPORTER}\n");
+    let both = format!(
+        "{faults}unix time 19, process 42\n{REPORTER}\nunix time 20, process 42\n{REPORTER}\n"
+    );
     let alone = format!("unix time 19, process 42\n{REPORTER}\n");
-    let fewer = format!("unix time 18, process 42\n{}\n{alone}", lines[..3].join("\n"));
+    let fewer = format!(
+        "unix time 18, process 42\n{}\n{alone}",
+        lines[..3].join("\n")
+    );
     let card = |log: &str, stderr: &[&str]| {
         fs::write(data.join("crashes.log"), log).unwrap();
         let report = rtss_report(BREAK_EXIT.unwrap() as u32, stderr);
@@ -1273,12 +1304,21 @@ fn a_fault_and_its_crash_reporter_are_joined_from_stderr_and_the_crash_file() {
     // Whole in the file, each half on stderr, or one half in each.
     let reporter = [REPORTER];
     for (log, stderr) in [
-        (&both, &lines[..]), (&both, &lines[..1]), (&both, &lines[..3]), (&both, &reporter[..]), (&both, &lines[..0]),
-        (&faults, &reporter[..]), (&alone, &lines[..]), (&fewer, &lines[..]),
+        (&both, &lines[..]),
+        (&both, &lines[..1]),
+        (&both, &lines[..3]),
+        (&both, &reporter[..]),
+        (&both, &lines[..0]),
+        (&faults, &reporter[..]),
+        (&alone, &lines[..]),
+        (&fewer, &lines[..]),
     ] {
         let card = card(log, stderr);
         assert_eq!(card["id"], "access", "{log} {stderr:?}");
-        assert_eq!((&card["exitCode"], &card["exceptionCode"]), (&0x8000_0003_u32.into(), &0xc000_0005_u32.into()));
+        assert_eq!(
+            (&card["exitCode"], &card["exceptionCode"]),
+            (&0x8000_0003_u32.into(), &0xc000_0005_u32.into())
+        );
         assert_eq!(card["faultingModule"], "vcruntime140.dll");
     }
     // Nothing says the crash reporter came, or it followed another fault.
@@ -1294,7 +1334,11 @@ fn a_fault_and_its_crash_reporter_are_joined_from_stderr_and_the_crash_file() {
     assert_eq!(card(&another, &[game, REPORTER])["id"], "watchdog");
     // The frames of stderr stay where the file has fewer.
     fs::write(data.join("crashes.log"), &fewer).unwrap();
-    let (_, stack) = crash_evidence(&rtss_report(BREAK_EXIT.unwrap() as u32, &lines), temp.path(), temp.path());
+    let (_, stack) = crash_evidence(
+        &rtss_report(BREAK_EXIT.unwrap() as u32, &lines),
+        temp.path(),
+        temp.path(),
+    );
     assert_eq!(stack.frames.len(), diagnostics(&lines).stack.frames.len());
 }
 
@@ -1311,7 +1355,11 @@ fn crash_reporter_breakpoint_alone_is_still_reported() {
     let twice = format!("unix time 18, process 42\n{REPORTER}\n{alone}");
     for log in [&alone, &earlier_launch, &other_child, &panic, &twice] {
         assert_eq!(latest_crash_record(log, 42, 17), Some(REPORTER), "{log}");
-        assert_eq!(crash_record(log, 42, 17).as_deref(), Some(REPORTER), "{log}");
+        assert_eq!(
+            crash_record(log, 42, 17).as_deref(),
+            Some(REPORTER),
+            "{log}"
+        );
     }
     for tail in [stderr.as_str(), REPORTER] {
         assert!(diagnose_run(Kind::Play, BREAK_EXIT, None, tail).starts_with(generic));

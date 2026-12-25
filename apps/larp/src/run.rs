@@ -17,6 +17,16 @@ fn preserve_zero_title_data(data_root: &Path, title_id: u32) {
     }
 }
 
+/// Folder whose manifest supplies the title identity. Packaged titles can keep
+/// the executable in a subfolder while the manifest sits in the package root
+/// or its `Content` folder.
+fn title_manifest_dir(scope_dir: Option<&Path>, exe: &Path) -> std::path::PathBuf {
+    let dir = scope_dir
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| exe.parent().unwrap_or(Path::new(".")));
+    larp_core::title::manifest_root(dir, Some(exe)).unwrap_or_else(|| dir.to_path_buf())
+}
+
 /// Offline preparation has no loaded image. Only ask it to identify the
 /// executable when the manifest cannot tell us which settings to read.
 pub(crate) fn load_title(
@@ -49,6 +59,36 @@ pub(crate) fn load_title(
         );
     }
     title
+}
+
+pub(crate) fn load_title_scoped(
+    dir: &Path,
+    identify: impl FnOnce() -> Option<&'static larp_game::KnownBuild>,
+    fallback_id: u32,
+) -> Title {
+    let mut title = load_title(dir, identify);
+    if title.id == 0 && fallback_id != 0 {
+        title.id = fallback_id;
+    }
+    title
+}
+
+pub(crate) fn apply_title_scope(
+    cfg: &mut larp_core::Config,
+    exe: Option<&Path>,
+    dir: Option<&Path>,
+    known_title_id: Option<u32>,
+) -> larp_core::title::TitleScope {
+    let scope = larp_core::title::TitleScope::for_config_known(cfg, exe, dir, known_title_id);
+    scope.apply(cfg);
+    if scope.profile == larp_core::title::RuntimeProfile::General {
+        println!(
+            "title scope    {:08X} (cache {})",
+            scope.title_id,
+            cfg.cache_dir.display()
+        );
+    }
+    scope
 }
 
 #[cfg(feature = "pgo-flush")]
@@ -84,11 +124,22 @@ pub fn run(
 
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();
-    let cfg = larp_core::Config::load()?;
+    let mut cfg = larp_core::Config::load()?;
+    let scope_dir = std::env::var_os("KOELSCH_GAME_DIR")
+        .or_else(|| std::env::var_os("LARP_GAME_DIR"))
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir() && exe.starts_with(dir))
+        .or_else(|| exe.parent().map(Path::to_path_buf));
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = larp_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
     let known = larp_game::identify(&hash);
+    let scope = apply_title_scope(
+        &mut cfg,
+        Some(exe),
+        scope_dir.as_deref(),
+        known.map(|build| build.title_id),
+    );
     match known {
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
@@ -141,7 +192,11 @@ pub fn run(
     });
     let wanted = |dll: &str| title_dll(&resolver.host, dll);
     let title_dir = exe.parent().unwrap_or(Path::new("."));
-    let title = load_title(title_dir, || known);
+    let title = load_title_scoped(
+        &title_manifest_dir(scope_dir.as_deref(), exe),
+        || known,
+        scope.title_id,
+    );
     if title.id != 0 {
         preserve_zero_title_data(&cfg.data_dir, title.id);
     }
@@ -786,6 +841,51 @@ mod tests {
         assert_eq!(load_title(&f.0, || None).id, 0x1234);
         f.write("mICROSOFTgAME.Config", "<Game><TitleId>abcd</TitleId></Game>");
         assert_eq!(load_title(&f.0, || panic!("valid ID needs no fallback")).id, 0xabcd);
+    }
+
+    #[test]
+    fn scoped_fallback_keeps_title_identity_without_a_manifest() {
+        let f = Fixture::new();
+        let custom = 0x00AB_4321;
+        assert_eq!(load_title_scoped(&f.0, || None, custom).id, custom);
+        f.write("MicrosoftGame.Config", "<Game><TitleId>1234</TitleId></Game>");
+        assert_eq!(load_title_scoped(&f.0, || None, custom).id, 0x1234);
+    }
+
+    #[test]
+    fn packaged_content_manifest_supplies_identity_and_attributes() {
+        let f = Fixture::new();
+        f.write(
+            "Content/MicrosoftGame.Config",
+            r#"<Game><Identity TitleId="00AB4321"/></Game>"#,
+        );
+        assert!(find_title_manifest(&f.0).is_some());
+        assert_eq!(load_title(&f.0, || panic!("manifest supplies the ID")).id, 0x00AB_4321);
+    }
+
+    #[test]
+    fn nested_executable_finds_the_package_manifest() {
+        let f = Fixture::new();
+        f.write(
+            "Content/MicrosoftGame.Config",
+            r#"<Game><Identity TitleId="00AB4321"/><ExecutableList><Executable Name="Bin/Game.exe"/></ExecutableList></Game>"#,
+        );
+        let exe = f.0.join("Bin/Game.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"MZ").unwrap();
+        assert_eq!(title_manifest_dir(Some(&f.0), &exe), f.0);
+        assert_eq!(title_manifest_dir(Some(exe.parent().unwrap()), &exe), f.0);
+        assert_eq!(title_manifest_dir(None, &exe), f.0);
+        assert_eq!(load_title(&f.0, || panic!("manifest supplies the ID")).id, 0x00AB_4321);
+    }
+
+    #[test]
+    fn legacy_reference_data_is_not_copied_to_another_title() {
+        let f = Fixture::legacy();
+        let custom = 0x00AB_4321;
+        preserve_zero_title_data(&f.0, custom);
+        assert!(!f.0.join("00AB4321").exists());
+        assert_eq!(f.read("00000000/saves/user/slot"), "progress");
     }
 
     #[test]

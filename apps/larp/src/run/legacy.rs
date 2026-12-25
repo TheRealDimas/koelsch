@@ -222,7 +222,10 @@ pub(super) fn preserve(root: &Path, title_id: u32) -> Result<()> {
     if !matches!(kind(&target)?, Kind::Directory | Kind::Missing) {
         return Ok(());
     }
-    if kind(&legacy)? == Kind::Directory
+    // Only the reference title used the pre-title 00000000 folder. Copying it
+    // into another title would carry unrelated saves and settings across titles.
+    if title_id == larp_core::title::PRIMARY_TITLE_ID
+        && kind(&legacy)? == Kind::Directory
         && copy_saves_if_empty(&legacy, &target, &scid).context("recovering saves")? > 0
     {
         tracing::warn!(

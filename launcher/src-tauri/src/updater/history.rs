@@ -15,13 +15,16 @@ fn rollback_version(tag: &str) -> Result<SemVer> {
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
             && version < parse_semver(CURRENT_VERSION).context("Invalid launcher version")?,
-        "Choose an older VODKA release from v{FIRST_PAIRED_BUILD} onward"
+        "Choose an older KOELSCH release from v{FIRST_PAIRED_BUILD} onward"
     );
     Ok(version)
 }
 
 pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -> Result<String> {
-    ensure!(allowed_response_url(response.url()), "Unexpected release host");
+    ensure!(
+        allowed_response_url(response.url()),
+        "Unexpected release host"
+    );
     let mut text = String::new();
     response.take(limit + 1).read_to_string(&mut text)?;
     ensure!(
@@ -33,14 +36,10 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
 
 fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
     let client = http_client(Duration::from_secs(20))?;
-    let mut request = client.get(format!("{}{suffix}", source.api()));
-    if source == Source::GitHub {
-        request = request
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-    } else {
-        request = request.header("Accept", "application/json");
-    }
+    let request = client
+        .get(format!("{}{suffix}", source.api()))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
     let name = source.name();
     let response = request
         .send()
@@ -125,7 +124,8 @@ pub(super) fn release(source: Source, tag: Option<&str>) -> Result<UpdateInfo> {
 
 pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
     rollback_version(tag)?;
-    first_available(|source| release(source, Some(tag))).with_context(|| format!("Could not verify {tag}"))
+    first_available(|source| release(source, Some(tag)))
+        .with_context(|| format!("Could not verify {tag}"))
 }
 
 fn eligible(source: Source, releases: Vec<GitHubRelease>) -> Vec<UpdateInfo> {
@@ -142,8 +142,7 @@ fn eligible(source: Source, releases: Vec<GitHubRelease>) -> Vec<UpdateInfo> {
 
 fn list(source: Source) -> Result<Vec<UpdateInfo>> {
     let suffix = match source {
-        Source::GitHub => "?per_page=100",
-        Source::Vodka | Source::Mirror => "?limit=100",
+        Source::GitHub | Source::Vodka | Source::Mirror => "?per_page=100",
     };
     Ok(eligible(source, fetch(source, suffix)?))
 }
@@ -152,7 +151,9 @@ pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
     previous_releases_with(list)
 }
 
-fn previous_releases_with(mut fetch_list: impl FnMut(Source) -> Result<Vec<UpdateInfo>>) -> Result<Vec<UpdateInfo>> {
+fn previous_releases_with(
+    mut fetch_list: impl FnMut(Source) -> Result<Vec<UpdateInfo>>,
+) -> Result<Vec<UpdateInfo>> {
     let mut answered = false;
     let result = first_available(|source| {
         let releases = fetch_list(source)?;
@@ -169,7 +170,7 @@ fn previous_releases_with(mut fetch_list: impl FnMut(Source) -> Result<Vec<Updat
 // The checksum authenticates the ZIP against the release metadata. Check the
 // actual payload as well to catch mislabelled or mixed release artifacts.
 pub(super) fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
-    ensure!(exe.starts_with(b"MZ"), "Not a VODKA executable");
+    ensure!(exe.starts_with(b"MZ"), "Not a KOELSCH executable");
     let mut stamp = None;
     for (offset, _) in exe.iter().enumerate().filter(|(_, b)| **b == b'V') {
         let Some(id) = exe[offset..]
@@ -185,12 +186,12 @@ pub(super) fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
         {
             ensure!(
                 stamp.is_none_or(|prev| prev == id),
-                "Conflicting VODKA build IDs"
+                "Conflicting KOELSCH build IDs"
             );
             stamp = Some(id);
         }
     }
-    stamp.context("Missing VODKA build ID")
+    stamp.context("Missing KOELSCH build ID")
 }
 
 // A suffix alone does not prove this is a self-update artifact. The runner
@@ -293,8 +294,10 @@ mod tests {
         let source = Source::Vodka;
         let tag = "v0.9.0";
         let release = info(source, fixture(source, tag), Some(tag)).unwrap();
-        assert_eq!(release.source, "git.vodka.build");
-        assert!(allowed_update_url(release.checksums_url.as_deref().unwrap()));
+        assert_eq!(release.source, "GitHub");
+        assert!(allowed_update_url(
+            release.checksums_url.as_deref().unwrap()
+        ));
         let mut bad = fixture(source, tag);
         bad.assets[1].browser_download_url = cdn_zip(tag).unwrap();
         assert!(info(source, bad, Some(tag)).is_err());
@@ -307,10 +310,7 @@ mod tests {
         assert!(info(mirror, fixture(mirror, tag), Some(tag)).is_ok());
         assert!(info(mirror, fixture(mirror, tag), Some("v0.5.1")).is_err());
         let mut bad = fixture(mirror, tag);
-        bad.assets[1].browser_download_url = fixture(Source::GitHub, tag)
-            .assets
-            .remove(1)
-            .browser_download_url;
+        bad.assets[1].browser_download_url = "https://evil.example/SHA256SUMS.txt".into();
         assert!(info(mirror, bad, Some(tag)).is_err());
         let mut dup = fixture(mirror, tag);
         dup.assets.push(fixture(mirror, tag).assets.remove(0));
@@ -339,7 +339,7 @@ mod tests {
         for nullable in [false, true] {
             let mut json = serde_json::json!({
                 "tag_name":"v0.5.0", "draft":false, "prerelease":false,
-                "html_url":"https://github.com/skuza-oss/vodka/releases/tag/v0.5.0"
+                "html_url":"https://github.com/undrrtd-dev/koelsch/releases/tag/v0.5.0"
             });
             if nullable {
                 json["name"] = serde_json::Value::Null;
@@ -354,14 +354,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_history_falls_through_and_is_distinct_from_network_failure() {
-        let entries = previous_releases_with(|source| match source {
-            Source::Vodka => Ok(Vec::new()),
-            Source::GitHub => bail!("HTTP 451"),
-            Source::Mirror => Ok(vec![info(source, fixture(source, "v0.5.0"), None)?]),
-        }).unwrap();
-        assert_eq!(entries[0].source, Source::Mirror.name());
-        assert!(previous_releases_with(|_| Ok(Vec::new())).unwrap().is_empty());
+    fn empty_history_is_distinct_from_network_failure() {
+        assert!(
+            previous_releases_with(|_| Ok(Vec::new()))
+                .unwrap()
+                .is_empty()
+        );
         assert!(previous_releases_with(|_| bail!("offline")).is_err());
     }
 

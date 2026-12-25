@@ -726,9 +726,9 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
     if !legacy.is_empty() {
         return Err(format!(
             "Incompatible lighting-tile shaders: pre-v0.9.0 shaders use an 8-bit tile layout. \
-             This v0.9.0+ vodka.exe uses a 9-bit wide-tile layout. Mixing them causes horizontal \
-             shadow striping and broken lighting. Restore vodka.exe and shader-replace/ together \
-             from the same complete VODKA release. Folder {}. Affected files: {}",
+             This v0.9.0+ koelsch.exe uses a 9-bit wide-tile layout. Mixing them causes horizontal \
+             shadow striping and broken lighting. Restore koelsch.exe and shader-replace/ together \
+             from the same complete KOELSCH release. Folder {}. Affected files: {}",
             dir.display(), legacy.join(", ")
         ));
     }
@@ -902,7 +902,7 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
         tracing::warn!(
             file = %file.path.display(),
             "shader replacement refused: {why}. \
-             Using the translation. Reinstall with VODKA-Setup.exe or extract the full vodka-win64.zip."
+             Using the translation. Reinstall with KOELSCH-Setup.exe or extract the full koelsch-win64.zip."
         );
         false
     });
@@ -1988,7 +1988,7 @@ mod tests {
 
     fn packaged_dir() -> std::path::PathBuf {
         std::env::var_os("LARP_SHADER_REPLACE").map(std::path::PathBuf::from).unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/vodka-win64/shader-replace")
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/koelsch-win64/shader-replace")
         })
     }
 
@@ -2009,7 +2009,7 @@ mod tests {
         for bundled in [true, false] {
             let error = super::read(&dir, bundled).err().expect("legacy pack accepted");
             assert!(error.contains(&dir.display().to_string()));
-            assert!(error.contains("8-bit") && error.contains("9-bit") && error.contains("vodka.exe"));
+            assert!(error.contains("8-bit") && error.contains("9-bit") && error.contains("koelsch.exe"));
             assert!(error.contains("b8f3f7979d6bbc50.compute.dxil"));
             assert!(error.contains(super::SHADOW_OD_PATH));
             assert_eq!(error.matches(".compute.dxil").count(), 17, "{error}");

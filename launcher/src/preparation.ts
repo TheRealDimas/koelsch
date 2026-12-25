@@ -7,11 +7,10 @@ function preparationPaths(): string {
   return JSON.stringify([gameDir, larpExe, dataDir, cacheDir, shaderReplace])
 }
 
-function preparationInputs(profile = state.config.launch.console): string {
+function preparationInputs(profile = state.config.launch.console, mode = state.config.launch.prepareMode): string {
   const effects = ['depth_of_field', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze']
-  const { launch } = state.config
   // Balanced and Full prepare pipelines for one console (`--console`). Fast has none.
-  return JSON.stringify([preparationPaths(), launch.prepareMode, launch.prepareMode === 'fast' ? null : profile,
+  return JSON.stringify([preparationPaths(), mode === 'fast' ? null : profile,
     ...effects.map(key => state.values[key])])
 }
 
@@ -34,10 +33,22 @@ function setPlayWhenDone(value: boolean): void {
   launchAfter = value
 }
 
-function beginPreparation(): void {
-  activeInputs = { paths: preparationPaths(), settings: preparationInputs(), profile: state.config.launch.console }
+function beginPreparation(mode = state.config.launch.prepareMode): void {
+  activeInputs = {
+    paths: preparationPaths(),
+    settings: preparationInputs(state.config.launch.console, mode),
+    profile: state.config.launch.console,
+  }
   preparedProfiles.delete(activeInputs.profile)
   preparedInputs = undefined
+}
+
+function preparationPending(): boolean {
+  return activeInputs !== undefined
+}
+
+function cancelPreparation(): void {
+  activeInputs = undefined
 }
 
 // Consume the one-shot request even on cancellation, failure or a path change.
@@ -60,4 +71,4 @@ function finishPreparation(): boolean {
   return requested && state.ready && !state.cacheWrite && (!state.cacheEdit || state.cacheEdit.value === state.config.paths.cacheDir)
 }
 
-export { beginPreparation, finishPreparation, playWhenDone, setPlayWhenDone, shadersReady }
+export { beginPreparation, cancelPreparation, finishPreparation, playWhenDone, preparationPending, setPlayWhenDone, shadersReady }

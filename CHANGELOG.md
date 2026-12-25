@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.2 - KOELSCH rebuilt on VODKA v0.9.1
+
+- **New base.** The runtime and launcher now start from the VODKA v0.9.1 source tree. The previous KOELSCH code stays on the `legacy/koelsch-v0.1.6` branch.
+- **Game library.** Add unlimited game folders and copies, detect `MicrosoftGame.Config` metadata, select the active copy, rename and remove entries, manage library roots, scan for games and refresh detection.
+- **Multi-game isolation.** Non-reference titles keep settings at `<data>/<TitleId>/settings.ini` and shaders at `<cache>/titles/<TitleId>`. The reference title keeps the historical base layout.
+- **Prewarm.** Add Essential and Complete prewarm levels, worker intensity, automatic prewarm before Play, per-copy state, whole-library queue, progress and cancel. The runtime adds `koelsch warm` (alias `prewarm`) and `--jobs`.
+- **Branding and updates.** Rename the binaries, launcher and installer to KOELSCH. Point the updater to `undrrtd-dev/koelsch` with the `koelsch-win64.zip` asset.
+- The entries below describe the upstream VODKA release history.
+
+
 ## 0.9.1 - Raw reflections, faster driving streaming, road and shadow fixes
 
 ⚠️ AMD Radeon support is experimental (RDNA 2 or newer). Even high-end GPUs may crash, show missing textures or fail to start. Start with FSR and frame generation off.

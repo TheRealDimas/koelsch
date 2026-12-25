@@ -64,7 +64,7 @@ fn emit_shipped_shaders() {
 fn limit_imports_to_system32() {
     let target = |key: &str| env::var(key).unwrap_or_default();
     if target("CARGO_CFG_TARGET_OS") == "windows" && target("CARGO_CFG_TARGET_ENV") == "msvc" {
-        println!("cargo:rustc-link-arg-bin=larp-launcher=/DEPENDENTLOADFLAG:0x800");
+        println!("cargo:rustc-link-arg-bin=koelsch-launcher=/DEPENDENTLOADFLAG:0x800");
     }
 }
 
@@ -73,7 +73,11 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/icon.png");
     // Release identity checked by scripts/build-release.ps1 (see apps/larp/build.rs).
     println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");
-    let id = env::var("VODKA_BUILD_ID").ok().filter(|v| !v.is_empty());
+    println!("cargo:rerun-if-env-changed=KOELSCH_BUILD_ID");
+    let id = env::var("KOELSCH_BUILD_ID")
+        .or_else(|_| env::var("VODKA_BUILD_ID"))
+        .ok()
+        .filter(|v| !v.is_empty());
     println!("cargo:rustc-env=VODKA_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
     println!("cargo:rerun-if-env-changed=VODKA_SOURCE_COMMIT");
     let commit = env::var("VODKA_SOURCE_COMMIT").unwrap_or_else(|_| "dev".into());

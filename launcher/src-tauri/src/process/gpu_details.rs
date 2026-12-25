@@ -25,7 +25,11 @@ fn runs_left(base: &Path) -> u8 {
 
 /// Sets the full details the player turned on, unless their own environment
 /// has a value.
-pub(super) fn apply_full(child: &mut Command, launch: &config::LaunchOptions, user_value: Option<&OsStr>) {
+pub(super) fn apply_full(
+    child: &mut Command,
+    launch: &config::LaunchOptions,
+    user_value: Option<&OsStr>,
+) {
     if launch.gpu_crash_diagnostics && user_value.is_none() {
         child.env(SWITCH, "1");
     }
@@ -89,8 +93,13 @@ pub(super) fn after_run(
 mod tests {
     use super::*;
 
-    fn switch(launch: &config::LaunchOptions, base: &Path, kind: Kind, user: Option<&str>) -> Option<String> {
-        let mut child = Command::new("vodka.exe");
+    fn switch(
+        launch: &config::LaunchOptions,
+        base: &Path,
+        kind: Kind,
+        user: Option<&str>,
+    ) -> Option<String> {
+        let mut child = Command::new("koelsch.exe");
         let on = apply(&mut child, kind, launch, base, user.map(OsStr::new));
         let value = child
             .get_envs()
@@ -141,17 +150,31 @@ mod tests {
         assert!(after_run(base, &launch, None, Some("gpu")));
         // Set by hand, whatever the value: left alone and not claimed.
         assert_eq!(switch(&launch, base, Kind::Play, Some("1")), None);
-        assert!(!after_run(base, &launch, Some(OsStr::new("0")), Some("gpu")));
+        assert!(!after_run(
+            base,
+            &launch,
+            Some(OsStr::new("0")),
+            Some("gpu")
+        ));
         // Full details: the launch itself sets them, but not over a value
         // set by hand.
         let full = |launch: &config::LaunchOptions, user: Option<&str>| {
-            let mut child = Command::new("vodka.exe");
+            let mut child = Command::new("koelsch.exe");
             apply_full(&mut child, launch, user.map(OsStr::new));
-            child.get_envs().map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned))).collect::<Vec<_>>()
+            child
+                .get_envs()
+                .map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned)))
+                .collect::<Vec<_>>()
         };
         assert!(full(&launch, None).is_empty());
         launch.gpu_crash_diagnostics = true;
-        assert_eq!(full(&launch, None), [(OsStr::new(SWITCH).to_owned(), Some(OsStr::new("1").to_owned()))]);
+        assert_eq!(
+            full(&launch, None),
+            [(
+                OsStr::new(SWITCH).to_owned(),
+                Some(OsStr::new("1").to_owned())
+            )]
+        );
         for value in ["0", "off", "hw", ""] {
             assert!(full(&launch, Some(value)).is_empty(), "{value:?}");
         }
@@ -169,7 +192,14 @@ mod tests {
     #[test]
     fn a_damaged_file_never_keeps_the_details_on_for_good() {
         let temp = tempfile::tempdir().unwrap();
-        for (text, left) in [("", 0), ("x", 0), ("-1", 0), ("2\r\n", 2), ("200", CLEAN_RUNS), ("999", 0)] {
+        for (text, left) in [
+            ("", 0),
+            ("x", 0),
+            ("-1", 0),
+            ("2\r\n", 2),
+            ("200", CLEAN_RUNS),
+            ("999", 0),
+        ] {
             fs::write(file(temp.path()), text).unwrap();
             assert_eq!(runs_left(temp.path()), left, "{text:?}");
         }

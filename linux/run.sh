@@ -3,6 +3,19 @@ set -euo pipefail
 # shellcheck source=linux/common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
+has_title_manifest() {
+    local entry name
+    for entry in "$1"/* "$1"/Content/*; do
+        [[ -f $entry ]] || continue
+        name=${entry##*/}
+        name=${name,,}
+        case $name in
+            microsoftgame.config|microsoftgame.config.txt) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 mode=play
 prepare_mode=
 print_env=0
@@ -22,7 +35,7 @@ while (($#)); do
             fi ;;
         --print-env) print_env=1 ;;
         -h|--help)
-            echo 'Usage: bash linux/run.sh [--print-env] [--dry-run] GAME_EXE_OR_DIR [-- vodka run options...]'
+            echo 'Usage: bash linux/run.sh [--print-env] [--dry-run] GAME_EXE_OR_DIR [-- koelsch run options...]'
             echo '       bash linux/run.sh [--print-env] --prepare full|balanced|fast GAME_EXE_OR_DIR'
             echo '       bash linux/run.sh [--print-env] --config'
             echo '       bash linux/run.sh [--print-env] --prepare-shaders|--translate GAME_DIR [-- options...]'
@@ -32,7 +45,7 @@ while (($#)); do
         --)
             [[ $mode != prepare ]] || die '--prepare takes no additional arguments.'
             shift; break ;;
-        -*) die "Unknown option $1. Put vodka run options after --." ;;
+        -*) die "Unknown option $1. Put koelsch run options after --." ;;
         *) [[ -z $game ]] || die 'Pass one game path.'; game=$1 ;;
     esac
     shift
@@ -48,14 +61,25 @@ else
     if [[ $mode == prepare-shaders || $mode == translate ]]; then
         [[ $game == /* ]] || die 'Use an absolute Linux path for the game.'
     fi
+    package_dir=
     if [[ -d $game ]]; then
-        [[ -f $game/game_scarlett_master.exe ]] || game=$game/game
-        game=$game/game_scarlett_master.exe
+        if [[ -f $game/game_scarlett_master.exe ]]; then
+            game=$game/game_scarlett_master.exe
+        elif [[ $mode == prepare-shaders || $mode == translate || $mode == prepare ]] && has_title_manifest "$game"; then
+            package_dir=$game
+            game=
+        else
+            game=$game/game/game_scarlett_master.exe
+        fi
     fi
-    [[ -f $game && -r $game ]] || die "Game executable missing or unreadable: $game"
-    [[ ${game,,} == *.exe ]] || die 'Choose the game executable (.exe) or its folder.'
-    game=$(linux_path "$game")
-    game_dir=$(dirname -- "$game")
+    if [[ -n $game ]]; then
+        [[ -f $game && -r $game ]] || die "Game executable missing or unreadable: $game"
+        [[ ${game,,} == *.exe ]] || die 'Choose the game executable (.exe) or its folder.'
+        game=$(linux_path "$game")
+        game_dir=$(dirname -- "$game")
+    else
+        game_dir=$(linux_path "$package_dir")
+    fi
     export LARP_GAME_DIR
     LARP_GAME_DIR=$(wine_path "$game_dir")
     if [[ $mode == prepare-shaders || $mode == translate ]]; then
@@ -90,11 +114,11 @@ fi
 # Check before linux_path resolves links. A redirected log must not
 # truncate an unrelated file or block launch on a pipe.
 if [[ ${LARP_LOG_FILE:-} == /* && ( -L $LARP_LOG_FILE || ( -e $LARP_LOG_FILE && ! -f $LARP_LOG_FILE ) ) ]]; then
-    printf 'Skipping non-regular VODKA log: %s\n' "$LARP_LOG_FILE" >&2
+    printf 'Skipping non-regular KOELSCH log: %s\n' "$LARP_LOG_FILE" >&2
     export LARP_LOG_FILE=
 fi
 if ((!print_env)) && [[ -n ${LARP_LOG_FILE:-} ]]; then
-    printf 'VODKA log: %s\n' "$LARP_LOG_FILE" >&2
+    printf 'KOELSCH log: %s\n' "$LARP_LOG_FILE" >&2
 fi
 # Match the desktop launcher's FSR search order for direct and legacy launches.
 # An explicit override (including an empty value) always wins.
@@ -143,7 +167,7 @@ fi
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}d3dcompiler_47=n"
 # Pass a Windows path to avoid GE-Proton routing the CLI via a GUI shim
 # which loses stdout and the process exit status.
-cmd=("$command_path" "$(wine_path "$bin/vodka.exe")" "${args[@]}")
+cmd=("$command_path" "$(wine_path "$bin/koelsch.exe")" "${args[@]}")
 if ((print_env)); then
     printf 'Runner=%s\nWINEPREFIX=%s\nLARP_DATA_DIR=%s\nLARP_CACHE_DIR=%s\nLARP_SHADER_REPLACE=%s\n' \
         "$runner" "$WINEPREFIX" "$LARP_DATA_DIR" "$LARP_CACHE_DIR" "$LARP_SHADER_REPLACE"

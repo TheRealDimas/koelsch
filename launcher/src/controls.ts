@@ -25,14 +25,14 @@ export const pathFields: PathFieldMeta[] = [
     key: 'gameDir',
     label: 'Game Folder',
     shortLabel: 'Game',
-    help: 'Folder containing game_scarlett_master.exe',
+    help: 'Folder containing a supported game executable. The library detects it from MicrosoftGame.Config.',
   },
   {
     key: 'larpExe',
-    label: 'VODKA core',
-    shortLabel: 'VODKA core',
+    label: 'KOELSCH core',
+    shortLabel: 'KOELSCH core',
     ext: 'exe',
-    help: 'Path to the VODKA core',
+    help: 'Path to the KOELSCH core',
   },
   {
     key: 'dataDir',

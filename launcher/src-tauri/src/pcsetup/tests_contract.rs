@@ -21,7 +21,10 @@ fn windows_check_ids_and_fix_metadata() {
         check_preset(&facts, "series-x", "default").unwrap(),
         pagefile::pagefile_check(&pagefile::Snapshot {
             raw: Result::Ok(pagefile::RawValue::multi_sz(Vec::new())),
-            facts: pagefile::Facts { ram_mib: 8 * 1024, volumes: Vec::new() },
+            facts: pagefile::Facts {
+                ram_mib: 8 * 1024,
+                volumes: Vec::new(),
+            },
             backup: None,
             boot: 0,
             existing: None,
@@ -150,7 +153,7 @@ fn only_system_fix_ids_are_authorized_and_only_two_require_a_runner() {
     }
     for name in [
         crate::config::GAME_EXE,
-        "vodka-launcher.exe",
+        "koelsch-launcher.exe",
         "larp-launcher.exe",
         "custom.dll",
         "missing.exe",

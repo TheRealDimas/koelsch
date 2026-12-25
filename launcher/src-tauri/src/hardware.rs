@@ -35,7 +35,10 @@ pub struct Hardware {
 /// The display size that Ultrawide fills when Resolution is Auto. Without a
 /// requested size the game reads the primary display itself, accepting the
 /// range of `auto_res` in larp-ultrawide's options.rs.
-pub(crate) fn ultrawide_display(ultrawide: bool, display: Option<(u32, u32)>) -> Option<(u32, u32)> {
+pub(crate) fn ultrawide_display(
+    ultrawide: bool,
+    display: Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
     display.filter(|(width, height)| {
         ultrawide && (640..=7680).contains(width) && (360..=4320).contains(height)
     })
@@ -58,8 +61,17 @@ pub(crate) fn default_resolution(console: &str, display: Option<(u32, u32)>) -> 
     let cap = if x { 3840 * 2400 } else { 2560 * 1440 };
     // New presets are manual-only until their Auto budgets are verified.
     const AUTO_SIZES: [&str; 11] = [
-        "3840x2400", "3840x2160", "3440x1440", "2560x1600", "2560x1440", "1920x1200",
-        "1920x1080", "1680x1050", "1664x936", "1280x800", "1280x720",
+        "3840x2400",
+        "3840x2160",
+        "3440x1440",
+        "2560x1600",
+        "2560x1440",
+        "1920x1200",
+        "1920x1080",
+        "1680x1050",
+        "1664x936",
+        "1280x800",
+        "1280x720",
     ];
     crate::settings::SETTINGS
         .iter()
@@ -72,7 +84,8 @@ pub(crate) fn default_resolution(console: &str, display: Option<(u32, u32)>) -> 
             let (w, h) = choice.text.split_once('x')?;
             let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
             let same_aspect = u64::from(w) * u64::from(height) == u64::from(h) * u64::from(width);
-            (w <= width && h <= height && w * h <= cap).then_some(((same_aspect, w * h), choice.text))
+            (w <= width && h <= height && w * h <= cap)
+                .then_some(((same_aspect, w * h), choice.text))
         })
         .max_by_key(|&(rank, _)| rank)
         .map_or("1280x720", |(_, size)| size)
@@ -111,12 +124,28 @@ fn auto_resolution_respects_display_aspect_and_console_budget() {
 #[test]
 fn auto_ultrawide_output_is_the_display_size() {
     for console in ["series-s", "series-x"] {
-        for (w, h) in [(3840, 1600), (5120, 2160), (5120, 1440), (3440, 1440), (2560, 1080), (1920, 1080)] {
+        for (w, h) in [
+            (3840, 1600),
+            (5120, 2160),
+            (5120, 1440),
+            (3440, 1440),
+            (2560, 1080),
+            (1920, 1080),
+        ] {
             assert_eq!(auto_output(console, true, Some((w, h))), format!("{w}x{h}"));
         }
         // The game leaves these to the standard choice as well.
-        for display in [None, Some((7681, 2160)), Some((5120, 4321)), Some((639, 360)), Some((640, 359))] {
-            assert_eq!(auto_output(console, true, display), default_resolution(console, display));
+        for display in [
+            None,
+            Some((7681, 2160)),
+            Some((5120, 4321)),
+            Some((639, 360)),
+            Some((640, 359)),
+        ] {
+            assert_eq!(
+                auto_output(console, true, display),
+                default_resolution(console, display)
+            );
         }
     }
     for (display, s, x) in [

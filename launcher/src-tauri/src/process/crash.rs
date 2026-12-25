@@ -1,6 +1,7 @@
 //! The Play card uses the same child-scoped evidence as the legacy exit notice.
 use super::{
-    Diagnostics, Kind, StartupError, fault_site, loader_failure_header, primary_exception, trapped_import,
+    Diagnostics, Kind, StartupError, fault_site, loader_failure_header, primary_exception,
+    trapped_import,
 };
 use serde::Serialize;
 
@@ -79,10 +80,11 @@ struct Rule(
 use Confidence::{Likely, Unknown};
 
 const BACK_UP_SAVES: &str = "Back up your saves first.";
-const LOGS: &str = "Use System → Logs → Open Logs Folder to check the last error before the game closed.";
+const LOGS: &str =
+    "Use System → Logs → Open Logs Folder to check the last error before the game closed.";
 const VERIFY: &str =
     "Check the selected game folder and verify the files against your original copy.";
-const UPDATE: &str = "Check for a VODKA update and try again.";
+const UPDATE: &str = "Check for a KOELSCH update and try again.";
 const REPORT: &str = "If it happens again, copy diagnostics and include them in a bug report.";
 const DETAILS: &str = "The next runs record light crash details for a report. You can turn this off in Settings → Advanced.";
 const CARD_WAIT: &str = "At one point the game waited 20 seconds or longer for the graphics card.";
@@ -90,9 +92,10 @@ const PROFILE: &str = "Try one session with the Series S profile.";
 const FRAME_GEN: &str = "Try disabling frame generation and Settings → Graphics → Frame generation → Unlock frame generation.";
 const SYSTEM: &str = "Review the PC checks in System.";
 const ACCESS: u32 = 0xc000_0005;
-const RTSS_CAUSE: &str = "RivaTuner Statistics Server (RTSS) hooked into DLSS Frame Generation and caused the crash.";
+const RTSS_CAUSE: &str =
+    "RivaTuner Statistics Server (RTSS) hooked into DLSS Frame Generation and caused the crash.";
 const RTSS_STEPS: &[&str] = &[
-    "Close RTSS or set Application detection level to None for vodka.exe, then restart the game. MSI Afterburner can stay open without its overlay.",
+    "Close RTSS or set Application detection level to None for koelsch.exe, then restart the game. MSI Afterburner can stay open without its overlay.",
     "If the game still crashes, try disabling Frame Generation.",
 ];
 /// Where players of driver 621.47 crashed again and again (#911, #1176 and
@@ -109,10 +112,10 @@ const RULES: &[Rule] = &[
     Rule("llvm-memory", |e| e.header.starts_with("llvm error: out of memory"), Likely, "The compiler ran out of memory.", &["Close memory-intensive apps.", SYSTEM]),
     Rule("agility", |e| e.startup == Some(StartupError::Agility), Likely, "Direct3D reported an invalid SDK configuration.", &[if crate::platform::WRAPPED { "Check the runner and vkd3d-proton in System." } else { "Check the Agility SDK in System → Runtimes." }]),
     Rule("d3d12", |e| matches!(e.startup, Some(StartupError::D3d12(_) | StartupError::EnhancedBarriers)), Likely, "Direct3D 12 could not start with the required features.", &[SYSTEM, LOGS]),
-    Rule("game-build", |e| e.startup == Some(StartupError::GameBuild), Likely, "VODKA could not recognize this game build.", &[VERIFY, UPDATE]),
-    Rule("malformed-image", |e| e.image == Some(ImageError::Malformed), Likely, "VODKA could not read the executable image.", &[SYSTEM, VERIFY]),
+    Rule("game-build", |e| e.startup == Some(StartupError::GameBuild), Likely, "KOELSCH could not recognize this game build.", &[VERIFY, UPDATE]),
+    Rule("malformed-image", |e| e.image == Some(ImageError::Malformed), Likely, "KOELSCH could not read the executable image.", &[SYSTEM, VERIFY]),
     Rule("load-image", |e| e.image == Some(ImageError::Load), Likely, "Windows could not load the cached game image.", &[LOGS, VERIFY, UPDATE]),
-    Rule("panic", |e| e.panic, Likely, "VODKA stopped on an internal error.", &[UPDATE]),
+    Rule("panic", |e| e.panic, Likely, "KOELSCH stopped on an internal error.", &[UPDATE]),
     Rule("archive", |e| e.archive, Likely, "The game repeatedly failed to read an archive.", &[VERIFY, "Check the storage drive for errors."]),
     Rule("gpu-wait", |e| e.watchdog && e.card_wait, Likely, CARD_WAIT, &[SYSTEM, PROFILE]),
     Rule("gpu-waited", |e| e.watchdog && e.card_waited, Likely, CARD_WAIT, &[SYSTEM, PROFILE]),
@@ -233,7 +236,14 @@ impl Crash {
 /// The card for an exit code alone, for other modules' tests.
 #[cfg(test)]
 pub(crate) fn for_exit(code: u32) -> Crash {
-    classify(Some(code as i32), &Diagnostics::default(), "", &Default::default(), None, None)
+    classify(
+        Some(code as i32),
+        &Diagnostics::default(),
+        "",
+        &Default::default(),
+        None,
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -267,7 +277,8 @@ mod tests {
 
     #[test]
     fn mission_advice_requires_the_known_image_and_primary_access_violation() {
-        let call = "larp: unhandled exception 0xc0000005 at larp-image-b99f876b74d4a77f.dll+0x3de5cea";
+        let call =
+            "larp: unhandled exception 0xc0000005 at larp-image-b99f876b74d4a77f.dll+0x3de5cea";
         let read = "larp: unhandled exception 0xc0000005 at larp-image-b99f876b74d4a77f.dll+0x3de5030 (read 0x2c)";
         for code in [ACCESS, 0xc0000409] {
             let delivery = card(code, &[call], None);
@@ -276,14 +287,26 @@ mod tests {
             assert!(delivery.next_steps[1].contains("previous mission"));
             let load = card(code, &[read], None);
             assert_eq!(load.id, "mission-read");
-            assert_eq!(&load.next_steps[..2], &["Try the mission again.", "Back up your saves first."]);
+            assert_eq!(
+                &load.next_steps[..2],
+                &["Try the mission again.", "Back up your saves first."]
+            );
             assert!(load.next_steps[2].contains("copying the game to an SSD"));
             assert!(load.next_steps[2].contains("crash log"));
             assert!(!load.next_steps.join(" ").contains("reinstall"));
         }
-        assert_eq!(card(ACCESS, &[&call.replace("b99f", "b98f")], None).id, "access");
-        assert_eq!(card(ACCESS, &[&read.replace("5030", "5031")], None).id, "access");
-        assert_eq!(card(0x80000003, &[&call.replace("c0000005", "80000003")], None).id, "breakpoint");
+        assert_eq!(
+            card(ACCESS, &[&call.replace("b99f", "b98f")], None).id,
+            "access"
+        );
+        assert_eq!(
+            card(ACCESS, &[&read.replace("5030", "5031")], None).id,
+            "access"
+        );
+        assert_eq!(
+            card(0x80000003, &[&call.replace("c0000005", "80000003")], None).id,
+            "breakpoint"
+        );
     }
 
     #[test]
@@ -386,11 +409,26 @@ mod tests {
     fn issue_2624_stderr() -> Vec<String> {
         let first = DRIVER_AV.replace("unhandled", "first-chance");
         let mut lines = vec![first.clone(), "  rax 0x0 rbx 0x444".into()];
-        let frames = ["nvwgf2umx.dll+0x460be7", "nvwgf2umx.dll+0x7c8bc7", "vodka.exe+0x5e6b71", "vodka.exe+0x5e5ab6"];
-        lines.extend(frames.iter().enumerate().map(|(i, f)| format!("  #{i:<2} {f}")));
+        let frames = [
+            "nvwgf2umx.dll+0x460be7",
+            "nvwgf2umx.dll+0x7c8bc7",
+            "koelsch.exe+0x5e6b71",
+            "koelsch.exe+0x5e5ab6",
+        ];
+        lines.extend(
+            frames
+                .iter()
+                .enumerate()
+                .map(|(i, f)| format!("  #{i:<2} {f}")),
+        );
         lines.push(DRIVER_AV.into());
         lines.push("  rax 0x0 rbx 0x444".into());
-        lines.extend(frames.iter().enumerate().map(|(i, f)| format!("  #{i:<2} {f}")));
+        lines.extend(
+            frames
+                .iter()
+                .enumerate()
+                .map(|(i, f)| format!("  #{i:<2} {f}")),
+        );
         lines.push("  title said: frame 1234".into());
         lines.push("crash reporter: writing a minidump".into());
         lines.push("larp: crash reporter finished, unhandled exception reports: 1".into());
@@ -419,14 +457,29 @@ mod tests {
              title said: frame 1234\nunix time 20, process 142\nlarp: host GPU failure: unrelated\n"
         );
         let tail = super::super::latest_crash_record(&record, 42, 17).unwrap();
-        let from_file = classify(Some(FAST_FAIL as i32), &Diagnostics::default(), tail, &Default::default(), None, None);
-        assert_eq!((from_file.id, from_file.exception_code), ("frame-gen", Some(ACCESS)));
+        let from_file = classify(
+            Some(FAST_FAIL as i32),
+            &Diagnostics::default(),
+            tail,
+            &Default::default(),
+            None,
+            None,
+        );
+        assert_eq!(
+            (from_file.id, from_file.exception_code),
+            ("frame-gen", Some(ACCESS))
+        );
         assert_eq!(from_file.faulting_module.as_deref(), Some("nvwgf2umx.dll"));
 
         // The message is the one for the fault itself, as translated.
         let message = super::super::diagnose_run(Kind::Play, Some(FAST_FAIL as i32), None, tail);
-        assert_eq!(message, super::super::diagnose_run(Kind::Play, Some(ACCESS as i32), None, tail));
-        assert!(message.contains("NVIDIA / Frame Gen driver") && !message.contains("This code alone"));
+        assert_eq!(
+            message,
+            super::super::diagnose_run(Kind::Play, Some(ACCESS as i32), None, tail)
+        );
+        assert!(
+            message.contains("NVIDIA / Frame Gen driver") && !message.contains("This code alone")
+        );
     }
 
     #[test]
@@ -453,11 +506,15 @@ mod tests {
             compatibility_mode: false,
             diagnostics: Diagnostics::default(),
         };
-        let (message, startup, crash) = diagnose_exit(Kind::Play, &report, temp.path(), temp.path(), None);
+        let (message, startup, crash) =
+            diagnose_exit(Kind::Play, &report, temp.path(), temp.path(), None);
         let crash = crash.unwrap();
         assert_eq!(startup, None);
         assert!(message.contains("NVIDIA / Frame Gen driver"));
-        assert_eq!((crash.exit_code, crash.exception_code), (Some(FAST_FAIL), Some(ACCESS)));
+        assert_eq!(
+            (crash.exit_code, crash.exception_code),
+            (Some(FAST_FAIL), Some(ACCESS))
+        );
         assert_eq!(crash.faulting_module.as_deref(), Some("nvwgf2umx.dll"));
         assert_eq!(crash.faulting_offset, Some(0x460be7));
     }
@@ -466,19 +523,36 @@ mod tests {
     fn fail_fast_after_a_watchdog_fault_keeps_the_watchdog_rule() {
         let av = "larp: unhandled exception 0xc0000005 at larp-image-abc.dll+0x23cf683";
         let crash = card(FAST_FAIL, &[av], None);
-        assert_eq!((crash.id, crash.exit_code, crash.exception_code), ("watchdog", Some(FAST_FAIL), Some(ACCESS)));
+        assert_eq!(
+            (crash.id, crash.exit_code, crash.exception_code),
+            ("watchdog", Some(FAST_FAIL), Some(ACCESS))
+        );
         // A fault without a site still names the primary code.
-        let crash = card(FAST_FAIL, &["larp: unhandled exception 0xc0000005 at 0x7ff612340000"], None);
-        assert_eq!((crash.id, crash.exception_code, crash.faulting_module), ("access", Some(ACCESS), None));
+        let crash = card(
+            FAST_FAIL,
+            &["larp: unhandled exception 0xc0000005 at 0x7ff612340000"],
+            None,
+        );
+        assert_eq!(
+            (crash.id, crash.exception_code, crash.faulting_module),
+            ("access", Some(ACCESS), None)
+        );
     }
 
     #[test]
     fn a_watchdog_after_a_long_card_wait_names_the_graphics_card() {
         let av = "larp: unhandled exception 0xc0000005 at larp-image-abc.dll+0x23cf683";
         let bp = "larp: unhandled exception 0x80000003 at larp-image-abc.dll+0x2215c35";
-        let trace = |said: &str| format!("2026-12-20T10:00:00.000000Z  WARN larp_gpu::host::cardwait: card wait {said}");
-        let waits = |wait: u32, s: u32| trace(&format!("{wait}: the relay not finished after {s} s; it waits for the graphics queue to reach 7"));
-        let ended = |wait: u32, ms: u32| trace(&format!(r#"ended what="the relay" wait={wait} ms={ms}"#));
+        let trace = |said: &str| {
+            format!("2026-12-20T10:00:00.000000Z  WARN larp_gpu::host::cardwait: card wait {said}")
+        };
+        let waits = |wait: u32, s: u32| {
+            trace(&format!(
+                "{wait}: the relay not finished after {s} s; it waits for the graphics queue to reach 7"
+            ))
+        };
+        let ended =
+            |wait: u32, ms: u32| trace(&format!(r#"ended what="the relay" wait={wait} ms={ms}"#));
         let (early, stuck, second) = (waits(1, 5), waits(1, 20), waits(2, 20));
         let (late, unsaid) = (ended(1, 27_100), ended(0, 1_200));
         for (code, fault) in [(ACCESS, av), (0x8000_0003, bp)] {
@@ -491,8 +565,18 @@ mod tests {
             }
             // Only the fault's own report tells that a wait was under way.
             for lines in [
-                vec![fault, "  card wait under way: 27 s", "  rax 0x0", "  #0 a.dll+0x1"],
-                vec![&*stuck, "[logging: dropped 3 events while output was slow]", fault, "  card wait under way: 20 s"],
+                vec![
+                    fault,
+                    "  card wait under way: 27 s",
+                    "  rax 0x0",
+                    "  #0 a.dll+0x1",
+                ],
+                vec![
+                    &*stuck,
+                    "[logging: dropped 3 events while output was slow]",
+                    fault,
+                    "  card wait under way: 20 s",
+                ],
             ] {
                 assert_eq!(card(code, &lines, None).id, "gpu-wait", "{lines:?}");
             }
@@ -517,21 +601,47 @@ mod tests {
             }
         }
         // Not the watchdog: the wait explains nothing.
-        assert_eq!(card(ACCESS, &[&stuck, "larp: unhandled exception 0xc0000005 at other.dll+0x1"], None).id, "access");
+        assert_eq!(
+            card(
+                ACCESS,
+                &[
+                    &stuck,
+                    "larp: unhandled exception 0xc0000005 at other.dll+0x1"
+                ],
+                None
+            )
+            .id,
+            "access"
+        );
     }
 
     #[test]
     fn known_nvidia_addresses_get_their_own_advice() {
         for site in ["0x460b97", "0xb1722c", "0xfd8ab9"] {
-            let line = format!("larp: unhandled exception 0xc0000005 at nvwgf2umx.dll+{site} (read 0x8: unmapped)");
+            let line = format!(
+                "larp: unhandled exception 0xc0000005 at nvwgf2umx.dll+{site} (read 0x8: unmapped)"
+            );
             let crash = card(ACCESS, &[&line], Some(0x10de));
             assert_eq!(crash.id, "nvidia-driver", "{site}");
             assert!(crash.likely_cause.contains("not known yet"));
             let message = crash.message();
-            assert!(message.lines().eq([crash.likely_cause].into_iter().chain(crash.next_steps[..3].iter().copied())), "{message}");
+            assert!(
+                message.lines().eq([crash.likely_cause]
+                    .into_iter()
+                    .chain(crash.next_steps[..3].iter().copied())),
+                "{message}"
+            );
         }
         for site in ["nvwgf2umx.dll+0x460be7", "nvwgf2umx.dll+0xb1724e"] {
-            assert_eq!(card(ACCESS, &[&format!("larp: unhandled exception 0xc0000005 at {site}")], None).id, "frame-gen");
+            assert_eq!(
+                card(
+                    ACCESS,
+                    &[&format!("larp: unhandled exception 0xc0000005 at {site}")],
+                    None
+                )
+                .id,
+                "frame-gen"
+            );
         }
         let other = "larp: unhandled exception 0xc0000005 at other.dll+0x460b97";
         assert_eq!(card(ACCESS, &[other], None).id, "access");
@@ -544,20 +654,40 @@ mod tests {
     fn lone_fail_fast_and_handled_exceptions_name_nothing() {
         for lines in [
             &[][..],
-            &["larp: first-chance exception 0xc0000005 at nvwgf2umx.dll+0x460be7 (read 0x444: unmapped)"],
-            &["larp: first-chance exception 0x80000003 at larp-image-abc.dll+0x2219650", "  #0  nvwgf2umx.dll+0x1"],
+            &[
+                "larp: first-chance exception 0xc0000005 at nvwgf2umx.dll+0x460be7 (read 0x444: unmapped)",
+            ],
+            &[
+                "larp: first-chance exception 0x80000003 at larp-image-abc.dll+0x2219650",
+                "  #0  nvwgf2umx.dll+0x1",
+            ],
             &["  title said: unhandled exception 0xc0000005 at nvwgf2umx.dll+0x460be7"],
         ] {
             let crash = card(FAST_FAIL, lines, Some(0x10de));
             assert_eq!(crash.id, "unknown", "{lines:?}");
-            assert_eq!((crash.exception_code, crash.faulting_module, crash.faulting_offset), (None, None, None));
+            assert_eq!(
+                (
+                    crash.exception_code,
+                    crash.faulting_module,
+                    crash.faulting_offset
+                ),
+                (None, None, None)
+            );
             let tail = lines.join("\n");
-            let message = super::super::diagnose_run(Kind::Play, Some(FAST_FAIL as i32), None, &tail);
+            let message =
+                super::super::diagnose_run(Kind::Play, Some(FAST_FAIL as i32), None, &tail);
             assert!(message.contains("This code alone"), "{message}");
         }
         // A fail-fast reported as the unhandled exception itself is one code.
-        let own = card(FAST_FAIL, &["larp: unhandled exception 0xc0000409 at other.dll+0x1234"], None);
-        assert_eq!((own.exception_code, own.faulting_module.as_deref()), (None, Some("other.dll")));
+        let own = card(
+            FAST_FAIL,
+            &["larp: unhandled exception 0xc0000409 at other.dll+0x1234"],
+            None,
+        );
+        assert_eq!(
+            (own.exception_code, own.faulting_module.as_deref()),
+            (None, Some("other.dll"))
+        );
         // Another exit status never borrows an earlier fault.
         let crash = card(1, &[DRIVER_AV], None);
         assert_eq!((crash.exception_code, crash.faulting_module), (None, None));
@@ -572,15 +702,36 @@ mod tests {
         // The same process ID from an earlier launch, and another process.
         assert_eq!(super::super::latest_crash_record(&earlier, 42, 17), None);
         // This child's own later record without a fault replaces nothing.
-        let later = format!("{earlier}unix time 19, process 42\nlarp: panic on thread \"main\": stopped\n");
+        let later =
+            format!("{earlier}unix time 19, process 42\nlarp: panic on thread \"main\": stopped\n");
         let tail = super::super::latest_crash_record(&later, 42, 17).unwrap();
         let mut diagnostics = Diagnostics::default();
         diagnostics.panic = Some("panicked at stopped".into());
-        let crash = classify(Some(FAST_FAIL as i32), &diagnostics, tail, &Default::default(), None, None);
-        assert_eq!((crash.id, crash.exception_code, crash.faulting_module), ("panic", None, None));
+        let crash = classify(
+            Some(FAST_FAIL as i32),
+            &diagnostics,
+            tail,
+            &Default::default(),
+            None,
+            None,
+        );
+        assert_eq!(
+            (crash.id, crash.exception_code, crash.faulting_module),
+            ("panic", None, None)
+        );
         // On stderr a later fault replaces an earlier one of the same child.
-        let crash = card(FAST_FAIL, &[DRIVER_AV, "larp: unhandled exception 0xc0000409 at vodka.exe+0x10"], None);
-        assert_eq!((crash.exception_code, crash.faulting_module.as_deref()), (None, Some("vodka.exe")));
+        let crash = card(
+            FAST_FAIL,
+            &[
+                DRIVER_AV,
+                "larp: unhandled exception 0xc0000409 at koelsch.exe+0x10",
+            ],
+            None,
+        );
+        assert_eq!(
+            (crash.exception_code, crash.faulting_module.as_deref()),
+            (None, Some("koelsch.exe"))
+        );
     }
 
     #[test]
@@ -617,7 +768,14 @@ mod tests {
             card(101, &["thread panicked at src/lib.rs"], None).id,
             "panic"
         );
-        let unknown = classify(None, &Diagnostics::default(), "", &Default::default(), None, None);
+        let unknown = classify(
+            None,
+            &Diagnostics::default(),
+            "",
+            &Default::default(),
+            None,
+            None,
+        );
         assert_eq!(unknown.exit_code, None);
         assert_eq!(unknown.confidence, Unknown);
         assert!(RULES.iter().all(|r| !r.4.is_empty()));
@@ -636,7 +794,14 @@ mod tests {
         );
         let record = super::super::crash_record(&log, 42, 17).unwrap();
         let code = Some(BREAKPOINT as i32);
-        let from_file = classify(code, &Diagnostics::default(), &record, &Default::default(), None, None);
+        let from_file = classify(
+            code,
+            &Diagnostics::default(),
+            &record,
+            &Default::default(),
+            None,
+            None,
+        );
         for crash in [card(BREAKPOINT, &[av, reporter], None), from_file] {
             assert_eq!(crash.id, "access");
             assert_eq!(crash.exit_code, Some(BREAKPOINT));
@@ -650,7 +815,10 @@ mod tests {
         assert_eq!(alone.faulting_offset, Some(0x22106e0));
         // An exit at a breakpoint nothing reported does not borrow the fault.
         let unreported = card(BREAKPOINT, &[av], None);
-        assert_eq!((unreported.id, unreported.exception_code), ("breakpoint", None));
+        assert_eq!(
+            (unreported.id, unreported.exception_code),
+            ("breakpoint", None)
+        );
         assert_eq!(unreported.faulting_module, None);
     }
 }

@@ -10,12 +10,12 @@ pub(super) enum StartupError {
 }
 
 pub(super) fn d3d12_startup_error(line: &str) -> Option<StartupError> {
-    if line == "Error: VODKA requires Direct3D 12 enhanced barriers (0x887A0004)." {
+    if line == "Error: KOELSCH requires Direct3D 12 enhanced barriers (0x887A0004)." {
         return Some(StartupError::EnhancedBarriers);
     }
     // The HRESULT alone does not identify a missing capability.
     let hex = line
-        .strip_prefix("Error: VODKA could not initialize Direct3D 12 (0x")?
+        .strip_prefix("Error: KOELSCH could not initialize Direct3D 12 (0x")?
         .strip_suffix(").")?;
     if hex.len() != 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -310,8 +310,13 @@ impl Diagnostics {
             // Its frames must not complete the stack of that exception.
             self.stack.collecting = false;
             // That it came is what lets its exit code defer to the fault.
-            if !self.fault.iter().any(|line| crash_reporter_breakpoint(line)) {
-                self.fault.push(line.text.trim().trim_start_matches("larp: ").to_owned());
+            if !self
+                .fault
+                .iter()
+                .any(|line| crash_reporter_breakpoint(line))
+            {
+                self.fault
+                    .push(line.text.trim().trim_start_matches("larp: ").to_owned());
             }
         } else if import_trap
             || trimmed.starts_with("larp: unhandled exception ")
@@ -380,7 +385,9 @@ impl Diagnostics {
         // anyhow may append a backtrace to the final error. Only accept
         // its header after an actual terminal diagnostic, and only numbered
         // frames and source locations after that header. Later errors win.
-        if (self.terminal.is_some() || self.image_error.is_some() || self.shader_pack_error.is_some())
+        if (self.terminal.is_some()
+            || self.image_error.is_some()
+            || self.shader_pack_error.is_some())
             && self.sdk.is_none()
             && lower == "stack backtrace:"
         {
@@ -400,7 +407,9 @@ impl Diagnostics {
         self.image_error = crash::ImageError::parse(trimmed);
         // Keep the repair guidance in the status. The complete file list
         // and local folder remain in the child's stderr in launcher.log.
-        self.shader_pack_error = line.text.strip_prefix("Error: ")
+        self.shader_pack_error = line
+            .text
+            .strip_prefix("Error: ")
             .filter(|message| message.starts_with("Incompatible lighting-tile shaders: "))
             .and_then(|message| message.split_once(" Folder "))
             .map(|(guidance, _)| guidance.to_owned());

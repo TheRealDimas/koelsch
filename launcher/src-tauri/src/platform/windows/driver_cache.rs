@@ -15,11 +15,13 @@ use std::{
 /// The game's list, in the shader cache folder: a creation time and a name
 /// each line.
 const LIST: &str = "pipelines/driver-cache-files.txt";
-const TITLE: &str = "NVIDIA shader cache for VODKA";
+const TITLE: &str = "NVIDIA shader cache for KOELSCH";
 
 fn folder() -> Option<PathBuf> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    local.is_absolute().then(|| local.join("NVIDIA").join("DXCache"))
+    local
+        .is_absolute()
+        .then(|| local.join("NVIDIA").join("DXCache"))
 }
 
 /// The listed files still in `dir`, with their sizes. A file made since the
@@ -35,14 +37,18 @@ fn listed(dir: &Path, list: &str) -> BTreeMap<PathBuf, u64> {
             }
             let path = dir.join(name);
             let file = fs::symlink_metadata(&path).ok()?;
-            (file.is_file() && made.parse::<u64>().ok() == Some(file.creation_time())).then(|| (path, file.len()))
+            (file.is_file() && made.parse::<u64>().ok() == Some(file.creation_time()))
+                .then(|| (path, file.len()))
         })
         .collect()
 }
 
 /// In GB, rounded up so that a small file is not shown as nothing.
 fn gb(bytes: u64) -> String {
-    format!("{:.1}", (bytes as f64 / (1u64 << 30) as f64 * 10.0).ceil() / 10.0)
+    format!(
+        "{:.1}",
+        (bytes as f64 / (1u64 << 30) as f64 * 10.0).ceil() / 10.0
+    )
 }
 
 pub(crate) fn check(facts: &Facts, cache_dir: &Path) -> Option<Check> {
@@ -50,7 +56,9 @@ pub(crate) fn check(facts: &Facts, cache_dir: &Path) -> Option<Check> {
         return None;
     }
     let list = fs::read_to_string(cache_dir.join(LIST)).ok();
-    Some(row(list.zip(folder()).map(|(list, dir)| listed(&dir, &list).values().sum())))
+    Some(row(list
+        .zip(folder())
+        .map(|(list, dir)| listed(&dir, &list).values().sum())))
 }
 
 fn row(bytes: Option<u64>) -> Check {
@@ -65,7 +73,7 @@ fn row(bytes: Option<u64>) -> Check {
         Some(bytes) => new(
             Status::Info,
             format!(
-                "About {} GB, estimated from the files the driver opened for VODKA. A very large cache makes starting the game slower. To clear the cache of all games, set Shader Cache Size to Off in the NVIDIA app under Graphics, restart Windows and follow NVIDIA's guide \"Deleting NVIDIA Shader Cache files\".",
+                "About {} GB, estimated from the files the driver opened for KOELSCH. A very large cache makes starting the game slower. To clear the cache of all games, set Shader Cache Size to Off in the NVIDIA app under Graphics, restart Windows and follow NVIDIA's guide \"Deleting NVIDIA Shader Cache files\".",
                 gb(bytes)
             ),
         ),
@@ -77,7 +85,10 @@ mod tests {
     use super::*;
 
     fn line(dir: &Path, name: &str) -> String {
-        format!("{} {name}\n", fs::metadata(dir.join(name)).unwrap().creation_time())
+        format!(
+            "{} {name}\n",
+            fs::metadata(dir.join(name)).unwrap().creation_time()
+        )
     }
 
     #[test]
@@ -93,22 +104,44 @@ mod tests {
         // Made again since by whoever, not a cache file, outside, gone.
         list += "1 0a1d.nvph\n";
         list += &line(&dir, "list.txt");
-        list += &format!("{} ../out.nvph\n", fs::metadata(temp.path().join("out.nvph")).unwrap().creation_time());
+        list += &format!(
+            "{} ../out.nvph\n",
+            fs::metadata(temp.path().join("out.nvph"))
+                .unwrap()
+                .creation_time()
+        );
         list += "5 0a1e.nvph\n5\n\n .nvph\n";
-        assert_eq!(listed(&dir, &list).into_iter().collect::<Vec<_>>(), [(dir.join("0a1b.nvph"), 3000)]);
+        assert_eq!(
+            listed(&dir, &list).into_iter().collect::<Vec<_>>(),
+            [(dir.join("0a1b.nvph"), 3000)]
+        );
     }
 
     #[test]
     fn the_row_is_an_estimate_with_nothing_to_apply() {
         for bytes in [None, Some(0), Some(1), Some(17 << 30)] {
             let row = row(bytes);
-            assert_eq!((row.status, row.fix.is_none(), row.admin, row.reboot), (Status::Info, true, false, false));
+            assert_eq!(
+                (row.status, row.fix.is_none(), row.admin, row.reboot),
+                (Status::Info, true, false, false)
+            );
         }
         assert_eq!(row(None).detail, "No estimate yet.");
         assert_eq!(row(Some(0)).detail, "No matching files observed.");
-        assert!(row(Some(17 << 30)).detail.starts_with("About 17.0 GB, estimated"));
-        assert!(row(Some(300 << 20)).detail.starts_with("About 0.3 GB, estimated"));
-        let other = Facts { vendor: 0x1002, ..Facts::default() };
+        assert!(
+            row(Some(17 << 30))
+                .detail
+                .starts_with("About 17.0 GB, estimated")
+        );
+        assert!(
+            row(Some(300 << 20))
+                .detail
+                .starts_with("About 0.3 GB, estimated")
+        );
+        let other = Facts {
+            vendor: 0x1002,
+            ..Facts::default()
+        };
         assert!(check(&other, Path::new("")).is_none());
     }
 }

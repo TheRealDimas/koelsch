@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, async_runtime};
 use crate::{process, quick_play, settings};
 
 const RESTART: &str = "--after-update=";
-const RESERVED: &str = "VODKA is restarting after an update. Try again in a moment.";
+const RESERVED: &str = "KOELSCH is restarting after an update. Try again in a moment.";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 // Linux flock survives a concurrent fork until the child reaches exec, even
@@ -28,7 +28,10 @@ pub(crate) struct Held {
 
 impl Held {
     fn new(file: File) -> Self {
-        Self { file, unlock_on_drop: true }
+        Self {
+            file,
+            unlock_on_drop: true,
+        }
     }
 }
 
@@ -104,7 +107,7 @@ fn wait_for(lock: &File) -> Result<()> {
                 std::thread::sleep(Duration::from_millis(25));
             }
             Err(TryLockError::WouldBlock) => {
-                bail!("VODKA did not finish starting or restarting. Try again.")
+                bail!("KOELSCH did not finish starting or restarting. Try again.")
             }
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
@@ -182,7 +185,7 @@ fn register(
     plugin(owner)?;
     ensure!(
         owner,
-        "VODKA is already running. Open its existing window to continue."
+        "KOELSCH is already running. Open its existing window to continue."
     );
     if restart.is_some() {
         fs::remove_file(dir.join("restart"))?;
@@ -221,13 +224,22 @@ pub fn enter(app: &AppHandle) -> Result<()> {
             },
         ))?;
         Ok(())
-    }).map_err(|error| {
+    })
+    .map_err(|error| {
         if error.is::<InstallBusy>() {
             // Registration precedes the web interface. Read only, without migrations.
             let base = &app.state::<crate::Launcher>().base;
-            let language = crate::Config::read_saved(base).ok().flatten().map(|c| c.language);
-            let language = language.filter(|s| s != "auto").or_else(crate::config::system_language);
-            anyhow::anyhow!("{}", startup::busy_message(language.as_deref().unwrap_or("en")))
+            let language = crate::Config::read_saved(base)
+                .ok()
+                .flatten()
+                .map(|c| c.language);
+            let language = language
+                .filter(|s| s != "auto")
+                .or_else(crate::config::system_language);
+            anyhow::anyhow!(
+                "{}",
+                startup::busy_message(language.as_deref().unwrap_or("en"))
+            )
         } else {
             error
         }
@@ -275,14 +287,18 @@ mod tests {
         let install = tempfile::tempdir().unwrap();
         let root = install.path();
         let updating = lock_install(root).unwrap();
-        assert!(probe(root, || panic!("ran probe during replacement"))
-            .unwrap_err().is::<InstallBusy>());
+        assert!(
+            probe(root, || panic!("ran probe during replacement"))
+                .unwrap_err()
+                .is::<InstallBusy>()
+        );
         drop(updating);
         assert_eq!(
             probe(root, || {
                 assert!(lock_install(root).is_err());
                 2
-            }).unwrap(),
+            })
+            .unwrap(),
             2
         );
         assert!(lock_install(root).is_ok());
@@ -297,7 +313,7 @@ mod tests {
         let mut config = crate::Config::default();
         // The updater has already moved the old executable aside. A missing
         // fixture also makes it impossible for this test to invoke elevation.
-        config.paths.larp_exe = root.join("vodka.exe");
+        config.paths.larp_exe = root.join("koelsch.exe");
         let pack = other.path().join("shader-replace");
         fs::create_dir(&pack).unwrap();
         let marker = pack.join(".shader-pack-version");

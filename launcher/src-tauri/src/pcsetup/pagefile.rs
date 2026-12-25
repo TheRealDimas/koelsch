@@ -37,13 +37,19 @@ pub(crate) enum RawValue {
 
 impl RawValue {
     pub(crate) fn multi_sz(bytes: Vec<u8>) -> Self {
-        Self::Present { kind: REG_MULTI_SZ, bytes }
+        Self::Present {
+            kind: REG_MULTI_SZ,
+            bytes,
+        }
     }
 
     /// The entries, one per line, or `None` for a missing or unreadable value.
     pub(crate) fn lines(&self) -> Option<Vec<String>> {
         match self {
-            Self::Present { kind: REG_MULTI_SZ, bytes } => decode_multi_sz(bytes).ok(),
+            Self::Present {
+                kind: REG_MULTI_SZ,
+                bytes,
+            } => decode_multi_sz(bytes).ok(),
             _ => None,
         }
     }
@@ -65,7 +71,10 @@ pub(crate) fn decode_multi_sz(bytes: &[u8]) -> Result<Vec<String>, Malformed> {
     if bytes.len() % 2 != 0 {
         return Err(Malformed::OddLength);
     }
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
     if units.len() <= 2 && units.iter().all(|&u| u == 0) {
         return Ok(Vec::new());
     }
@@ -107,7 +116,12 @@ pub(crate) enum Entry {
     /// `X:\pagefile.sys 0 0` (or no sizes): system managed on one drive.
     Managed { drive: char, standard: bool },
     /// A custom size in MiB.
-    Fixed { drive: char, standard: bool, initial: u64, maximum: u64 },
+    Fixed {
+        drive: char,
+        standard: bool,
+        initial: u64,
+        maximum: u64,
+    },
     /// Anything else. Never changed and never guessed.
     Unknown,
 }
@@ -136,7 +150,9 @@ pub(crate) fn parse_entry(text: &str) -> Entry {
     let mut path = text.trim_end();
     let mut sizes = Vec::new();
     while sizes.len() < 2 {
-        let Some((head, tail)) = path.rsplit_once(char::is_whitespace) else { break };
+        let Some((head, tail)) = path.rsplit_once(char::is_whitespace) else {
+            break;
+        };
         let Ok(n) = tail.parse::<u64>() else { break };
         sizes.push(n);
         path = head.trim_end();
@@ -149,7 +165,11 @@ pub(crate) fn parse_entry(text: &str) -> Entry {
     let file = &path[3..];
     let standard = file.eq_ignore_ascii_case("pagefile.sys");
     if bytes[0] == b'?' {
-        return if standard && sizes.is_empty() { Entry::Auto } else { Entry::Unknown };
+        return if standard && sizes.is_empty() {
+            Entry::Auto
+        } else {
+            Entry::Unknown
+        };
     }
     if !bytes[0].is_ascii_alphabetic() || file.is_empty() || file.contains(['\0', '"']) {
         return Entry::Unknown;
@@ -157,9 +177,12 @@ pub(crate) fn parse_entry(text: &str) -> Entry {
     let drive = bytes[0].to_ascii_uppercase() as char;
     match sizes.as_slice() {
         [] | [0, 0] => Entry::Managed { drive, standard },
-        &[initial, maximum] if initial > 0 && maximum >= initial => {
-            Entry::Fixed { drive, standard, initial, maximum }
-        }
+        &[initial, maximum] if initial > 0 && maximum >= initial => Entry::Fixed {
+            drive,
+            standard,
+            initial,
+            maximum,
+        },
         _ => Entry::Unknown,
     }
 }
@@ -198,9 +221,11 @@ pub(crate) fn wanted_mib(ram_mib: u64) -> u64 {
     (36 * 1024u64).saturating_sub(ram_mib).max(16 * 1024)
 }
 
-/// Free space a drive needs before VODKA proposes a new pagefile on it.
+/// Free space a drive needs before KOELSCH proposes a new pagefile on it.
 pub(crate) fn target_need(ram_mib: u64) -> u64 {
-    HEALTHY_FREE.max(wanted_mib(ram_mib).saturating_mul(MIB)).saturating_add(RESERVE)
+    HEALTHY_FREE
+        .max(wanted_mib(ram_mib).saturating_mul(MIB))
+        .saturating_add(RESERVE)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,10 +306,18 @@ pub(crate) fn assess(raw: &Result<RawValue, u32>, facts: &Facts) -> Assessment {
         return M(Manual::Unrecognized);
     }
     if entries.contains(&Entry::Auto) {
-        return if entries.len() == 1 { K(Keep::Auto) } else { M(Manual::Mixed) };
+        return if entries.len() == 1 {
+            K(Keep::Auto)
+        } else {
+            M(Manual::Mixed)
+        };
     }
     let mut used = BTreeSet::new();
-    if !entries.iter().filter_map(Entry::drive).all(|d| used.insert(d)) {
+    if !entries
+        .iter()
+        .filter_map(Entry::drive)
+        .all(|d| used.insert(d))
+    {
         return M(Manual::Duplicate);
     }
 
@@ -296,8 +329,10 @@ pub(crate) fn assess(raw: &Result<RawValue, u32>, facts: &Facts) -> Assessment {
         })
         .collect();
     let problem = if !managed.is_empty() {
-        let frees: Vec<(char, Option<u64>)> =
-            managed.iter().map(|&d| (d, facts.volume(d).and_then(|v| v.free))).collect();
+        let frees: Vec<(char, Option<u64>)> = managed
+            .iter()
+            .map(|&d| (d, facts.volume(d).and_then(|v| v.free)))
+            .collect();
         // Unknown free space is unknown, never a reason to change anything.
         if let Some(&(drive, None)) = frees.iter().find(|(_, free)| free.is_none()) {
             return K(Keep::Managed { drive, free: None });
@@ -308,7 +343,10 @@ pub(crate) fn assess(raw: &Result<RawValue, u32>, facts: &Facts) -> Assessment {
             .max_by_key(|&(d, f)| (f, std::cmp::Reverse(d)))
             .expect("at least one managed entry");
         if free >= HEALTHY_FREE {
-            return K(Keep::Managed { drive, free: Some(free) });
+            return K(Keep::Managed {
+                drive,
+                free: Some(free),
+            });
         }
         Problem::Tight { drive, free }
     } else if entries.is_empty() {
@@ -330,8 +368,12 @@ pub(crate) fn assess(raw: &Result<RawValue, u32>, facts: &Facts) -> Assessment {
     let need = target_need(facts.ram_mib);
     let eligible =
         |v: &&Volume| v.fixed && v.ready && !v.read_only && v.free.is_some_and(|free| free >= need);
-    let mut targets: Vec<&Volume> =
-        facts.volumes.iter().filter(eligible).filter(|v| !used.contains(&v.letter)).collect();
+    let mut targets: Vec<&Volume> = facts
+        .volumes
+        .iter()
+        .filter(eligible)
+        .filter(|v| !used.contains(&v.letter))
+        .collect();
     targets.sort_by_key(|v| (v.ssd != Some(true), std::cmp::Reverse(v.free), v.letter));
     let before = raw.clone();
     if let Some(target) = targets.first() {
@@ -350,12 +392,20 @@ pub(crate) fn assess(raw: &Result<RawValue, u32>, facts: &Facts) -> Assessment {
     // Only an undersized custom pagefile on a roomy drive: let Windows
     // manage that one entry instead, keeping every other entry.
     if let Problem::Small { .. } = problem {
-        let convertible = entries.iter().enumerate().find_map(|(index, entry)| match entry {
-            Entry::Fixed { drive, standard: true, .. } => {
-                facts.volume(*drive).filter(|v| eligible(v)).map(|v| (index, v))
-            }
-            _ => None,
-        });
+        let convertible = entries
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| match entry {
+                Entry::Fixed {
+                    drive,
+                    standard: true,
+                    ..
+                } => facts
+                    .volume(*drive)
+                    .filter(|v| eligible(v))
+                    .map(|v| (index, v)),
+                _ => None,
+            });
         if let Some((index, target)) = convertible {
             let mut after_lines = lines.clone();
             let (prefix, _) = strip_nt_prefix(lines[index].trim());
@@ -430,7 +480,7 @@ pub(crate) struct Backup {
 pub(crate) const BACKUP_VERSION: u32 = 1;
 
 impl Backup {
-    /// Restore is offered while the value is still exactly what VODKA wrote.
+    /// Restore is offered while the value is still exactly what KOELSCH wrote.
     pub(crate) fn restorable(&self, current: &Result<RawValue, u32>) -> bool {
         !matches!(self.state, BackupState::Restored)
             && matches!(current, Ok(RawValue::Present { kind: REG_MULTI_SZ, bytes }) if *bytes == self.after)
@@ -495,7 +545,11 @@ pub(crate) enum HelperCode {
 const ERROR_ACCESS_DENIED: u32 = 5;
 
 fn write_error(code: u32) -> HelperCode {
-    if code == ERROR_ACCESS_DENIED { HelperCode::AccessDenied } else { HelperCode::WriteFailed }
+    if code == ERROR_ACCESS_DENIED {
+        HelperCode::AccessDenied
+    } else {
+        HelperCode::WriteFailed
+    }
 }
 
 /// The approved change, recomputed from current facts. Exactly one value
@@ -540,7 +594,9 @@ pub(crate) fn apply_transaction(
         state: BackupState::Pending,
         state_boot: boot,
     };
-    if store.save_backup(&backup).is_err() || !matches!(store.load_backup(), Ok(Some(saved)) if saved == backup) {
+    if store.save_backup(&backup).is_err()
+        || !matches!(store.load_backup(), Ok(Some(saved)) if saved == backup)
+    {
         return HelperCode::BackupFailed;
     }
     // Check again right before writing: another tool may have changed it.
@@ -558,7 +614,8 @@ pub(crate) fn apply_transaction(
         let _ = store.save_backup(&backup);
         return HelperCode::VerifyFailed;
     }
-    if !matches!(store.read(), Ok(RawValue::Present { kind: REG_MULTI_SZ, bytes }) if bytes == plan.after) {
+    if !matches!(store.read(), Ok(RawValue::Present { kind: REG_MULTI_SZ, bytes }) if bytes == plan.after)
+    {
         backup.state = BackupState::Unverified;
         let _ = store.save_backup(&backup);
         return HelperCode::VerifyFailed;
@@ -571,7 +628,7 @@ pub(crate) fn apply_transaction(
 }
 
 /// Puts back the saved bytes, or removes a value that did not exist, only
-/// while the value is still exactly what VODKA wrote.
+/// while the value is still exactly what KOELSCH wrote.
 pub(crate) fn restore_transaction(store: &mut impl Store, expected: &str, boot: u64) -> HelperCode {
     let mut backup = match store.load_backup() {
         Err(_) => return HelperCode::ReadFailed,
@@ -595,9 +652,13 @@ pub(crate) fn restore_transaction(store: &mut impl Store, expected: &str, boot: 
         RawValue::Absent => store.delete(),
     };
     // As in apply: "nothing changed" only when a readback still shows
-    // VODKA's value; a failed flush goes on to the readback below.
+    // KOELSCH's value; a failed flush goes on to the readback below.
     if let Err(WriteError::Rejected(code)) = written {
-        return if backup.restorable(&store.read()) { write_error(code) } else { HelperCode::VerifyFailed };
+        return if backup.restorable(&store.read()) {
+            write_error(code)
+        } else {
+            HelperCode::VerifyFailed
+        };
     }
     if !matches!(store.read(), Ok(now) if now == backup.before) {
         return HelperCode::VerifyFailed;
@@ -630,7 +691,10 @@ pub(crate) struct Outcome {
 
 impl Outcome {
     pub(crate) fn new(outcome: &'static str) -> Self {
-        Self { outcome, code: None }
+        Self {
+            outcome,
+            code: None,
+        }
     }
 
     #[cfg(test)]
@@ -642,8 +706,15 @@ impl Outcome {
 /// Maps the elevation result to an outcome. `done` names the success
 /// outcome, and `verified` re-reads the value independently of the helper.
 /// A child's exit code never counts as a canceled prompt.
-pub(crate) fn classify(elevation: Elevation, done: &'static str, verified: impl FnOnce() -> bool) -> Outcome {
-    let code = |outcome, code| Outcome { outcome, code: Some(code) };
+pub(crate) fn classify(
+    elevation: Elevation,
+    done: &'static str,
+    verified: impl FnOnce() -> bool,
+) -> Outcome {
+    let code = |outcome, code| Outcome {
+        outcome,
+        code: Some(code),
+    };
     match elevation {
         Elevation::Cancelled => Outcome::new("cancelled"),
         Elevation::LaunchFailed(c) => code("failed", c),
@@ -699,12 +770,19 @@ fn active_drives(existing: Option<&[String]>) -> Vec<char> {
 /// that one is below [`HEALTHY_FREE`]. The drives come from
 /// `ExistingPageFiles`, or the Windows drive when that lists none. Unknown
 /// free space is never a warning.
-pub(crate) fn auto_tight(existing: Option<&[String]>, system_drive: char, facts: &Facts) -> Option<(char, u64)> {
+pub(crate) fn auto_tight(
+    existing: Option<&[String]>,
+    system_drive: char,
+    facts: &Facts,
+) -> Option<(char, u64)> {
     let mut drives = active_drives(existing);
     if drives.is_empty() {
         drives.push(system_drive.to_ascii_uppercase());
     }
-    let frees: Vec<(char, Option<u64>)> = drives.iter().map(|&d| (d, facts.volume(d).and_then(|v| v.free))).collect();
+    let frees: Vec<(char, Option<u64>)> = drives
+        .iter()
+        .map(|&d| (d, facts.volume(d).and_then(|v| v.free)))
+        .collect();
     if frees.iter().any(|(_, free)| free.is_none()) {
         return None;
     }
@@ -753,9 +831,12 @@ fn problem_check(problem: &Problem, ram_mib: u64) -> Check {
 
 /// The System row for the pagefile. Changes are offered as a reviewable
 /// preview (`review`), never as a bulk fix, and Restore stays visible while
-/// VODKA's change is in place, even when the row is OK.
+/// KOELSCH's change is in place, even when the row is OK.
 pub(crate) fn pagefile_check(snapshot: &Snapshot) -> Check {
-    let restorable = snapshot.backup.as_ref().filter(|b| b.restorable(&snapshot.raw));
+    let restorable = snapshot
+        .backup
+        .as_ref()
+        .filter(|b| b.restorable(&snapshot.raw));
     if let Some(backup) = restorable
         && same_boot(backup.boot, snapshot.boot)
     {
@@ -763,7 +844,10 @@ pub(crate) fn pagefile_check(snapshot: &Snapshot) -> Check {
             "pagefile",
             TITLE,
             Status::Info,
-            format!("Configured with a system-managed pagefile on {}:. Restart Windows to apply it.", backup.target),
+            format!(
+                "Configured with a system-managed pagefile on {}:. Restart Windows to apply it.",
+                backup.target
+            ),
         );
         check.pending_restart = true;
         check.restore = true;
@@ -821,7 +905,7 @@ pub(crate) fn pagefile_check(snapshot: &Snapshot) -> Check {
             "pagefile",
             TITLE,
             Status::Info,
-            "Set up in a way VODKA does not change automatically. Check it in the Windows Virtual memory settings.",
+            "Set up in a way KOELSCH does not change automatically. Check it in the Windows Virtual memory settings.",
         )
         .guide("pagefile-manual"),
     };
@@ -898,9 +982,9 @@ pub(crate) fn restore_preview(backup: &Backup, token: String) -> Preview {
     let after = backup.before.lines();
     let current = decode_multi_sz(&backup.after).ok();
     let changed = match (&after, &current) {
-        (Some(after), Some(current)) => {
-            (0..after.len()).filter(|&i| !current.contains(&after[i])).collect()
-        }
+        (Some(after), Some(current)) => (0..after.len())
+            .filter(|&i| !current.contains(&after[i]))
+            .collect(),
         _ => Vec::new(),
     };
     Preview {
@@ -923,7 +1007,9 @@ mod tests {
     use super::*;
 
     fn raw(lines: &[&str]) -> Result<RawValue, u32> {
-        Ok(RawValue::multi_sz(encode_multi_sz(&lines.iter().map(|s| s.to_string()).collect::<Vec<_>>())))
+        Ok(RawValue::multi_sz(encode_multi_sz(
+            &lines.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        )))
     }
 
     fn vol(letter: char, free_gib: u64) -> Volume {
@@ -939,7 +1025,10 @@ mod tests {
     }
 
     fn facts(volumes: Vec<Volume>) -> Facts {
-        Facts { ram_mib: 16 * 1024, volumes }
+        Facts {
+            ram_mib: 16 * 1024,
+            volumes,
+        }
     }
 
     fn plan(assessment: Assessment) -> Plan {
@@ -951,7 +1040,10 @@ mod tests {
 
     #[test]
     fn multi_sz_round_trips_and_rejects_malformed_data() {
-        let lines = vec![r"C:\pagefile.sys 1024 2048".to_owned(), r"H:\pagefile.sys 2048 4096".to_owned()];
+        let lines = vec![
+            r"C:\pagefile.sys 1024 2048".to_owned(),
+            r"H:\pagefile.sys 2048 4096".to_owned(),
+        ];
         let bytes = encode_multi_sz(&lines);
         assert_eq!(decode_multi_sz(&bytes).unwrap(), lines);
         // Final list NUL present.
@@ -961,23 +1053,52 @@ mod tests {
         }
         // Missing only the final NUL is tolerated.
         assert_eq!(decode_multi_sz(&[b'a', 0, 0, 0]).unwrap(), vec!["a"]);
-        assert_eq!(decode_multi_sz(&[b'a', 0, 0, 0][..3]), Err(Malformed::OddLength));
+        assert_eq!(
+            decode_multi_sz(&[b'a', 0, 0, 0][..3]),
+            Err(Malformed::OddLength)
+        );
         assert_eq!(decode_multi_sz(&[b'a', 0]), Err(Malformed::Unterminated));
-        assert_eq!(decode_multi_sz(&[b'a', 0, 0, 0, 0, 0, b'b', 0, 0, 0, 0, 0]), Err(Malformed::EmptyEntry));
-        assert_eq!(decode_multi_sz(&[0, 0, 0, 0, 0, 0]), Err(Malformed::EmptyEntry));
+        assert_eq!(
+            decode_multi_sz(&[b'a', 0, 0, 0, 0, 0, b'b', 0, 0, 0, 0, 0]),
+            Err(Malformed::EmptyEntry)
+        );
+        assert_eq!(
+            decode_multi_sz(&[0, 0, 0, 0, 0, 0]),
+            Err(Malformed::EmptyEntry)
+        );
         // A lone surrogate.
-        assert_eq!(decode_multi_sz(&[0x00, 0xD8, 0, 0, 0, 0]), Err(Malformed::InvalidUtf16));
+        assert_eq!(
+            decode_multi_sz(&[0x00, 0xD8, 0, 0, 0, 0]),
+            Err(Malformed::InvalidUtf16)
+        );
         assert_eq!(encode_multi_sz(&[]), vec![0, 0, 0, 0]);
     }
 
     #[test]
     fn entries_parse_sizes_from_the_right_and_fail_closed() {
         assert_eq!(parse_entry(r"?:\pagefile.sys"), Entry::Auto);
-        assert_eq!(parse_entry(r"C:\pagefile.sys 0 0"), Entry::Managed { drive: 'C', standard: true });
-        assert_eq!(parse_entry(r"\??\f:\PAGEFILE.SYS"), Entry::Managed { drive: 'F', standard: true });
+        assert_eq!(
+            parse_entry(r"C:\pagefile.sys 0 0"),
+            Entry::Managed {
+                drive: 'C',
+                standard: true
+            }
+        );
+        assert_eq!(
+            parse_entry(r"\??\f:\PAGEFILE.SYS"),
+            Entry::Managed {
+                drive: 'F',
+                standard: true
+            }
+        );
         assert_eq!(
             parse_entry(r"D:\Page Files\one.sys 16 4096"),
-            Entry::Fixed { drive: 'D', standard: false, initial: 16, maximum: 4096 }
+            Entry::Fixed {
+                drive: 'D',
+                standard: false,
+                initial: 16,
+                maximum: 4096
+            }
         );
         for bad in [
             r"?:\pagefile.sys 0 0",
@@ -1004,10 +1125,16 @@ mod tests {
         assert_eq!(plan.problem, Problem::Small { max_mib: 6144 });
         assert_eq!(
             plan.after_lines,
-            [r"C:\pagefile.sys 1024 2048", r"H:\pagefile.sys 2048 4096", r"F:\pagefile.sys 0 0"]
+            [
+                r"C:\pagefile.sys 1024 2048",
+                r"H:\pagefile.sys 2048 4096",
+                r"F:\pagefile.sys 0 0"
+            ]
         );
         // The existing entries keep their exact bytes, in order.
-        let Ok(RawValue::Present { bytes, .. }) = &current else { unreachable!() };
+        let Ok(RawValue::Present { bytes, .. }) = &current else {
+            unreachable!()
+        };
         assert!(plan.after.starts_with(&bytes[..bytes.len() - 2]));
         let preview = apply_preview(&plan, "t".into(), 'C');
         assert_eq!(preview.changed, vec![2]);
@@ -1019,18 +1146,27 @@ mod tests {
         let current = raw(&[]);
         let facts = facts(vec![vol('C', 25), vol('D', 400)]);
         let plan = plan(assess(&current, &facts));
-        assert_eq!((plan.problem.clone(), plan.target.letter), (Problem::Off, 'D'));
+        assert_eq!(
+            (plan.problem.clone(), plan.target.letter),
+            (Problem::Off, 'D')
+        );
         let preview = apply_preview(&plan, "t".into(), 'C');
         assert_eq!(preview.notes, vec!["windowsDrive"]);
         // An SSD wins over a larger hard disk; ties fall back to the letter.
         let mut hdd = vol('E', 900);
         hdd.ssd = Some(false);
-        let facts = Facts { ram_mib: 16 * 1024, volumes: vec![hdd, vol('G', 100), vol('F', 100)] };
+        let facts = Facts {
+            ram_mib: 16 * 1024,
+            volumes: vec![hdd, vol('G', 100), vol('F', 100)],
+        };
         assert_eq!(plan_target(&facts), 'F');
         // Unknown speed ranks after a known SSD.
         let mut unknown = vol('D', 800);
         unknown.ssd = None;
-        let facts = Facts { ram_mib: 16 * 1024, volumes: vec![unknown, vol('K', 40)] };
+        let facts = Facts {
+            ram_mib: 16 * 1024,
+            volumes: vec![unknown, vol('K', 40)],
+        };
         assert_eq!(plan_target(&facts), 'K');
     }
 
@@ -1050,8 +1186,14 @@ mod tests {
         unknown.free = None;
         // 16 GiB RAM wants 20 GiB of pagefile; 30 GiB free is the minimum.
         let facts = facts(vec![removable, readonly, unready, unknown, vol('C', 29)]);
-        assert_eq!(assess(&raw(&[]), &facts), Assessment::Manual(Manual::NoTarget(Problem::Off)));
-        let facts = Facts { volumes: vec![vol('C', 30)], ..facts };
+        assert_eq!(
+            assess(&raw(&[]), &facts),
+            Assessment::Manual(Manual::NoTarget(Problem::Off))
+        );
+        let facts = Facts {
+            volumes: vec![vol('C', 30)],
+            ..facts
+        };
         assert_eq!(plan_target(&facts), 'C');
         assert_eq!(target_need(8 * 1024), 28 * GIB + RESERVE);
         assert_eq!(target_need(64 * 1024), HEALTHY_FREE + RESERVE);
@@ -1060,43 +1202,88 @@ mod tests {
     #[test]
     fn healthy_configurations_are_kept_untouched() {
         let roomy = facts(vec![vol('C', 300), vol('F', 300), vol('H', 300)]);
-        assert_eq!(assess(&raw(&[r"?:\pagefile.sys"]), &roomy), Assessment::Keep(Keep::Auto));
         assert_eq!(
-            assess(&raw(&[r"C:\pagefile.sys 0 0", r"H:\pagefile.sys 8192 32768"]), &roomy),
-            Assessment::Keep(Keep::Managed { drive: 'C', free: Some(300 * GIB) })
+            assess(&raw(&[r"?:\pagefile.sys"]), &roomy),
+            Assessment::Keep(Keep::Auto)
         );
         assert_eq!(
-            assess(&raw(&[r"F:\pagefile.sys 8192 16384", r"H:\pagefile.sys 4096 8192"]), &roomy),
+            assess(
+                &raw(&[r"C:\pagefile.sys 0 0", r"H:\pagefile.sys 8192 32768"]),
+                &roomy
+            ),
+            Assessment::Keep(Keep::Managed {
+                drive: 'C',
+                free: Some(300 * GIB)
+            })
+        );
+        assert_eq!(
+            assess(
+                &raw(&[r"F:\pagefile.sys 8192 16384", r"H:\pagefile.sys 4096 8192"]),
+                &roomy
+            ),
             Assessment::Keep(Keep::Custom { max_mib: 24576 })
         );
         // Unknown free space on a managed drive is never a reason to change.
         let mut unknown = vol('C', 0);
         unknown.free = None;
         assert_eq!(
-            assess(&raw(&[r"C:\pagefile.sys 0 0"]), &facts(vec![unknown, vol('F', 300)])),
-            Assessment::Keep(Keep::Managed { drive: 'C', free: None })
+            assess(
+                &raw(&[r"C:\pagefile.sys 0 0"]),
+                &facts(vec![unknown, vol('F', 300)])
+            ),
+            Assessment::Keep(Keep::Managed {
+                drive: 'C',
+                free: None
+            })
         );
         // One managed drive with room is enough.
         assert_eq!(
-            assess(&raw(&[r"C:\pagefile.sys 0 0", r"F:\pagefile.sys 0 0"]), &facts(vec![vol('C', 5), vol('F', 25)])),
-            Assessment::Keep(Keep::Managed { drive: 'F', free: Some(25 * GIB) })
+            assess(
+                &raw(&[r"C:\pagefile.sys 0 0", r"F:\pagefile.sys 0 0"]),
+                &facts(vec![vol('C', 5), vol('F', 25)])
+            ),
+            Assessment::Keep(Keep::Managed {
+                drive: 'F',
+                free: Some(25 * GIB)
+            })
         );
     }
 
     #[test]
     fn tight_managed_drive_gets_an_extra_drive_and_keeps_its_entry() {
-        let plan = plan(assess(&raw(&[r"C:\pagefile.sys 0 0"]), &facts(vec![vol('C', 8), vol('F', 200)])));
-        assert_eq!(plan.problem, Problem::Tight { drive: 'C', free: 8 * GIB });
-        assert_eq!(plan.after_lines, [r"C:\pagefile.sys 0 0", r"F:\pagefile.sys 0 0"]);
-        assert_eq!(apply_preview(&plan, "t".into(), 'C').notes, vec!["stillGrows"]);
+        let plan = plan(assess(
+            &raw(&[r"C:\pagefile.sys 0 0"]),
+            &facts(vec![vol('C', 8), vol('F', 200)]),
+        ));
+        assert_eq!(
+            plan.problem,
+            Problem::Tight {
+                drive: 'C',
+                free: 8 * GIB
+            }
+        );
+        assert_eq!(
+            plan.after_lines,
+            [r"C:\pagefile.sys 0 0", r"F:\pagefile.sys 0 0"]
+        );
+        assert_eq!(
+            apply_preview(&plan, "t".into(), 'C').notes,
+            vec!["stillGrows"]
+        );
     }
 
     #[test]
     fn only_a_roomy_single_drive_converts_its_own_entry_in_place() {
-        let current = raw(&[r"\??\C:\pagefile.sys 16 4096", r"D:\Page Files\x.sys 16 1024"]);
+        let current = raw(&[
+            r"\??\C:\pagefile.sys 16 4096",
+            r"D:\Page Files\x.sys 16 1024",
+        ]);
         let plan = plan(assess(&current, &facts(vec![vol('C', 120), vol('D', 12)])));
         assert_eq!(plan.kind, PlanKind::Convert);
-        assert_eq!(plan.after_lines, [r"\??\C:\pagefile.sys 0 0", r"D:\Page Files\x.sys 16 1024"]);
+        assert_eq!(
+            plan.after_lines,
+            [r"\??\C:\pagefile.sys 0 0", r"D:\Page Files\x.sys 16 1024"]
+        );
         assert_eq!(apply_preview(&plan, "t".into(), 'C').changed, vec![0]);
         // A nonstandard path is never rewritten.
         let current = raw(&[r"C:\swap\big.sys 16 4096"]);
@@ -1112,16 +1299,31 @@ mod tests {
         for (value, expected) in [
             (Err(5), Manual::Unreadable(5)),
             (Ok(RawValue::Absent), Manual::Missing),
-            (Ok(RawValue::Present { kind: 1, bytes: vec![0, 0] }), Manual::UnexpectedType(1)),
+            (
+                Ok(RawValue::Present {
+                    kind: 1,
+                    bytes: vec![0, 0],
+                }),
+                Manual::UnexpectedType(1),
+            ),
             (Ok(RawValue::multi_sz(vec![b'a', 0])), Manual::Malformed),
             (raw(&[r"C:\pagefile.sys 4096"]), Manual::Unrecognized),
-            (raw(&[r"C:\pagefile.sys 16 512", r"\??\c:\PAGEFILE.SYS 16 512"]), Manual::Duplicate),
-            (raw(&[r"?:\pagefile.sys", r"C:\pagefile.sys 0 0"]), Manual::Mixed),
+            (
+                raw(&[r"C:\pagefile.sys 16 512", r"\??\c:\PAGEFILE.SYS 16 512"]),
+                Manual::Duplicate,
+            ),
+            (
+                raw(&[r"?:\pagefile.sys", r"C:\pagefile.sys 0 0"]),
+                Manual::Mixed,
+            ),
         ] {
             assert_eq!(assess(&value, &roomy), Assessment::Manual(expected));
         }
         let check = pagefile_check(&snapshot(raw(&[r"C:\pagefile.sys 4096"]), roomy, None));
-        assert_eq!((check.status, check.review, check.guide), (Status::Info, None, Some("pagefile-manual")));
+        assert_eq!(
+            (check.status, check.review, check.guide),
+            (Status::Info, None, Some("pagefile-manual"))
+        );
     }
 
     #[test]
@@ -1129,35 +1331,71 @@ mod tests {
         let auto = raw(&[r"?:\pagefile.sys"]);
         let lines = |list: &[&str]| Some(list.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         let check = |existing: Option<Vec<String>>, system: char, volumes: Vec<Volume>| {
-            pagefile_check(&Snapshot { existing, system_drive: system, ..snapshot(auto.clone(), facts(volumes), None) })
+            pagefile_check(&Snapshot {
+                existing,
+                system_drive: system,
+                ..snapshot(auto.clone(), facts(volumes), None)
+            })
         };
         // ExistingPageFiles names G:, which is nearly full, though C: has room.
-        let row = check(lines(&[r"\??\G:\pagefile.sys"]), 'C', vec![vol('C', 300), vol('G', 6)]);
-        assert_eq!((row.status, row.review, row.guide), (Status::Warn, None, Some("pagefile-manual")));
+        let row = check(
+            lines(&[r"\??\G:\pagefile.sys"]),
+            'C',
+            vec![vol('C', 300), vol('G', 6)],
+        );
+        assert_eq!(
+            (row.status, row.review, row.guide),
+            (Status::Warn, None, Some("pagefile-manual"))
+        );
         assert!(row.detail.contains("6.0 GB free on G:"), "{}", row.detail);
         assert!(!row.detail.contains('\u{2014}'), "{}", row.detail);
         // Several active drives: the roomiest decides.
-        let row = check(lines(&[r"\??\G:\pagefile.sys", r"\??\C:\pagefile.sys"]), 'C', vec![vol('C', 300), vol('G', 6)]);
+        let row = check(
+            lines(&[r"\??\G:\pagefile.sys", r"\??\C:\pagefile.sys"]),
+            'C',
+            vec![vol('C', 300), vol('G', 6)],
+        );
         assert_eq!(row.status, Status::Ok);
         // Nothing listed yet: the Windows drive.
         let row = check(None, 'D', vec![vol('C', 300), vol('D', 12)]);
         assert_eq!(row.status, Status::Warn);
         assert!(row.detail.contains("on D:"), "{}", row.detail);
-        assert_eq!(check(Some(vec![]), 'C', vec![vol('C', 300)]).status, Status::Ok);
+        assert_eq!(
+            check(Some(vec![]), 'C', vec![vol('C', 300)]).status,
+            Status::Ok
+        );
         // Unknown free space is never a warning.
         let mut unknown = vol('G', 0);
         unknown.free = None;
-        assert_eq!(check(lines(&[r"\??\G:\pagefile.sys"]), 'C', vec![unknown]).status, Status::Ok);
-        assert_eq!(check(lines(&[r"\??\G:\pagefile.sys"]), 'C', vec![vol('C', 3)]).status, Status::Ok);
+        assert_eq!(
+            check(lines(&[r"\??\G:\pagefile.sys"]), 'C', vec![unknown]).status,
+            Status::Ok
+        );
+        assert_eq!(
+            check(lines(&[r"\??\G:\pagefile.sys"]), 'C', vec![vol('C', 3)]).status,
+            Status::Ok
+        );
         // The automatic entry itself is never turned into a manual one.
-        assert_eq!(assess(&auto, &facts(vec![vol('C', 3), vol('F', 300)])), Assessment::Keep(Keep::Auto));
-        assert_eq!(auto_tight(None, 'c', &facts(vec![vol('C', 3)])), Some(('C', 3 * GIB)));
+        assert_eq!(
+            assess(&auto, &facts(vec![vol('C', 3), vol('F', 300)])),
+            Assessment::Keep(Keep::Auto)
+        );
+        assert_eq!(
+            auto_tight(None, 'c', &facts(vec![vol('C', 3)])),
+            Some(('C', 3 * GIB))
+        );
     }
 
     #[test]
     fn fixed_maxima_saturate() {
-        let current = raw(&[r"C:\pagefile.sys 16 18446744073709551615", r"D:\pagefile.sys 16 4096"]);
-        assert_eq!(assess(&current, &facts(vec![])), Assessment::Keep(Keep::Custom { max_mib: u64::MAX }));
+        let current = raw(&[
+            r"C:\pagefile.sys 16 18446744073709551615",
+            r"D:\pagefile.sys 16 4096",
+        ]);
+        assert_eq!(
+            assess(&current, &facts(vec![])),
+            Assessment::Keep(Keep::Custom { max_mib: u64::MAX })
+        );
     }
 
     /// An in-memory registry that counts writes and can fail on demand.
@@ -1195,7 +1433,10 @@ mod tests {
             }
             self.writes += 1;
             if !self.drop_write {
-                self.value = Some(RawValue::Present { kind, bytes: bytes.to_vec() });
+                self.value = Some(RawValue::Present {
+                    kind,
+                    bytes: bytes.to_vec(),
+                });
             }
             self.landed()
         }
@@ -1208,7 +1449,11 @@ mod tests {
             self.landed()
         }
         fn load_backup(&mut self) -> Result<Option<Backup>, u32> {
-            Ok(if self.lose_backup { None } else { self.backup.clone() })
+            Ok(if self.lose_backup {
+                None
+            } else {
+                self.backup.clone()
+            })
         }
         fn save_backup(&mut self, backup: &Backup) -> Result<(), u32> {
             if self.fail_backup {
@@ -1235,7 +1480,10 @@ mod tests {
         // Apply: the value landed, only the flush failed. The readback decides.
         let (mut store, facts, expected) = example();
         store.fail_flush = Some(1018);
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Done);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::Done
+        );
         let backup = store.backup.clone().unwrap();
         assert_eq!(backup.state, BackupState::Applied);
         assert!(backup.restorable(&store.read()));
@@ -1243,12 +1491,18 @@ mod tests {
         let (mut store, facts, expected) = example();
         store.fail_flush = Some(1018);
         store.drop_write = true;
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::VerifyFailed);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::VerifyFailed
+        );
         assert_eq!(store.backup.unwrap().state, BackupState::Unverified);
         // Reported as refused, but the value did change: never "nothing changed".
         let (mut store, facts, expected) = example();
         store.reject_after_write = true;
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::VerifyFailed);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::VerifyFailed
+        );
         assert_eq!(store.backup.unwrap().state, BackupState::Unverified);
 
         // Restore: the same three cases.
@@ -1258,59 +1512,112 @@ mod tests {
             (None, false, true, HelperCode::VerifyFailed),
         ] {
             let (mut store, facts, expected) = example();
-            assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Done);
+            assert_eq!(
+                apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+                HelperCode::Done
+            );
             let backup = store.backup.clone().unwrap();
             (store.fail_flush, store.drop_write, store.reject_after_write) = (flush, drop, reject);
-            assert_eq!(restore_transaction(&mut store, &restore_fingerprint(&backup), 1), code, "{flush:?} {drop} {reject}");
+            assert_eq!(
+                restore_transaction(&mut store, &restore_fingerprint(&backup), 1),
+                code,
+                "{flush:?} {drop} {reject}"
+            );
         }
-        // A refused restore that left VODKA's value in place changed nothing.
+        // A refused restore that left KOELSCH's value in place changed nothing.
         let (mut store, facts, expected) = example();
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Done);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::Done
+        );
         let backup = store.backup.clone().unwrap();
         store.fail_write = Some(5);
-        assert_eq!(restore_transaction(&mut store, &restore_fingerprint(&backup), 1), HelperCode::AccessDenied);
+        assert_eq!(
+            restore_transaction(&mut store, &restore_fingerprint(&backup), 1),
+            HelperCode::AccessDenied
+        );
     }
 
     fn snapshot(raw: Result<RawValue, u32>, facts: Facts, backup: Option<Backup>) -> Snapshot {
-        Snapshot { raw, facts, backup, boot: 1_000_000, existing: None, system_drive: 'C' }
+        Snapshot {
+            raw,
+            facts,
+            backup,
+            boot: 1_000_000,
+            existing: None,
+            system_drive: 'C',
+        }
     }
 
     fn example() -> (Mock, Facts, String) {
         let current = raw(&[r"C:\pagefile.sys 1024 2048", r"H:\pagefile.sys 2048 4096"]).unwrap();
         let facts = facts(vec![vol('C', 6), vol('F', 180), vol('H', 22)]);
         let expected = fingerprint(&plan(assess(&Ok(current.clone()), &facts)));
-        (Mock { value: Some(current), ..Mock::default() }, facts, expected)
+        (
+            Mock {
+                value: Some(current),
+                ..Mock::default()
+            },
+            facts,
+            expected,
+        )
     }
 
     #[test]
     fn apply_backs_up_writes_once_verifies_and_restores_byte_exact() {
         let (mut store, facts, expected) = example();
         let original = store.value.clone().unwrap();
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op1", 1_000_000, 5), HelperCode::Done);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op1", 1_000_000, 5),
+            HelperCode::Done
+        );
         assert_eq!(store.writes, 1);
         let backup = store.backup.clone().unwrap();
-        assert_eq!((backup.state, backup.before.clone()), (BackupState::Applied, original.clone()));
+        assert_eq!(
+            (backup.state, backup.before.clone()),
+            (BackupState::Applied, original.clone())
+        );
         assert_eq!(
             store.value.as_ref().unwrap().lines().unwrap(),
-            [r"C:\pagefile.sys 1024 2048", r"H:\pagefile.sys 2048 4096", r"F:\pagefile.sys 0 0"]
+            [
+                r"C:\pagefile.sys 1024 2048",
+                r"H:\pagefile.sys 2048 4096",
+                r"F:\pagefile.sys 0 0"
+            ]
         );
 
         // Same boot: restart pending, Restore offered.
-        let snap = Snapshot { raw: Ok(store.value.clone().unwrap()), ..snapshot(Ok(RawValue::Absent), facts.clone(), Some(backup.clone())) };
+        let snap = Snapshot {
+            raw: Ok(store.value.clone().unwrap()),
+            ..snapshot(Ok(RawValue::Absent), facts.clone(), Some(backup.clone()))
+        };
         let check = pagefile_check(&snap);
         assert!(check.pending_restart && check.restore && check.review.is_none());
         // After a restart with F: active: OK, with Restore still visible.
-        let after_boot = Snapshot { boot: 2_000_000, existing: Some(vec![r"\??\F:\pagefile.sys".into()]), ..snap.clone() };
+        let after_boot = Snapshot {
+            boot: 2_000_000,
+            existing: Some(vec![r"\??\F:\pagefile.sys".into()]),
+            ..snap.clone()
+        };
         let check = pagefile_check(&after_boot);
-        assert_eq!((check.status, check.restore, check.pending_restart), (Status::Ok, true, false));
+        assert_eq!(
+            (check.status, check.restore, check.pending_restart),
+            (Status::Ok, true, false)
+        );
         // After a restart without F: active: a warning, with Restore.
-        let missing = Snapshot { existing: Some(vec![r"\??\C:\pagefile.sys".into()]), ..after_boot };
+        let missing = Snapshot {
+            existing: Some(vec![r"\??\C:\pagefile.sys".into()]),
+            ..after_boot
+        };
         let check = pagefile_check(&missing);
         assert_eq!((check.status, check.restore), (Status::Warn, true));
 
         // Restore puts back the original bytes exactly.
         let token = restore_fingerprint(&backup);
-        assert_eq!(restore_transaction(&mut store, &token, 1_000_100), HelperCode::Done);
+        assert_eq!(
+            restore_transaction(&mut store, &token, 1_000_100),
+            HelperCode::Done
+        );
         assert_eq!(store.value.clone().unwrap(), original);
         assert_eq!(store.writes, 2);
         let restored = store.backup.clone().unwrap();
@@ -1318,7 +1625,10 @@ mod tests {
         let check = pagefile_check(&snapshot(Ok(original), facts, Some(restored)));
         assert!(check.pending_restart && !check.restore);
         // Nothing more to restore.
-        assert_eq!(restore_transaction(&mut store, &token, 1_000_100), HelperCode::NothingToRestore);
+        assert_eq!(
+            restore_transaction(&mut store, &token, 1_000_100),
+            HelperCode::NothingToRestore
+        );
         assert_eq!(store.writes, 2);
     }
 
@@ -1336,8 +1646,15 @@ mod tests {
             state: BackupState::Applied,
             state_boot: 1,
         };
-        let mut store = Mock { value: Some(RawValue::multi_sz(backup.after.clone())), backup: Some(backup.clone()), ..Mock::default() };
-        assert_eq!(restore_transaction(&mut store, &restore_fingerprint(&backup), 1), HelperCode::Done);
+        let mut store = Mock {
+            value: Some(RawValue::multi_sz(backup.after.clone())),
+            backup: Some(backup.clone()),
+            ..Mock::default()
+        };
+        assert_eq!(
+            restore_transaction(&mut store, &restore_fingerprint(&backup), 1),
+            HelperCode::Done
+        );
         assert_eq!(store.value, None);
         let preview = restore_preview(&backup, "t".into());
         assert_eq!((preview.before.unwrap().len(), preview.after), (1, None));
@@ -1347,19 +1664,31 @@ mod tests {
     fn stale_plans_and_outstanding_restore_points_write_nothing() {
         // The preview's fingerprint no longer matches.
         let (mut store, facts, _) = example();
-        assert_eq!(apply_transaction(&mut store, &facts, "other", "op", 1, 1), HelperCode::Stale);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, "other", "op", 1, 1),
+            HelperCode::Stale
+        );
         // Free space changed so the target would differ: recomputed plan mismatches.
         let (mut store, mut moved, expected) = example();
         moved.volumes[1].free = Some(GIB);
-        assert_eq!(apply_transaction(&mut store, &moved, &expected, "op", 1, 1), HelperCode::Stale);
+        assert_eq!(
+            apply_transaction(&mut store, &moved, &expected, "op", 1, 1),
+            HelperCode::Stale
+        );
         // The drive letter now belongs to another volume.
         let (mut store, mut swapped, expected) = example();
         swapped.volumes[1].id = Some("other".into());
-        assert_eq!(apply_transaction(&mut store, &swapped, &expected, "op", 1, 1), HelperCode::Stale);
+        assert_eq!(
+            apply_transaction(&mut store, &swapped, &expected, "op", 1, 1),
+            HelperCode::Stale
+        );
         // Already healthy now.
         let (mut store, facts, expected) = example();
         store.value = raw(&[r"?:\pagefile.sys"]).ok();
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Stale);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::Stale
+        );
         assert_eq!((store.writes, store.backup_writes), (0, 0));
 
         // An earlier change still in place is never overwritten.
@@ -1377,24 +1706,36 @@ mod tests {
             state_boot: 1,
         };
         store.backup = Some(old.clone());
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Outstanding);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::Outstanding
+        );
         assert_eq!((store.writes, store.backup_writes), (0, 0));
         // Its value was already put back by hand: the old point may be replaced.
         old.before = store.value.clone().unwrap();
         store.backup = Some(old);
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Done);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::Done
+        );
     }
 
     #[test]
     fn backup_failures_never_reach_the_pagefile_value() {
         let (mut store, facts, expected) = example();
         store.fail_backup = true;
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::BackupFailed);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::BackupFailed
+        );
         assert_eq!(store.writes, 0);
         // Saved but not read back.
         let (mut store, facts, expected) = example();
         store.lose_backup = true;
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::BackupFailed);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::BackupFailed
+        );
         assert_eq!(store.writes, 0);
     }
 
@@ -1403,19 +1744,29 @@ mod tests {
         // Changed by another tool between the backup and the write.
         let (mut store, facts, expected) = example();
         store.drift_on_read = Some((2, raw(&[r"C:\pagefile.sys 0 0"]).unwrap()));
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Stale);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::Stale
+        );
         assert_eq!(store.writes, 0);
         // Windows refused the write.
-        for (code, expected_code) in [(5, HelperCode::AccessDenied), (87, HelperCode::WriteFailed)] {
+        for (code, expected_code) in [(5, HelperCode::AccessDenied), (87, HelperCode::WriteFailed)]
+        {
             let (mut store, facts, expected) = example();
             store.fail_write = Some(code);
-            assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), expected_code);
+            assert_eq!(
+                apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+                expected_code
+            );
             assert_eq!(store.writes, 0);
         }
         // Written but the readback differs: kept as unverified, never rolled back blindly.
         let (mut store, facts, expected) = example();
         store.drop_write = true;
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::VerifyFailed);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::VerifyFailed
+        );
         assert_eq!(store.writes, 1);
         assert_eq!(store.backup.unwrap().state, BackupState::Unverified);
     }
@@ -1423,49 +1774,120 @@ mod tests {
     #[test]
     fn restore_refuses_values_changed_outside_vodka() {
         let (mut store, facts, expected) = example();
-        assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Done);
+        assert_eq!(
+            apply_transaction(&mut store, &facts, &expected, "op", 1, 1),
+            HelperCode::Done
+        );
         let backup = store.backup.clone().unwrap();
         store.value = raw(&[r"C:\pagefile.sys 0 0"]).ok();
         let writes = store.writes;
-        assert_eq!(restore_transaction(&mut store, &restore_fingerprint(&backup), 1), HelperCode::Conflict);
-        assert_eq!(restore_transaction(&mut store, "stale", 1), HelperCode::Stale);
+        assert_eq!(
+            restore_transaction(&mut store, &restore_fingerprint(&backup), 1),
+            HelperCode::Conflict
+        );
+        assert_eq!(
+            restore_transaction(&mut store, "stale", 1),
+            HelperCode::Stale
+        );
         assert_eq!(store.writes, writes);
         assert!(!backup.restorable(&Ok(store.value.clone().unwrap())));
-        let check = pagefile_check(&snapshot(Ok(store.value.clone().unwrap()), facts, Some(backup)));
+        let check = pagefile_check(&snapshot(
+            Ok(store.value.clone().unwrap()),
+            facts,
+            Some(backup),
+        ));
         assert!(!check.restore);
     }
 
     #[test]
     fn uac_cancel_is_distinct_from_failures_and_child_exit_codes() {
         let never = || -> bool { panic!("no verification without a helper result") };
-        assert_eq!(classify(Elevation::Cancelled, "configured", never), Outcome::new("cancelled"));
-        assert_eq!(classify(Elevation::LaunchFailed(2), "configured", never), Outcome { outcome: "failed", code: Some(2) });
-        assert_eq!(classify(Elevation::TimedOut, "configured", never), Outcome::new("timeout"));
+        assert_eq!(
+            classify(Elevation::Cancelled, "configured", never),
+            Outcome::new("cancelled")
+        );
+        assert_eq!(
+            classify(Elevation::LaunchFailed(2), "configured", never),
+            Outcome {
+                outcome: "failed",
+                code: Some(2)
+            }
+        );
+        assert_eq!(
+            classify(Elevation::TimedOut, "configured", never),
+            Outcome::new("timeout")
+        );
         // A child exiting 1223 is not a canceled prompt.
-        assert_eq!(classify(Elevation::Exited(1223), "configured", never), Outcome { outcome: "failed", code: Some(1223) });
-        assert_eq!(classify(Elevation::Exited(20), "configured", never), Outcome::new("stale"));
-        assert_eq!(classify(Elevation::Exited(26), "configured", never), Outcome::new("denied"));
-        assert_eq!(classify(Elevation::Exited(29), "configured", never), Outcome::new("busy"));
-        assert_eq!(classify(Elevation::Exited(30), "configured", never), Outcome::new("notApproved"));
+        assert_eq!(
+            classify(Elevation::Exited(1223), "configured", never),
+            Outcome {
+                outcome: "failed",
+                code: Some(1223)
+            }
+        );
+        assert_eq!(
+            classify(Elevation::Exited(20), "configured", never),
+            Outcome::new("stale")
+        );
+        assert_eq!(
+            classify(Elevation::Exited(26), "configured", never),
+            Outcome::new("denied")
+        );
+        assert_eq!(
+            classify(Elevation::Exited(29), "configured", never),
+            Outcome::new("busy")
+        );
+        assert_eq!(
+            classify(Elevation::Exited(30), "configured", never),
+            Outcome::new("notApproved")
+        );
         assert_eq!(HelperCode::NotApproved as u32, 30);
-        assert_eq!(classify(Elevation::Exited(0), "configured", || true), Outcome::new("configured"));
+        assert_eq!(
+            classify(Elevation::Exited(0), "configured", || true),
+            Outcome::new("configured")
+        );
         assert!(classify(Elevation::Exited(0), "restored", || true).succeeded());
         // The launcher's own readback disagrees with the helper's success.
-        assert_eq!(classify(Elevation::Exited(0), "configured", || false), Outcome::new("verifyUnknown"));
+        assert_eq!(
+            classify(Elevation::Exited(0), "configured", || false),
+            Outcome::new("verifyUnknown")
+        );
     }
 
     #[test]
     fn check_rows_offer_review_not_bulk_fixes() {
         let check = pagefile_check(&snapshot(raw(&[]), facts(vec![vol('C', 100)]), None));
-        assert_eq!((check.status, check.fix, check.review, check.admin, check.reboot), (Status::Bad, None, Some("Review fix"), true, true));
+        assert_eq!(
+            (
+                check.status,
+                check.fix,
+                check.review,
+                check.admin,
+                check.reboot
+            ),
+            (Status::Bad, None, Some("Review fix"), true, true)
+        );
         let check = pagefile_check(&snapshot(raw(&[]), facts(vec![vol('C', 10)]), None));
-        assert_eq!((check.status, check.review, check.guide), (Status::Bad, None, Some("pagefile-no-drive")));
-        let check = pagefile_check(&snapshot(raw(&[r"C:\pagefile.sys 0 0"]), facts(vec![vol('C', 8), vol('F', 200)]), None));
-        assert_eq!((check.status, check.review), (Status::Warn, Some("Review fix")));
+        assert_eq!(
+            (check.status, check.review, check.guide),
+            (Status::Bad, None, Some("pagefile-no-drive"))
+        );
+        let check = pagefile_check(&snapshot(
+            raw(&[r"C:\pagefile.sys 0 0"]),
+            facts(vec![vol('C', 8), vol('F', 200)]),
+            None,
+        ));
+        assert_eq!(
+            (check.status, check.review),
+            (Status::Warn, Some("Review fix"))
+        );
         assert!(!check.detail.contains('\u{2014}'), "{}", check.detail);
         for value in [Err(5), Ok(RawValue::Absent)] {
             let check = pagefile_check(&snapshot(value, facts(vec![]), None));
-            assert_eq!((check.status, check.review, check.restore), (Status::Info, None, false));
+            assert_eq!(
+                (check.status, check.review, check.restore),
+                (Status::Info, None, false)
+            );
         }
     }
 }

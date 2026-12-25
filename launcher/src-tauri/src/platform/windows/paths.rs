@@ -1,4 +1,4 @@
-use crate::config::{Config, GAME_EXE, Paths};
+use crate::config::{Config, Paths};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -20,20 +20,22 @@ pub fn system_language() -> Option<String> {
 }
 
 pub fn initial(base: &Path) -> Config {
-    let from_env = |key| {
-        env::var_os(key)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
+    let from_env = |keys: &[&str]| {
+        keys.iter().find_map(|key| {
+            env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
     };
     let cwd = env::current_dir().ok();
     let launcher = env::current_exe().ok();
     let beside = launcher.as_deref().and_then(Path::parent);
-    let game_dir = from_env("LARP_GAME_DIR")
+    let game_dir = from_env(&["KOELSCH_GAME_DIR", "LARP_GAME_DIR"])
         .or_else(|| {
             [cwd.as_deref(), beside, beside.and_then(Path::parent)]
                 .into_iter()
                 .flatten()
-                .find(|dir| dir.join(GAME_EXE).is_file())
+                .find(|dir| crate::library::has_game(dir))
                 .map(Path::to_owned)
         })
         .unwrap_or_default();
@@ -43,6 +45,8 @@ pub fn initial(base: &Path) -> Config {
         .filter(|dir| !dir.as_os_str().is_empty())
         .flat_map(|dir| {
             [
+                dir.join("koelsch.exe"),
+                dir.join("bin").join("koelsch.exe"),
                 dir.join("vodka.exe"),
                 dir.join("bin").join("vodka.exe"),
                 dir.join("larp.exe"),
@@ -51,7 +55,7 @@ pub fn initial(base: &Path) -> Config {
         })
         .find(|file| file.is_file())
         .unwrap_or_default();
-    let bindings = from_env("LARP_MNK_BINDINGS").unwrap_or_else(|| {
+    let bindings = from_env(&["KOELSCH_MNK_BINDINGS", "LARP_MNK_BINDINGS"]).unwrap_or_else(|| {
         let file = game_dir.join("bindings.ini");
         if file.is_absolute() && file.is_file() {
             file
@@ -59,12 +63,12 @@ pub fn initial(base: &Path) -> Config {
             PathBuf::new()
         }
     });
-    let data_dir = from_env("LARP_DATA_DIR")
+    let data_dir = from_env(&["KOELSCH_DATA_DIR", "LARP_DATA_DIR"])
         .or_else(|| existing_subdir(&game_dir, "data"))
         .or_else(|| beside.and_then(|dir| existing_subdir(dir, "data")))
         .unwrap_or_else(|| base.join("data"));
     // A portable install keeps its cache beside the launcher (#709).
-    let cache_dir = from_env("LARP_CACHE_DIR")
+    let cache_dir = from_env(&["KOELSCH_CACHE_DIR", "LARP_CACHE_DIR"])
         .or_else(|| beside.and_then(|dir| existing_subdir(dir, "cache")))
         .unwrap_or_else(|| base.join("cache"));
     Config {
@@ -74,7 +78,8 @@ pub fn initial(base: &Path) -> Config {
             data_dir,
             bindings,
             cache_dir,
-            shader_replace: from_env("LARP_SHADER_REPLACE").unwrap_or_default(),
+            shader_replace: from_env(&["KOELSCH_SHADER_REPLACE", "LARP_SHADER_REPLACE"])
+                .unwrap_or_default(),
             mods_dir: PathBuf::new(),
         },
         ..Config::default()
@@ -136,7 +141,9 @@ pub(crate) fn base_dir(
 ) -> anyhow::Result<PathBuf> {
     use crate::{portable_directory, use_legacy_directory};
     let legacy = Path::new("F:/UserData/larp-launcher");
-    let portable = launcher.parent().map(Path::to_owned)
+    let portable = launcher
+        .parent()
+        .map(Path::to_owned)
         .filter(|dir| portable_directory(dir));
     let base = if let Some(dir) = portable {
         dir

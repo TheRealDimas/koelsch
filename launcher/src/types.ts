@@ -15,7 +15,7 @@ export type Language =
   | 'tr'
   | 'ja'
   | 'ko'
-export type Tab = 'Play' | 'Settings' | 'Benchmark' | 'Saves' | 'Mods' | 'System' | 'Logs'
+export type Tab = 'Play' | 'Library' | 'Settings' | 'Benchmark' | 'Saves' | 'Mods' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'display' | 'controls' | 'game' | 'launcher' | 'advanced' | 'experimental' | 'keybinds' | 'version'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
@@ -116,6 +116,21 @@ export interface PlatformFacts {
   messages: [string, string][]
 }
 
+export interface GameCopy {
+  path: string
+  title: string
+  titleId: string
+  executable: string
+  added: number
+  lastPlayed: number
+  ready: boolean
+  prewarmState: 'never' | 'needed' | 'partial' | 'ready' | string
+  prewarmLevel: string
+  prewarmPrepared: number
+  prewarmTotal: number
+  prewarmAt: number
+}
+
 export interface Config {
   linux?: LinuxOptions
   rainFixDefaultV090: boolean
@@ -126,6 +141,11 @@ export interface Config {
   profiles: Record<string, { launch: LaunchOptions; settings: Values }>
   theme: Theme
   language: Language
+  library?: GameCopy[]
+  libraryRoots?: string[]
+  prewarmLevel?: 'essential' | 'complete'
+  prewarmAuto?: boolean
+  prewarmWorkers?: 'auto' | 'gentle' | 'quiet' | 'fast'
 }
 
 export interface Definition {
@@ -244,7 +264,7 @@ export interface LiveTelemetry {
 }
 
 export interface Bindings {
-  /** bindings.ini `Enabled`; false when the user turned VODKA's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
+  /** bindings.ini `Enabled`; false when the user turned KOELSCH's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
   enabled: boolean
   sensitivity: number
   nativeAim: boolean
@@ -279,7 +299,7 @@ export interface SetupCheck {
   reboot: boolean
   /** Label of a button that opens the exact preview of a reversible change. */
   review?: string | null
-  /** VODKA's earlier change is still in place and can be undone. */
+  /** KOELSCH's earlier change is still in place and can be undone. */
   restore?: boolean
   /** A change waits for a restart of Windows. */
   pendingRestart?: boolean

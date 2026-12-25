@@ -208,7 +208,7 @@ const PACKAGES: &[Package] = &[
             pin: Some("032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860"),
         },
         members: &[
-            // Use a private name so Windows only loads the DLL when VODKA requests it.
+            // Use a private name so Windows only loads the DLL when KOELSCH requests it.
             Member::new(
                 "dlssg_sm86.dll",
                 "version.dll",
@@ -419,7 +419,10 @@ impl Status {
             summary.push_str(&format!(" (missing: {})", self.missing.join(", ")));
         }
         if !self.mismatched.is_empty() {
-            summary.push_str(&format!(" (hash mismatch or unreadable: {})", self.mismatched.join(", ")));
+            summary.push_str(&format!(
+                " (hash mismatch or unreadable: {})",
+                self.mismatched.join(", ")
+            ));
         }
         summary
     }
@@ -538,13 +541,21 @@ fn transfer_problem(error: &(dyn std::error::Error + 'static)) -> String {
             if text.contains("dns") || text.contains("failed to lookup address") {
                 return "DNS lookup failed.".into();
             }
-            if err.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
+            if err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+            {
                 return "Connection timed out.".into();
             }
         }
         cause = err.source();
     }
-    if connection { "Connection failed." } else { "Network request failed." }.into()
+    if connection {
+        "Connection failed."
+    } else {
+        "Network request failed."
+    }
+    .into()
 }
 
 #[derive(Debug)]
@@ -598,18 +609,27 @@ fn download(
     batch: &InstallBatch,
 ) -> Result<NamedTempFile> {
     let problem = |error: &reqwest::Error| {
-        anyhow::anyhow!("Could not download {}. {}", package.title, transfer_problem(error))
+        anyhow::anyhow!(
+            "Could not download {}. {}",
+            package.title,
+            transfer_problem(error)
+        )
     };
     // Cancel even a stalled connection/read. Dropping the future also drops its
     // temporary file. Disk work runs on the existing blocking installer thread.
     let transfer = async {
         let request = client.get(url).timeout(batch.remaining()?);
-        let mut response = request.send().await
+        let mut response = request
+            .send()
+            .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(|error| problem(&error))?;
         let total = response.content_length();
         let limit = package.download_limit();
-        ensure!(total.is_none_or(|bytes| bytes <= limit), "{name} exceeds the download size limit");
+        ensure!(
+            total.is_none_or(|bytes| bytes <= limit),
+            "{name} exceeds the download size limit"
+        );
         let mut file = NamedTempFile::new_in(dir)?;
         let mut bytes = 0;
         let mut last = Instant::now();
@@ -776,7 +796,9 @@ fn lookup(id: &str) -> Result<&'static Package> {
 // IPC accepts package IDs only. Resolve the existing directory again here,
 // including junctions, instead of trusting a path assembled by the webview.
 fn component_dir(root: &Path, id: Option<&str>) -> Result<PathBuf> {
-    let Some(id) = id else { return Ok(root.to_owned()) };
+    let Some(id) = id else {
+        return Ok(root.to_owned());
+    };
     let target = root.join(lookup(id)?.folder);
     if !target.try_exists()? {
         return Ok(root.to_owned());
@@ -867,7 +889,11 @@ fn install_one(
         }
         Source::Files { base } => {
             let mut staged = Vec::new();
-            for member in package.members.iter().filter(|member| current.needs_file(member, batch.automatic)) {
+            for member in package
+                .members
+                .iter()
+                .filter(|member| current.needs_file(member, batch.automatic))
+            {
                 let file = download(
                     report,
                     client,
@@ -901,7 +927,7 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>, batch: &InstallBa
         // connecting and each stalled read; `deadline` bounds the whole transfer.
         .connect_timeout(Duration::from_secs(if automatic { 5 } else { 15 }))
         .read_timeout(Duration::from_secs(if automatic { 45 } else { 900 }))
-        .user_agent("VODKA Launcher/0.7.8")
+        .user_agent("KOELSCH Launcher/0.7.8")
         .build()?;
     if let Some(id) = id {
         let package = lookup(id)?;
@@ -978,7 +1004,11 @@ mod tests {
 
     const TEST_MEMBERS: &[Member] = &[
         Member::new("player.dll", "custom", "unmatched"),
-        Member::new("missing.dll", "stock", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        Member::new(
+            "missing.dll",
+            "stock",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
     ];
 
     #[test]
@@ -986,7 +1016,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let _held = crate::updater::begin_file_transaction().unwrap();
-        for batch in [Some(InstallBatch::new(true)), Some(InstallBatch::new(false)), None] {
+        for batch in [
+            Some(InstallBatch::new(true)),
+            Some(InstallBatch::new(false)),
+            None,
+        ] {
             let member = &TEST_MEMBERS[1];
             let file = stage(&b"abc"[..], dir, member).unwrap();
             let error = guarded_commit(dir, vec![(member, file)], batch.as_ref()).unwrap_err();
@@ -1000,7 +1034,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let package = Package {
-            id: "fixture", title: "fixture", detail: "", folder: "",
+            id: "fixture",
+            title: "fixture",
+            detail: "",
+            folder: "",
             source: Source::Archive { url: "", pin: None },
             members: TEST_MEMBERS,
         };
@@ -1014,7 +1051,8 @@ mod tests {
         // The ZIP intentionally omits the player's DLL. Trying to even open
         // that member would fail, before any files could be committed.
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        zip.start_file("stock", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.start_file("stock", zip::write::SimpleFileOptions::default())
+            .unwrap();
         zip.write_all(b"abc").unwrap();
         let archive = zip.finish().unwrap();
         let staged = extract(archive, dir, &package, Some(&current.missing)).unwrap();
@@ -1137,16 +1175,27 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut buf = [0; 2048];
             let _ = stream.read(&mut buf).unwrap();
-            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n").unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n")
+                .unwrap();
             let _ = stream.read(&mut buf);
         });
         let batch = InstallBatch::new(true);
         let client = Client::builder().no_proxy().build().unwrap();
-        let result = download(|_, _, _| batch.cancel(), &client, lookup("sdl").unwrap(),
-            temp.path(), &url, "fixture", &batch);
+        let result = download(
+            |_, _, _| batch.cancel(),
+            &client,
+            lookup("sdl").unwrap(),
+            temp.path(),
+            &url,
+            "fixture",
+            &batch,
+        );
         let error = result.unwrap_err();
         assert!(error.is::<InstallCancelled>());
         assert!(error.to_string().contains("canceled"));
@@ -1159,9 +1208,18 @@ mod tests {
         use std::io::{Error, ErrorKind};
         let tls = Error::other(Error::other("invalid peer certificate: UnknownIssuer"));
         assert_eq!(transfer_problem(&tls), "Certificate verification failed.");
-        assert_eq!(transfer_problem(&Error::other("DNS error for private-host")), "DNS lookup failed.");
-        assert_eq!(transfer_problem(&Error::from(ErrorKind::TimedOut)), "Connection timed out.");
-        assert_eq!(transfer_problem(&Error::other("transport details")), "Network request failed.");
+        assert_eq!(
+            transfer_problem(&Error::other("DNS error for private-host")),
+            "DNS lookup failed."
+        );
+        assert_eq!(
+            transfer_problem(&Error::from(ErrorKind::TimedOut)),
+            "Connection timed out."
+        );
+        assert_eq!(
+            transfer_problem(&Error::other("transport details")),
+            "Network request failed."
+        );
     }
 
     #[test]

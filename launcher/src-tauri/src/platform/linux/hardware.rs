@@ -179,8 +179,7 @@ fn describe(hardware: &mut Hardware, root: &Path, nvidia: &str) -> Inventory {
     }
     if !cards.is_empty() {
         cards.sort();
-        let (gpus, drivers): (Vec<_>, Vec<_>) =
-            cards.into_iter().map(|(g, d, ..)| (g, d)).unzip();
+        let (gpus, drivers): (Vec<_>, Vec<_>) = cards.into_iter().map(|(g, d, ..)| (g, d)).unzip();
         hardware.gpu = Some(gpus.join(", "));
         hardware.driver = Some(drivers.join(", "));
     }
@@ -367,14 +366,22 @@ fn the_only_discrete_card_is_selected_beside_an_igpu() {
         fs::write(d.join("uevent"), uevent).unwrap();
     }
     let mut hw = empty_hardware();
-    describe(&mut hw, root, "00000000:01:00.0, NVIDIA GeForce RTX 3080, 10240");
+    describe(
+        &mut hw,
+        root,
+        "00000000:01:00.0, NVIDIA GeForce RTX 3080, 10240",
+    );
     assert_eq!(hw.vendor_id, Some(0x10de));
     assert_eq!(hw.arch, "ampere");
     assert_eq!(hw.vram_bytes, Some(10240 * 1024 * 1024));
     // A second NVIDIA card makes the choice ambiguous again.
     let d = root.join("sys/class/drm/card3/device");
     fs::create_dir_all(&d).unwrap();
-    fs::write(d.join("uevent"), "PCI_ID=10DE:2216\nPCI_SLOT_NAME=0000:02:00.0\n").unwrap();
+    fs::write(
+        d.join("uevent"),
+        "PCI_ID=10DE:2216\nPCI_SLOT_NAME=0000:02:00.0\n",
+    )
+    .unwrap();
     let mut hw = empty_hardware();
     describe(&mut hw, root, "");
     assert!(hw.vendor_id.is_none());
@@ -403,7 +410,11 @@ fn selection_across_igpu_and_dgpu_combinations() {
             let (id, slot) = card.split_once(' ').unwrap();
             let d = t.path().join(format!("sys/class/drm/card{i}/device"));
             fs::create_dir_all(&d).unwrap();
-            fs::write(d.join("uevent"), format!("PCI_ID={id}\nPCI_SLOT_NAME={slot}\n")).unwrap();
+            fs::write(
+                d.join("uevent"),
+                format!("PCI_ID={id}\nPCI_SLOT_NAME={slot}\n"),
+            )
+            .unwrap();
         }
         let mut hw = empty_hardware();
         describe(&mut hw, t.path(), "");

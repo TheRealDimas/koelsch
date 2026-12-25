@@ -265,7 +265,8 @@ pub struct CurrentSaves {
 
 fn current_saves(data_dir: &Path) -> Result<CurrentSaves> {
     let data_dir = crate::config::data_dir(data_dir)?;
-    let path = data_dir.join(TITLE).join("saves");
+    let title = crate::library::settings_title_id(&data_dir);
+    let path = data_dir.join(title).join("saves");
     if regular_directory(&path)? {
         fs::read_dir(&path).with_context(|| format!("Reading {}", path.display()))?;
     }
@@ -400,7 +401,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
             if metadata.is_dir() {
                 ensure!(
                     Some(entry.file_name().as_os_str()) != staging_name,
-                    "Choose a save folder separate from the current VODKA saves."
+                    "Choose a save folder separate from the current KOELSCH saves."
                 );
                 pending.push((entry.path(), target));
             } else {
@@ -433,7 +434,9 @@ fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
 /// container, readable or not. The folders `saves/<profile>/<title>` alone,
 /// which the game makes at each start, hold nothing.
 pub(crate) fn check_importable(data_dir: &Path) -> Result<()> {
-    let saves = data_dir.join(TITLE).join("saves");
+    let saves = data_dir
+        .join(crate::library::settings_title_id(data_dir))
+        .join("saves");
     if !regular_directory(&saves)? {
         return Ok(());
     }
@@ -460,10 +463,13 @@ pub(crate) fn check_usable(source: &Path, data_dir: &Path) -> Result<()> {
     let real = saves.join(PROFILE).join(CONFIGURATION);
     let containers = found.slots.values().map(|slot| slot.root.as_path());
     let parents = slot.root.ancestors().skip(1).take(3);
-    for dir in containers.chain(parents).chain(plain_dir(&real).then_some(real.as_path())) {
+    for dir in containers
+        .chain(parents)
+        .chain(plain_dir(&real).then_some(real.as_path()))
+    {
         tempfile::tempfile_in(dir)
             .ok()
-            .with_context(|| format!("VODKA cannot write to the folder {}.", dir.display()))?;
+            .with_context(|| format!("KOELSCH cannot write to the folder {}.", dir.display()))?;
     }
     // A listed file can still refuse to open.
     for slot in found.slots.values() {
@@ -481,14 +487,18 @@ pub(crate) fn check_usable(source: &Path, data_dir: &Path) -> Result<()> {
 /// Use filesystem identity for case aliases, symlinks, junctions and mapped
 /// drives. Check containment before creating even a staging directory.
 pub(crate) fn separate_source(source: &Path, data_dir: &Path) -> Result<PathBuf> {
-    let saves = source.join(TITLE).join("saves");
+    let saves = source
+        .join(crate::library::settings_title_id(source))
+        .join("saves");
     ensure!(
         plain_dir(&saves),
         "Choose a data folder with a regular saves directory: {}",
         source.display()
     );
     let from = fs::canonicalize(saves)?;
-    let to = data_dir.join(TITLE).join("saves");
+    let to = data_dir
+        .join(crate::library::settings_title_id(data_dir))
+        .join("saves");
     let mut parent = to.as_path();
     while !parent.try_exists()? {
         // A drive that is gone cannot hold the source.
@@ -502,7 +512,7 @@ pub(crate) fn separate_source(source: &Path, data_dir: &Path) -> Result<PathBuf>
         || (parent == to
             && (from.starts_with(&resolved) || same_file::is_same_file(&from, &resolved)?))
     {
-        bail!("Choose a save folder separate from the current VODKA saves.");
+        bail!("Choose a save folder separate from the current KOELSCH saves.");
     }
     Ok(from)
 }
@@ -548,7 +558,10 @@ fn revisions(inventory: &Inventory) -> Result<Vec<SlotRevision>> {
             let metadata = entry.metadata()?;
             if metadata.is_file() && !linked(&metadata) {
                 let name = entry.path().strip_prefix(&storage.root)?.to_owned();
-                files.insert(name, FileRevision::new(metadata.modified()?, metadata.len()));
+                files.insert(
+                    name,
+                    FileRevision::new(metadata.modified()?, metadata.len()),
+                );
             }
         }
         revisions.push(SlotRevision {
@@ -598,7 +611,10 @@ fn comparison(
 }
 
 fn preview(source: &Path, data_dir: &Path) -> Result<ImportPreview> {
-    let active = crate::config::data_dir(data_dir)?.join(TITLE).join("saves");
+    let base = crate::config::data_dir(data_dir)?;
+    let active = base
+        .join(crate::library::settings_title_id(&base))
+        .join("saves");
     regular_directory(&active)?;
     let incoming = inventory(&separate_source(source, data_dir)?);
     ensure!(
@@ -655,7 +671,8 @@ fn import_with_staging_hook(
     label: Option<&str>,
     after_stage: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Imported> {
-    let title = crate::config::data_dir(data_dir)?.join(TITLE);
+    let base = crate::config::data_dir(data_dir)?;
+    let title = base.join(crate::library::settings_title_id(&base));
     let active = title.join("saves");
     regular_directory(&active)?;
     let from = separate_source(source, data_dir)?;
@@ -692,7 +709,7 @@ fn import_with_staging_hook(
     let backup = backup::install(&staged, &title, Reason::Import(name))?;
     let note = backup.as_ref().map_or_else(String::new, |b| {
         format!(
-            " Your previous VODKA saves were kept in {}.",
+            " Your previous KOELSCH saves were kept in {}.",
             b.path.display()
         )
     });
@@ -789,7 +806,10 @@ mod tests {
         let revision = FileRevision::new(modified, 123);
         assert_eq!((revision.secs, revision.nanos), (-2, 750_000_000));
         let json = serde_json::to_string(&revision).unwrap();
-        assert_eq!(serde_json::from_str::<FileRevision>(&json).unwrap(), revision);
+        assert_eq!(
+            serde_json::from_str::<FileRevision>(&json).unwrap(),
+            revision
+        );
     }
 
     #[test]
@@ -1242,7 +1262,11 @@ mod tests {
         let second = played.join("SARC0002/save");
         write(&second, b"story");
         check_usable(&source, &current).unwrap();
-        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&second).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&second)
+            .unwrap();
         let error = check_usable(&source, &current).unwrap_err();
         assert!(error.to_string().contains("SARC0002"), "{error}");
         drop(held);
@@ -1274,7 +1298,10 @@ mod tests {
     fn slots_of_the_old_configuration_count_until_the_game_has_its_own() {
         let temp = tempfile::tempdir().unwrap();
         let profile = temp.path().join(PROFILE);
-        write(&profile.join(OLD_CONFIGURATION).join("SARC0001/save"), b"old");
+        write(
+            &profile.join(OLD_CONFIGURATION).join("SARC0001/save"),
+            b"old",
+        );
         assert_eq!(shown_slots(temp.path()).0, 1);
         write(&profile.join(CONFIGURATION).join("SARC0002/save"), b"new");
         write(&profile.join(CONFIGURATION).join("SARC0003/save"), b"new");
@@ -1323,7 +1350,8 @@ mod tests {
         write(&backup.join("old"), b"original");
         // Simulate another writer recreating the active tree during the swap.
         write(&active.join("new"), b"other");
-        let error = install_or_restore(&title.join("missing"), &active, Some(&backup), "Restore").unwrap_err();
+        let error = install_or_restore(&title.join("missing"), &active, Some(&backup), "Restore")
+            .unwrap_err();
         assert!(error.to_string().contains(&backup.display().to_string()));
         assert_eq!(fs::read(backup.join("old")).unwrap(), b"original");
         assert_eq!(fs::read(active.join("new")).unwrap(), b"other");

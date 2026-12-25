@@ -23,7 +23,7 @@ fn fake_package(command: &mut Command, root: &Path) {
         b"game",
     )
     .unwrap();
-    fs::write(install.join("vodka.exe"), b"core").unwrap();
+    fs::write(install.join("koelsch.exe"), b"core").unwrap();
     fs::write(install.join("shader-replace/test.dxil"), b"shader").unwrap();
     fs::write(install.join("d3dcompiler_47.dll"), b"fixture").unwrap();
     let common = include_str!("../../../../linux/common.sh").replace(
@@ -84,7 +84,7 @@ fn native_argv_environment_checks_and_fallback() {
     isolated(fake_package, |root| {
         let base = root.join(".config/vodka");
         let mut c = Config::initial(&base);
-        assert_eq!(c.paths.larp_exe, root.join("install/vodka.exe"));
+        assert_eq!(c.paths.larp_exe, root.join("install/koelsch.exe"));
         assert_eq!(c.paths.data_dir, root.join(".local/share/vodka/data"));
         assert_eq!(c.paths.cache_dir, root.join(".cache/vodka"));
         c.paths.game_dir = root.join("日本 '$ test");
@@ -214,6 +214,67 @@ fn native_argv_environment_checks_and_fallback() {
             }
         }
         assert!(!root.join("hook-ran").exists());
+    });
+}
+
+#[test]
+fn nested_manifest_package_keeps_root_for_resolution_and_prepare() {
+    isolated(fake_package, |root| {
+        let base = root.join(".config/vodka");
+        let package = root.join("Custom");
+        let bin = package.join("Bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(package.join("Content")).unwrap();
+        fs::write(
+            package.join("Content/MicrosoftGame.Config"),
+            r#"<Game><Identity TitleId="00AB4321"/><ExecutableList><Executable Name="Bin/Other.exe"/></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        let exe = bin.join("Other.exe");
+        fs::write(&exe, b"MZ").unwrap();
+        let package = package.canonicalize().unwrap();
+        let exe = exe.canonicalize().unwrap();
+
+        for input in [package.clone(), exe.clone()] {
+            assert_eq!(
+                crate::first_run::resolve_game_path(input).unwrap(),
+                (package.clone(), exe.clone())
+            );
+        }
+        let mut c = Config::initial(&base);
+        c.paths.game_dir = package.clone();
+        c.linux.game_file = exe.clone();
+        crate::platform::Environment::capture()
+            .populate(&mut c)
+            .unwrap();
+        assert_eq!(c.paths.game_dir, package);
+        assert_eq!(c.linux.game_file, exe);
+        c.linux.wine_prefix = root.join("wine");
+
+        let ctx = LaunchContext::new(&mut c, Kind::Shaders).unwrap();
+        assert_eq!(ctx.game, exe);
+        assert_eq!(c.paths.game_dir, package);
+        let dir = c.paths.larp_exe.parent().unwrap().to_owned();
+        let out = planned(&ctx, &c, &dir, Kind::Shaders, false)
+            .unwrap()
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mapped = |path: &Path| format!("Z:{}", path.display().to_string().replace('/', "\\"));
+        let args: Vec<_> = fs::read_to_string(root.join("record"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(args[0], mapped(&c.paths.larp_exe));
+        assert_eq!(args[1], "prepare-shaders");
+        assert_eq!(args[2], mapped(&package));
+        let env = fs::read_to_string(root.join("record.env")).unwrap();
+        assert_eq!(env.lines().nth(8), Some(mapped(&package).as_str()));
     });
 }
 

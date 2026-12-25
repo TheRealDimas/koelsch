@@ -122,11 +122,15 @@ impl Environment {
     pub(super) fn selected_game(&self, c: &Config) -> Result<PathBuf> {
         let env = self;
         let opts = &c.linux;
-        let input = if opts.game_file.parent() == Some(c.paths.game_dir.as_path()) {
-            &opts.game_file
-        } else {
-            &c.paths.game_dir
-        };
+        if !opts.game_file.as_os_str().is_empty()
+            && let Ok(file) = env.game(&opts.game_file)
+            && (c.paths.game_dir.as_os_str().is_empty()
+                || file.starts_with(&c.paths.game_dir)
+                || c.paths.game_dir == file)
+        {
+            return Ok(file);
+        }
+        let input = &c.paths.game_dir;
         if input.as_os_str().is_empty() {
             let fallback = env
                 .path("LARP_GAME_EXE")
@@ -166,10 +170,7 @@ impl LaunchContext {
             env.0.remove(OsStr::new(key));
         }
         let game = env.selected_game(c)?;
-        c.paths.game_dir = game.parent().unwrap().to_owned();
-        if game.file_name() != Some(OsStr::new(crate::config::GAME_EXE)) {
-            c.linux.game_file = game.clone();
-        }
+        env.set_game_paths(c, &game)?;
         let opts = &c.linux;
         let [proton, wine] = opts.prefixes(&env)?;
         ensure!(proton != wine, "Choose separate Wine and Proton prefixes");
@@ -261,7 +262,8 @@ pub(crate) fn install_compiler(consent: bool) -> Result<String> {
     );
     let env = Environment::capture();
     let install = Install::resolve(&env, Path::new(""))?;
-    let _installation = crate::instance::lock_install(install.core.parent().context("Missing installation")?)?;
+    let _installation =
+        crate::instance::lock_install(install.core.parent().context("Missing installation")?)?;
     checked(install.script(&env, "setup.sh").arg("--install-compiler"))
 }
 
@@ -279,12 +281,15 @@ pub(crate) fn prepare(cmd: &mut Command, c: &Config, translate: bool) {
     } else {
         "--prepare-shaders"
     });
-    let game = &c.linux.game_file;
-    if game.parent() == Some(&c.paths.game_dir) {
-        cmd.arg(game);
+    // Pass a package folder so preparation scans the same root as Windows.
+    // A standalone file that the folder cannot resolve is passed directly.
+    let folder = !c.paths.game_dir.as_os_str().is_empty()
+        && (c.linux.game_file.as_os_str().is_empty() || crate::library::has_game(&c.paths.game_dir));
+    cmd.arg(if folder {
+        &c.paths.game_dir
     } else {
-        cmd.arg(&c.paths.game_dir);
-    }
+        &c.linux.game_file
+    });
     cmd.arg("--");
 }
 pub(crate) fn validate_runtime(exe: &Path) -> Result<()> {
@@ -309,6 +314,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prepare_passes_a_standalone_executable_when_the_folder_has_no_game() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("plain");
+        std::fs::create_dir(&folder).unwrap();
+        let exe = folder.join("Other.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let mut config = Config::default();
+        config.paths.game_dir = folder;
+        config.linux.game_file = exe.clone();
+        let mut cmd = Command::new("/bin/true");
+        prepare(&mut cmd, &config, true);
+        let args: Vec<_> = cmd.get_args().map(OsStr::to_os_string).collect();
+        assert_eq!(
+            args,
+            vec![
+                OsStr::new("--translate").to_os_string(),
+                exe.into_os_string(),
+                OsStr::new("--").to_os_string()
+            ]
+        );
+    }
+
+    #[test]
     fn launch_discards_stale_hooks_but_keeps_streamline_and_frame_settings() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -318,7 +346,7 @@ mod tests {
         std::fs::write(config.paths.game_dir.join(crate::config::GAME_EXE), b"").unwrap();
         let install = Install {
             scripts: root.join("linux"),
-            core: root.join("vodka.exe"),
+            core: root.join("koelsch.exe"),
             shaders: root.join("shader-replace"),
         };
         let env = Environment(

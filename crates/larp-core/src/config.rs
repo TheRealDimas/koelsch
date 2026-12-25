@@ -1,5 +1,5 @@
-//! Where the user's files live: each from its environment variable, else
-//! the default.
+//! Where the user's files live: KOELSCH first, then legacy VODKA variables,
+//! else the default under the KOELSCH home folder.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -10,24 +10,29 @@ use crate::policy::ensure_outside_repo;
 
 #[derive(Debug, Default, Clone)]
 pub struct Config {
-    /// The user's dump of the title (`LARP_GAME_DIR`).
+    /// The user's dump of the title (`KOELSCH_GAME_DIR`, else `LARP_GAME_DIR`).
     pub game_dir: Option<PathBuf>,
-    /// Root for all derived data (`LARP_CACHE_DIR`). Always outside the
-    /// repository.
+    /// Root for all derived data (`KOELSCH_CACHE_DIR`, else `LARP_CACHE_DIR`).
+    /// Always outside the repository.
     pub cache_dir: PathBuf,
-    /// What titles write and must keep, persistent local storage
-    /// (`LARP_DATA_DIR`). Never inside the cache, which may be deleted at
-    /// any time.
+    /// What titles write and must keep (`KOELSCH_DATA_DIR`, else
+    /// `LARP_DATA_DIR`). Never inside the cache, which may be deleted at any
+    /// time.
     pub data_dir: PathBuf,
 }
 
 impl Config {
     /// Loads configuration from the environment.
     pub fn load() -> Result<Self> {
-        let env_path = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let cache_dir = env_path("LARP_CACHE_DIR").map_or_else(|| default_dir("cache"), Ok)?;
-        let data_dir = env_path("LARP_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
-        Ok(Config { game_dir: env_path("LARP_GAME_DIR"), cache_dir, data_dir })
+        let cache_dir = env_path(&["KOELSCH_CACHE_DIR", "LARP_CACHE_DIR"])
+            .map_or_else(|| default_dir("cache"), Ok)?;
+        let data_dir = env_path(&["KOELSCH_DATA_DIR", "LARP_DATA_DIR"])
+            .map_or_else(|| default_dir("data"), Ok)?;
+        Ok(Config {
+            game_dir: env_path(&["KOELSCH_GAME_DIR", "LARP_GAME_DIR"]),
+            cache_dir,
+            data_dir,
+        })
     }
 
     /// Returns `<cache>/<sub>`, creating it, after checking that it is outside the source tree.
@@ -41,6 +46,16 @@ impl Config {
     }
 }
 
+fn env_path(keys: &[&str]) -> Option<PathBuf> {
+    env_path_from(keys, |key| std::env::var_os(key))
+}
+
+fn env_path_from(keys: &[&str], var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    keys.iter()
+        .find_map(|key| var(key).filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+}
+
 fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     let dir = root.join(sub);
     ensure_outside_repo(&dir)?;
@@ -50,7 +65,8 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
 
 /// `<name>` beside the running executable when that folder already exists
 /// (a portable install keeps `data` and `cache` there), else
-/// `%LOCALAPPDATA%/larp/<name>` (elsewhere the XDG or home cache).
+/// `<KOELSCH_HOME>/<name>` (or `<LARP_HOME>/<name>`), else `%LOCALAPPDATA%/KOELSCH/<name>` (elsewhere
+/// the XDG or home cache).
 fn default_dir(name: &str) -> Result<PathBuf> {
     let exe = std::env::current_exe().ok();
     if let Some(dir) = exe
@@ -66,12 +82,15 @@ fn default_dir(name: &str) -> Result<PathBuf> {
 fn default_dir_from(name: &str, var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf> {
     // An empty base would put user data in the current working directory.
     let var = |key| var(key).filter(|value| !value.is_empty());
+    if let Some(home) = var("KOELSCH_HOME").or_else(|| var("LARP_HOME")) {
+        return Ok(PathBuf::from(home).join(name));
+    }
     let base = var("LOCALAPPDATA")
         .or_else(|| var("XDG_CACHE_HOME"))
         .map(PathBuf::from)
-        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .context("cannot determine a user directory; set LARP_CACHE_DIR and LARP_DATA_DIR")?;
-    Ok(base.join("larp").join(name))
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local").join("share")))
+        .context("cannot determine a user directory; set KOELSCH_DATA_DIR and KOELSCH_CACHE_DIR")?;
+    Ok(base.join("KOELSCH").join(name))
 }
 
 /// `<dir>/<name>` when it is an existing folder outside the source tree.
@@ -102,21 +121,31 @@ mod tests {
             ("HOME", "/home/u"),
             ("XDG_CACHE_HOME", "/xdg"),
             ("LOCALAPPDATA", "/local"),
+            ("KOELSCH_HOME", "/koelsch"),
         ];
         assert_eq!(
             dir(&all).unwrap(),
-            Path::new("/local").join("larp").join("cache")
+            Path::new("/koelsch").join("cache")
+        );
+        assert_eq!(
+            dir(&all[..3]).unwrap(),
+            Path::new("/local").join("KOELSCH").join("cache")
         );
         assert_eq!(
             dir(&all[..2]).unwrap(),
-            Path::new("/xdg").join("larp").join("cache")
+            Path::new("/xdg").join("KOELSCH").join("cache")
         );
         assert_eq!(
             dir(&all[..1]).unwrap(),
-            Path::new("/home/u")
-                .join(".cache")
-                .join("larp")
-                .join("cache")
+            Path::new("/home/u").join(".local").join("share").join("KOELSCH").join("cache")
+        );
+        assert_eq!(
+            dir(&[("LARP_HOME", "/legacy")]).unwrap(),
+            Path::new("/legacy").join("cache")
+        );
+        assert_eq!(
+            dir(&[("KOELSCH_HOME", "/new"), ("LARP_HOME", "/legacy")]).unwrap(),
+            Path::new("/new").join("cache")
         );
         assert_eq!(dir(&[]), None);
     }
@@ -127,18 +156,60 @@ mod tests {
         // wherever the program was started.
         assert_eq!(
             dir(&[
+                ("KOELSCH_HOME", ""),
                 ("LOCALAPPDATA", ""),
                 ("XDG_CACHE_HOME", ""),
                 ("HOME", "/home/u")
             ])
             .unwrap(),
             Path::new("/home/u")
-                .join(".cache")
-                .join("larp")
+                .join(".local")
+                .join("share")
+                .join("KOELSCH")
                 .join("cache")
         );
         assert_eq!(dir(&[("XDG_CACHE_HOME", "")]), None);
         assert_eq!(dir(&[("HOME", "")]), None);
+    }
+
+    #[test]
+    fn koelsch_variables_take_precedence_over_legacy_larp_variables() {
+        let vars = [
+            ("KOELSCH_CACHE_DIR", "/new/cache"),
+            ("LARP_CACHE_DIR", "/old/cache"),
+            ("KOELSCH_DATA_DIR", "/new/data"),
+            ("LARP_DATA_DIR", "/old/data"),
+            ("KOELSCH_GAME_DIR", "/new/game"),
+            ("LARP_GAME_DIR", "/old/game"),
+        ];
+        let get = |key: &str| {
+            vars.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| OsString::from(value))
+        };
+        assert_eq!(
+            env_path_from(&["KOELSCH_CACHE_DIR", "LARP_CACHE_DIR"], get),
+            Some(PathBuf::from("/new/cache"))
+        );
+        assert_eq!(
+            env_path_from(&["KOELSCH_DATA_DIR", "LARP_DATA_DIR"], get),
+            Some(PathBuf::from("/new/data"))
+        );
+        assert_eq!(
+            env_path_from(&["KOELSCH_GAME_DIR", "LARP_GAME_DIR"], get),
+            Some(PathBuf::from("/new/game"))
+        );
+        let legacy = |key: &str| {
+            if key.starts_with("LARP_") {
+                get(key)
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            env_path_from(&["KOELSCH_CACHE_DIR", "LARP_CACHE_DIR"], legacy),
+            Some(PathBuf::from("/old/cache"))
+        );
     }
 
     #[test]

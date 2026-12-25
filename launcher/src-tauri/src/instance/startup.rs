@@ -27,21 +27,49 @@ pub(super) fn wait_for_session(
 pub(super) fn busy_message(tag: &str) -> &'static str {
     let locale = tag.to_ascii_lowercase().replace('_', "-");
     match locale.split('-').next().unwrap_or_default() {
-        "ar" => "لا يمكن فتح VODKA لأن الجلسة قيد الاستخدام. أغلق اللعبة وأي مشغّل آخر ثم أعد المحاولة. إذا كانا مغلقين، فأعد تشغيل الكمبيوتر.",
-        "de" => "Die VODKA-Sitzung ist belegt. Schließe das Spiel und andere Launcher-Fenster und versuche es erneut. Ist alles geschlossen, starte den PC neu.",
-        "es" => "La sesión de VODKA está en uso. Cierra el juego y cualquier otro lanzador e inténtalo de nuevo. Si ya están cerrados, reinicia el equipo.",
-        "fr" => "La session VODKA est occupée. Fermez le jeu et les autres lanceurs, puis réessayez. Si tout est fermé, redémarrez le PC.",
-        "it" => "La sessione di VODKA è in uso. Chiudi il gioco e le altre finestre del launcher e riprova. Se è già tutto chiuso, riavvia il PC.",
-        "ja" => "VODKA のセッションは使用中です。ゲームと他のランチャーを閉じて、もう一度お試しください。すでに閉じている場合は PC を再起動してください。",
-        "ko" => "VODKA 세션이 사용 중입니다. 게임과 다른 런처를 닫고 다시 시도하세요. 이미 닫았다면 PC를 다시 시작하세요.",
-        "pl" => "Sesja VODKA jest zajęta. Zamknij grę i pozostałe okna programu uruchamiającego i spróbuj ponownie. Jeśli są już zamknięte, uruchom ponownie komputer.",
-        "pt" => "A sessão do VODKA está em uso. Feche o jogo e os outros inicializadores e tente novamente. Se já estiverem fechados, reinicie o computador.",
-        "ru" => "Сеанс VODKA занят. Закройте игру и другие окна запуска и повторите попытку. Если всё уже закрыто, перезагрузите компьютер.",
-        "tr" => "VODKA oturumu kullanımda. Oyunu ve diğer başlatıcıları kapatıp tekrar deneyin. Zaten kapalıysa bilgisayarı yeniden başlatın.",
-        "zh" if locale.split('-').any(|part| matches!(part, "hant" | "tw" | "hk" | "mo")) =>
-            "VODKA 工作階段正在使用中。請關閉遊戲和其他啟動器後再試一次。若已關閉，請重新啟動電腦。",
-        "zh" => "VODKA 会话正在使用中。请关闭游戏和其他启动器后重试。如果已经关闭，请重启电脑。",
-        _ => "The VODKA session is already in use. Close the game and any other launcher windows, then try again. If they are already closed, restart your PC.",
+        "ar" => {
+            "لا يمكن فتح KOELSCH لأن الجلسة قيد الاستخدام. أغلق اللعبة وأي مشغّل آخر ثم أعد المحاولة. إذا كانا مغلقين، فأعد تشغيل الكمبيوتر."
+        }
+        "de" => {
+            "Die KOELSCH-Sitzung ist belegt. Schließe das Spiel und andere Launcher-Fenster und versuche es erneut. Ist alles geschlossen, starte den PC neu."
+        }
+        "es" => {
+            "La sesión de KOELSCH está en uso. Cierra el juego y cualquier otro lanzador e inténtalo de nuevo. Si ya están cerrados, reinicia el equipo."
+        }
+        "fr" => {
+            "La session KOELSCH est occupée. Fermez le jeu et les autres lanceurs, puis réessayez. Si tout est fermé, redémarrez le PC."
+        }
+        "it" => {
+            "La sessione di KOELSCH è in uso. Chiudi il gioco e le altre finestre del launcher e riprova. Se è già tutto chiuso, riavvia il PC."
+        }
+        "ja" => {
+            "KOELSCH のセッションは使用中です。ゲームと他のランチャーを閉じて、もう一度お試しください。すでに閉じている場合は PC を再起動してください。"
+        }
+        "ko" => {
+            "KOELSCH 세션이 사용 중입니다. 게임과 다른 런처를 닫고 다시 시도하세요. 이미 닫았다면 PC를 다시 시작하세요."
+        }
+        "pl" => {
+            "Sesja KOELSCH jest zajęta. Zamknij grę i pozostałe okna programu uruchamiającego i spróbuj ponownie. Jeśli są już zamknięte, uruchom ponownie komputer."
+        }
+        "pt" => {
+            "A sessão do KOELSCH está em uso. Feche o jogo e os outros inicializadores e tente novamente. Se já estiverem fechados, reinicie o computador."
+        }
+        "ru" => {
+            "Сеанс KOELSCH занят. Закройте игру и другие окна запуска и повторите попытку. Если всё уже закрыто, перезагрузите компьютер."
+        }
+        "tr" => {
+            "KOELSCH oturumu kullanımda. Oyunu ve diğer başlatıcıları kapatıp tekrar deneyin. Zaten kapalıysa bilgisayarı yeniden başlatın."
+        }
+        "zh" if locale
+            .split('-')
+            .any(|part| matches!(part, "hant" | "tw" | "hk" | "mo")) =>
+        {
+            "KOELSCH 工作階段正在使用中。請關閉遊戲和其他啟動器後再試一次。若已關閉，請重新啟動電腦。"
+        }
+        "zh" => "KOELSCH 会话正在使用中。请关闭游戏和其他启动器后重试。如果已经关闭，请重启电脑。",
+        _ => {
+            "The KOELSCH session is already in use. Close the game and any other launcher windows, then try again. If they are already closed, restart your PC."
+        }
     }
 }
 
@@ -55,12 +83,24 @@ fn session_wait_only_retries_contention_and_stops_at_two_seconds() {
         || if time.get().is_zero() { busy() } else { Ok(()) },
         || time.get(),
         sleep,
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(time.get(), Duration::from_millis(50));
     time.set(Duration::ZERO);
-    assert!(wait_for_session(busy, || time.get(), sleep).unwrap_err().is::<InstallBusy>());
+    assert!(
+        wait_for_session(busy, || time.get(), sleep)
+            .unwrap_err()
+            .is::<InstallBusy>()
+    );
     assert_eq!(time.get(), Duration::from_secs(2));
-    assert!(wait_for_session(|| anyhow::bail!("permission"), || Duration::ZERO, |_| panic!()).is_err());
+    assert!(
+        wait_for_session(
+            || anyhow::bail!("permission"),
+            || Duration::ZERO,
+            |_| panic!()
+        )
+        .is_err()
+    );
     assert_eq!(busy_message("zh_Hant_HK"), busy_message("zh-TW"));
     assert_ne!(busy_message("zh-TW"), busy_message("zh-CN"));
 }

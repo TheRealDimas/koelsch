@@ -20,14 +20,14 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::{self, Config, GAME_EXE},
+    config::{self, Config},
     settings::{self, DEFAULT, SETTINGS, Values},
 };
 
 const VERSION: &str = "0.7.3.post1";
 const PACKAGE: &str = "virage-v0.7.3.post1-win-x64";
 // Built from audited VIrage v0.7.3 source (commit 051e97ea + shutdown/warmup fixes)
-// and hosted directly on VODKA's own GitHub / git.gtahub.st releases.
+// and hosted directly on KOELSCH's own GitHub / git.gtahub.st releases.
 const SHA256: &str = "6cf62eefc08fa4f4b754e2d645f490c2cffeb32c93f35244c0749e9d197d1423";
 
 fn download_urls(version: &str) -> [String; 3] {
@@ -344,7 +344,7 @@ fn install(base: &Path, cancel: &CancellationToken) -> Result<Option<PathBuf>> {
         .read_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(900))
         .user_agent(format!(
-            "VODKA-Launcher/{}",
+            "KOELSCH-Launcher/{}",
             crate::updater::CURRENT_VERSION
         ))
         .build()?;
@@ -692,7 +692,7 @@ pub fn run(
         .collect::<Result<_>>()?;
     // Ordinary Win32 paths: a verbatim prefix would reach the game's virtual drive.
     let core = std::path::absolute(&config.paths.larp_exe)?;
-    let game = std::path::absolute(config.paths.game_dir.join(GAME_EXE))?;
+    let game = std::path::absolute(crate::library::active_executable(&config.paths))?;
     let data = config::data_dir(&config.paths.data_dir)?;
     let title_settings = settings::read_optional(&settings::path(&data))?;
     let Some(package) = install(base, cancel)? else {
@@ -1128,7 +1128,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            Command::new("vodka.exe").env("LARP_XESS_FG", "3"),
+            Command::new("koelsch.exe").env("LARP_XESS_FG", "3"),
             &config,
             &values,
             &overrides,
@@ -1147,7 +1147,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            &Command::new("vodka.exe"),
+            &Command::new("koelsch.exe"),
             &config,
             &values,
             &overrides,
@@ -1160,7 +1160,7 @@ mod tests {
 
     #[test]
     fn the_core_arguments_reach_virage_without_the_title_arguments() {
-        let mut play = Command::new("vodka.exe");
+        let mut play = Command::new("koelsch.exe");
         play.args([
             "run",
             "game.exe",

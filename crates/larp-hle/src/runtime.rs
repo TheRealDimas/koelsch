@@ -107,7 +107,8 @@ impl Title {
         };
         let id = get("Game/TitleId")
             .filter(|v| v.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(|v| u32::from_str_radix(v, 16).ok());
+            .and_then(|v| u32::from_str_radix(v, 16).ok())
+            .or_else(|| larp_core::title::parse_manifest(text).title_id);
         let storage_mb = get("Game/PersistentLocalStorage/SizeMB").and_then(|v| v.parse().ok());
         Title {
             id: id.unwrap_or(0),
@@ -289,5 +290,14 @@ mod title_id_tests {
         // from_str_radix accepts a leading sign; a title id has none.
         assert_eq!(id("+1F"), 0);
         assert_eq!(id("+"), 0);
+    }
+
+    #[test]
+    fn title_id_reads_package_identity_attributes() {
+        let title = Title::from_manifest(
+            r#"<Game><Identity TitleId="00AB4321"/><StoreId>x</StoreId></Game>"#,
+        );
+        assert_eq!(title.id, 0x00AB_4321);
+        assert_eq!(title.store_id, "x");
     }
 }

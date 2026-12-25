@@ -388,7 +388,7 @@ pub(crate) fn apply() {
             bit = format_args!("{BIT:#010x}"),
             why,
             "NVIDIA driver profile: the shader heap setting is not set, and writing it needs administrator rights: \
-             run `vodka.exe nvprofile` as administrator once, or set \
+             run `koelsch.exe nvprofile` as administrator once, or set \
              it by hand in this program's profile (NVIDIA Profile Inspector)"
         ),
         Outcome::Refused { why, needs_administrator: false } => tracing::warn!(
@@ -401,7 +401,7 @@ pub(crate) fn apply() {
     }
 }
 
-/// `vodka.exe nvprofile`: [`ensure`], said in one line on standard output. The
+/// `koelsch.exe nvprofile`: [`ensure`], said in one line on standard output. The
 /// exit code: 0 the setting is set (now or before), 1 a step failed, 2 the
 /// write needs administrator rights, 3 nothing to do here (no NVIDIA
 /// driver settings).

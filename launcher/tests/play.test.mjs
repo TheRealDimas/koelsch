@@ -92,6 +92,8 @@ test('readiness belongs to the console that Balanced and Full prepared pipelines
     s.config.launch.prepareMode = mode
     prepare(s)
     assert.equal(s.shadersReady(), true, mode)
+    s.config.launch.prepareMode = mode === 'full' ? 'balanced' : 'full'
+    assert.equal(s.shadersReady(), true, `${mode} covers the other pipeline mode`)
     s.config.launch.console = 'series-x'
     assert.equal(s.shadersReady(), false, mode)
     assert.equal(s.shadersReady('series-s'), true, mode)
@@ -180,7 +182,7 @@ test('footer shows the current setup, can cancel with missing data, and estimate
   s.preset = true
   assert.equal(s.playHeading()[0], 'Ready to play')
   s.firstRunPending = true
-  assert.deepEqual([...s.playHeading()], ['Set up VODKA', 'VODKA finds most things on its own.'])
+  assert.deepEqual([...s.playHeading()], ['Set up KOELSCH', 'KOELSCH finds most things on its own.'])
   assert.deepEqual([...s.statusText()], ready)
   s.firstRunPending = false
   s.ready = false

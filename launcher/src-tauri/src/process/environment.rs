@@ -1,12 +1,9 @@
 use super::*;
-
 pub(super) const RAW_MOUSE_THREAD: &str = "LARP_MOUSE_RAW_THREAD";
-
 /// The ray tracing mode every launch passes as `LARP_RT`, whatever the stored
 /// `launch.rt` says (the config loader normalizes it to this too). PC Setup
 /// reads it to describe the mode the game actually runs with.
 pub(crate) const LAUNCH_RT: &str = "hardware";
-
 // A manual uninstall can leave the backup and INI beside the restored
 // loader. Only read contents when the two nonempty files are the same size.
 pub(super) fn different_loaders(game_dir: &Path) -> std::io::Result<bool> {
@@ -33,7 +30,6 @@ pub(super) fn different_loaders(game_dir: &Path) -> std::io::Result<bool> {
     }
     Ok(false)
 }
-
 /// TrueKeys needs WM_INPUT on the game window (#250). Its INI can survive an
 /// uninstall, and the original loader may have been renamed before the replacement
 /// was installed. Require all three files before changing the Play child.
@@ -52,7 +48,6 @@ pub(super) fn apply_truekeys_compat(
     child.env(RAW_MOUSE_THREAD, "0");
     true
 }
-
 pub(super) fn overlay_theme_env(theme: &config::Theme) -> String {
     let mut parts = Vec::with_capacity(1 + theme.colors.len());
     parts.push(theme.preset.clone());
@@ -61,7 +56,6 @@ pub(super) fn overlay_theme_env(theme: &config::Theme) -> String {
     }
     parts.join(";")
 }
-
 /// The `LARP_*` variables `prepare_command` sets (or leaves unset on purpose) from the
 /// launcher's settings. The settings page's own launch keys (`SETTINGS` entries with an `env`,
 /// such as `LARP_RESOLUTION`) are managed too, through [`is_managed_larp_env`].
@@ -106,7 +100,6 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
 ];
-
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
 /// so a value from an earlier run or the launcher's own environment cannot leak into this one.
 /// Any other `LARP_*` variable is a user's diagnostic or tuning override and passes through.
@@ -118,9 +111,7 @@ pub(crate) fn is_managed_larp_env(upper_name: &str) -> bool {
             .filter_map(|def| def.env)
             .any(|key| key.eq_ignore_ascii_case(upper_name))
 }
-
 pub(super) const NATIVE_MODS_OVERRIDE: &str = "LARP_NO_MODS";
-
 #[cfg(all(windows, test))]
 pub(super) fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
     prepare_command_for_adapter(config, root, kind, std::env::var_os("LARP_WARP").as_deref())
@@ -134,7 +125,6 @@ pub(super) fn prepare_command_for_adapter(
 ) -> Result<Command> {
     prepare_command_for_gpu(config, root, kind, warp, || Some("ampere".into()))
 }
-
 #[cfg(all(windows, test))]
 pub(super) fn prepare_command_for_gpu(
     config: &Config,
@@ -156,7 +146,6 @@ pub(super) fn prepare_command_for_gpu(
         },
     )
 }
-
 #[cfg(target_os = "linux")]
 pub(crate) fn dry_check(mut config: Config) -> Result<String> {
     config.validate()?;
@@ -174,7 +163,6 @@ pub(crate) fn dry_check(mut config: Config) -> Result<String> {
     )?;
     ctx.preflight(&child, true)
 }
-
 pub(super) fn build(
     ctx: &LaunchContext,
     config: &Config,
@@ -200,25 +188,24 @@ pub(super) fn build(
         },
     )
 }
-
 struct LaunchAdapter<'a> {
     warp: Option<&'a std::ffi::OsStr>,
     display: Option<(u32, u32)>,
     nvidia_arch: fn() -> Option<String>,
 }
-
 // Windows normally inherits unmanaged variables without copying them
 // onto Command. A wrapped launch uses a captured environment instead.
 // Explicit child settings take precedence on either platform.
 fn audio_defaults(child: &mut Command, inherited: impl Fn(&str) -> bool) {
     for (key, value) in [("LARP_AUDIO_BUFFER_MS", "150"), ("LARP_AUDIO_MMCSS", "1")] {
-        let configured = child.get_envs().any(|(name, _)| name.eq_ignore_ascii_case(key));
+        let configured = child
+            .get_envs()
+            .any(|(name, _)| name.eq_ignore_ascii_case(key));
         if !configured && !inherited(key) {
             child.env(key, value);
         }
     }
 }
-
 #[test]
 fn audio_defaults_fill_only_unset_fields() {
     use std::ffi::OsStr;
@@ -226,9 +213,14 @@ fn audio_defaults_fill_only_unset_fields() {
     child.env("LARP_AUDIO_BUFFER_MS", "200");
     audio_defaults(&mut child, |_| false);
     let fields: std::collections::BTreeMap<_, _> = child.get_envs().collect();
-    assert_eq!(fields[OsStr::new("LARP_AUDIO_BUFFER_MS")], Some(OsStr::new("200")));
-    assert_eq!(fields[OsStr::new("LARP_AUDIO_MMCSS")], Some(OsStr::new("1")));
-
+    assert_eq!(
+        fields[OsStr::new("LARP_AUDIO_BUFFER_MS")],
+        Some(OsStr::new("200"))
+    );
+    assert_eq!(
+        fields[OsStr::new("LARP_AUDIO_MMCSS")],
+        Some(OsStr::new("1"))
+    );
     let mut child = Command::new("fixture");
     audio_defaults(&mut child, |key| key == "LARP_AUDIO_MMCSS");
     assert_eq!(
@@ -236,7 +228,6 @@ fn audio_defaults_fill_only_unset_fields() {
         vec![(OsStr::new("LARP_AUDIO_BUFFER_MS"), Some(OsStr::new("150")))]
     );
 }
-
 fn build_for_adapter(
     ctx: &LaunchContext,
     config: &Config,
@@ -264,12 +255,10 @@ fn build_for_adapter(
     if kind == Kind::Profile {
         return Ok(child);
     }
-
     #[cfg(windows)]
     config::validate_path("gameDir", &paths.game_dir)?;
     config::validate_path("cacheDir", &paths.cache_dir)?;
     config::validate_path("shaderReplace", &paths.shader_replace)?;
-
     // Both run and prepare-shaders open this subdirectory. A valid cache
     // root can still contain a file or an inaccessible folder named shaders.
     let shaders = config::writable_dir(&paths.cache_dir.join("shaders"))?;
@@ -279,6 +268,8 @@ fn build_for_adapter(
         })?;
     }
     child
+        .env("KOELSCH_GAME_DIR", &paths.game_dir)
+        .env("KOELSCH_CACHE_DIR", &paths.cache_dir)
         .env("LARP_GAME_DIR", &paths.game_dir)
         .env("LARP_CACHE_DIR", &paths.cache_dir);
     let shader_replace = crate::pcsetup::resolve_shader_replace_dir(config, root);
@@ -289,7 +280,7 @@ fn build_for_adapter(
         );
         #[cfg(windows)]
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to koelsch.exe ({}). Extract the full koelsch-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -298,6 +289,7 @@ fn build_for_adapter(
     if kind == Kind::Shaders {
         // Match the screen effects selected during play without requiring a writable profile.
         if paths.data_dir.is_absolute() {
+            child.env("KOELSCH_DATA_DIR", &paths.data_dir);
             child.env("LARP_DATA_DIR", &paths.data_dir);
         }
         // shader_cache::pipeline_host bypasses the offline hardware host for WARP.
@@ -320,7 +312,9 @@ fn build_for_adapter(
                 .context("Key bindings file (Settings → Launcher → Folders → Key bindings file)")?;
         }
         let data = config::data_dir(&paths.data_dir)?;
-        child.env("LARP_DATA_DIR", data);
+        child
+            .env("KOELSCH_DATA_DIR", &data)
+            .env("LARP_DATA_DIR", &data);
         let bindings_file = if saved_bindings {
             Some(paths.bindings.clone())
         } else if ctx.inherited("LARP_MNK_BINDINGS").is_some() {
@@ -359,7 +353,6 @@ fn build_for_adapter(
         }
         child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
     }
-
     // Balanced looks up Play's warm manifest before checking previously drawn shaders.
     // It hashes these environment values, including explicit defaults like LARP_RT.
     // The offline host skips presentation plugins and the title's mod loader.
@@ -492,7 +485,6 @@ fn build_for_adapter(
     if !crate::platform::WRAPPED && kind == Kind::Shaders {
         return Ok(child);
     }
-
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
@@ -506,13 +498,18 @@ fn build_for_adapter(
     if !owned.is_empty() {
         child.env("LARP_OWNED", owned.join(","));
     }
-
     if launch.subrender_workers == 0 {
         child.env_remove("LARP_SUBRENDER_WORKERS");
     } else {
-        child.env("LARP_SUBRENDER_WORKERS", launch.subrender_workers.to_string());
+        child.env(
+            "LARP_SUBRENDER_WORKERS",
+            launch.subrender_workers.to_string(),
+        );
     }
-    child.env("LARP_LAZY_PIPELINES", if launch.lazy_pipelines { "1" } else { "0" });
+    child.env(
+        "LARP_LAZY_PIPELINES",
+        if launch.lazy_pipelines { "1" } else { "0" },
+    );
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }
@@ -567,7 +564,6 @@ fn build_for_adapter(
     if let Some(cap) = launch.dstorage_cache_gb {
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
-
     if kind == Kind::Shaders {
         return Ok(child);
     }
@@ -587,18 +583,19 @@ fn build_for_adapter(
     }
     Ok(child)
 }
-
 #[cfg(all(windows, test))]
 mod sdl_switch_tests {
     use super::*;
-
     /// `LARP_SDL=0` rules SDL out of a pad crash from the user's own
     /// environment: no input mode sets or removes it, and the launcher does
     /// not clear it as one of its own.
     #[test]
     fn larp_sdl_triage_switch_passes_through_every_input_mode() {
         const KEY: &str = "LARP_SDL";
-        assert!(!is_managed_larp_env(KEY), "{KEY} must reach the game when set by hand");
+        assert!(
+            !is_managed_larp_env(KEY),
+            "{KEY} must reach the game when set by hand"
+        );
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("launcher");
         let game = temp.path().join("game");
@@ -607,19 +604,25 @@ mod sdl_switch_tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
-                larp_exe: root.join("vodka.exe"),
+                larp_exe: root.join("koelsch.exe"),
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 ..Default::default()
             },
             ..Default::default()
         };
-        for mode in [PlayStationInput::Auto, PlayStationInput::Native, PlayStationInput::Sdl] {
+        for mode in [
+            PlayStationInput::Auto,
+            PlayStationInput::Native,
+            PlayStationInput::Sdl,
+        ] {
             config.launch.ds_input = mode;
             for kind in [Kind::Play, Kind::Shaders] {
                 let child = prepare_command(&config, &root, kind).unwrap();
                 assert!(
-                    !child.get_envs().any(|(key, _)| key.eq_ignore_ascii_case(KEY)),
+                    !child
+                        .get_envs()
+                        .any(|(key, _)| key.eq_ignore_ascii_case(KEY)),
                     "{KEY} named by the launch in {mode:?} for {kind:?}"
                 );
             }

@@ -82,9 +82,9 @@ static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(
-    name = "vodka",
+    name = "koelsch",
     version,
-    about = "VODKA - Run an Xbox Series title natively on Windows"
+    about = "KOELSCH - Run Xbox Series titles natively on Windows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -219,8 +219,8 @@ enum Command {
         #[arg(long, requires = "diff")]
         require_equal: bool,
     },
-    /// Pre-warm the gameplay disk shader cache (`LARP_CACHE_DIR/shaders`)
-    /// using the exact same host device limits and cache key as `vodka run`.
+    /// Pre-warm the gameplay shader cache using the same host device limits
+    /// and cache key as a normal launch.
     PrepareShaders {
         paths: Vec<PathBuf>,
         /// Match the console selected for gameplay.
@@ -234,6 +234,22 @@ enum Command {
         prepare_mode: Option<translate::PrepareMode>,
         /// Worker threads. Pipeline checks default to 3/4 of logical CPUs,
         /// capped at 24 (8 on AMD). Low memory can reduce concurrency.
+        #[arg(long)]
+        jobs: Option<usize>,
+    },
+    /// Pre-warm one library title before play. Essential balances shader and
+    /// pipeline work; complete checks a host pipeline for every translated shader.
+    #[command(visible_alias = "prewarm")]
+    Warm {
+        /// Game folder or executable. Defaults to KOELSCH_GAME_DIR.
+        paths: Vec<PathBuf>,
+        /// Match the console selected for gameplay.
+        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
+        console: Console,
+        /// Pre-warm level: essential or complete.
+        #[arg(long, value_enum, default_value_t = WarmLevel::Essential)]
+        level: WarmLevel,
+        /// Worker threads. Defaults to the runtime's memory-aware limit.
         #[arg(long)]
         jobs: Option<usize>,
     },
@@ -268,8 +284,8 @@ enum Command {
         #[arg(last = true)]
         title_args: Vec<String>,
     },
-    /// Show the paths the environment gives (`LARP_GAME_DIR`,
-    /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
+    /// Show the paths the environment gives (`KOELSCH_GAME_DIR`,
+    /// `KOELSCH_CACHE_DIR`, `KOELSCH_DATA_DIR`) and check them.
     Config,
     /// Configure the NVIDIA shader heap for VODKA.
     /// Returns 0 on success, 1 on failure, 2 if administrator rights are
@@ -289,6 +305,14 @@ enum Unimplemented {
 enum Console {
     SeriesX,
     SeriesS,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum WarmLevel {
+    /// Balanced: translate shaders and warm compute and previously drawn pipelines.
+    Essential,
+    /// Full: warm a host pipeline for every successfully translated shader.
+    Complete,
 }
 
 fn main() -> Result<()> {
@@ -323,7 +347,7 @@ fn main() -> Result<()> {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         build = std::hint::black_box(BUILD_ID),
-        "vodka build"
+        "koelsch build"
     );
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
@@ -429,6 +453,22 @@ fn main() -> Result<()> {
             }
             translate::prepare_shaders(paths, mode, jobs)
         }
+        Command::Warm { paths, console, level, jobs } => {
+            use translate::PrepareMode;
+            larp_loader::report_unhandled_crashes();
+            if matches!(console, Console::SeriesS) {
+                larp_gpu::console::set(larp_gpu::console::Console::SeriesS);
+            }
+            let mode = match level {
+                WarmLevel::Essential => PrepareMode::Balanced,
+                WarmLevel::Complete => PrepareMode::Full,
+            };
+            println!("prewarm level  {}", match level {
+                WarmLevel::Essential => "essential",
+                WarmLevel::Complete => "complete",
+            });
+            translate::prepare_shaders(paths, mode, jobs)
+        }
         Command::Run {
             exe,
             unimplemented,
@@ -491,21 +531,21 @@ mod tests {
     #[test]
     fn digest_flags_are_paired() {
         for args in [
-            vec!["vodka", "translate", "--profile", "amd"],
-            vec!["vodka", "translate", "--promoted-only"],
-            vec!["vodka", "translate", "--reverse"],
-            vec!["vodka", "translate", "--digests", "out"],
-            vec!["vodka", "translate", "--digests", "out", "--profile", "amd", "--list"],
-            vec!["vodka", "translate", "--digests", "out", "--profile", "amd", "--pipelines"],
+            vec!["koelsch", "translate", "--profile", "amd"],
+            vec!["koelsch", "translate", "--promoted-only"],
+            vec!["koelsch", "translate", "--reverse"],
+            vec!["koelsch", "translate", "--digests", "out"],
+            vec!["koelsch", "translate", "--digests", "out", "--profile", "amd", "--list"],
+            vec!["koelsch", "translate", "--digests", "out", "--profile", "amd", "--pipelines"],
             vec!["vodka", "shader-key", "--require-equal"],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
-        let args = ["vodka", "translate", "--digests", "out", "--profile", "amd"];
+        let args = ["koelsch", "translate", "--digests", "out", "--profile", "amd"];
         assert!(matches!(Cli::try_parse_from(args).unwrap().command, Command::Translate {
             promoted_only: false, reverse: false, ..
         }));
-        assert!(Cli::try_parse_from(["vodka", "translate", "--check-placement"]).is_err());
+        assert!(Cli::try_parse_from(["koelsch", "translate", "--check-placement"]).is_err());
         let audit = Cli::try_parse_from(args.into_iter().chain(["--check-placement"])).unwrap();
         assert!(matches!(audit.command, Command::Translate { check_placement: true, .. }));
         let child = Cli::try_parse_from(args.into_iter().chain(["--promoted-only", "--reverse"])).unwrap();
@@ -516,7 +556,7 @@ mod tests {
 
     #[test]
     fn legacy_translate_dispatch_is_unchanged() {
-        let cli = Cli::try_parse_from(["vodka", "translate", "--list", "--pipelines"]).unwrap();
+        let cli = Cli::try_parse_from(["koelsch", "translate", "--list", "--pipelines"]).unwrap();
         assert!(matches!(cli.command, Command::Translate {
             digests: None, profile: None, list: true, pipelines: true, ..
         }));
@@ -525,18 +565,18 @@ mod tests {
     #[test]
     fn nvprofile_answers_to_nv_profile_too() {
         for name in ["nvprofile", "nv-profile"] {
-            let cli = Cli::try_parse_from(["vodka", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let cli = Cli::try_parse_from(["koelsch", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(matches!(cli.command, Command::Nvprofile), "{name}");
             let help = Cli::try_parse_from(["vodka", name, "--help"]).err().expect("subcommand help");
             assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}");
-            assert!(help.to_string().contains("VODKA"), "{help}");
+            assert!(help.to_string().contains("KOELSCH"), "{help}");
         }
-        assert!(Cli::try_parse_from(["vodka", "nv_profile"]).is_err());
+        assert!(Cli::try_parse_from(["koelsch", "nv_profile"]).is_err());
     }
 
     #[test]
     fn nvprofile_alias_is_visible_in_help() {
-        let help = Cli::try_parse_from(["vodka", "--help"]).err().expect("top-level help");
+        let help = Cli::try_parse_from(["koelsch", "--help"]).err().expect("top-level help");
         assert_eq!(help.kind(), ErrorKind::DisplayHelp);
         let text = help.to_string();
         assert!(text.split_whitespace().any(|word| word == "nvprofile"), "{text}");

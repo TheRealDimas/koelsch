@@ -682,18 +682,26 @@ fn scan_with_interval(
 
 /// Resolve the same profile as run.rs without mounting the title, creating
 /// storage or touching saves. Standalone archive scans use the configured title.
-fn settings_path(cfg: &larp_core::Config, paths: &[PathBuf]) -> PathBuf {
-    let dir = match paths {
-        [path] if path.is_dir() => Some(path),
-        _ => cfg.game_dir.as_ref(),
-    };
+fn settings_path(cfg: &larp_core::Config, paths: &[PathBuf], scope_title_id: u32) -> PathBuf {
+    let (exe, dir) = larp_core::title::game_paths(paths, cfg.game_dir.as_deref());
+    let folder = dir
+        .as_deref()
+        .and_then(|dir| larp_core::title::manifest_root(dir, exe.as_deref()));
+    let dir = folder.as_deref().or(dir.as_deref());
     let mut title = dir
         .map(|dir| {
-            crate::run::load_title(dir, || {
-                let exe = std::fs::File::open(dir.join("game_scarlett_master.exe")).ok()?;
-                let hash = blake3::Hasher::new().update_reader(exe).ok()?.finalize();
-                larp_game::identify(&hash.to_hex())
-            })
+            crate::run::load_title_scoped(
+                dir,
+                || {
+                    let exe = exe
+                        .clone()
+                        .unwrap_or_else(|| dir.join("game_scarlett_master.exe"));
+                    let exe = std::fs::File::open(exe).ok()?;
+                    let hash = blake3::Hasher::new().update_reader(exe).ok()?.finalize();
+                    larp_game::identify(&hash.to_hex())
+                },
+                scope_title_id,
+            )
         })
         .unwrap_or_default();
     title.storage = cfg.data_dir.join(format!("{:08X}/storage", title.id));
@@ -718,8 +726,21 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     let failures_before = larp_gpu::shader_cache::store_failures();
     let pipelines = mode != PrepareMode::Fast;
     let paths = crate::default_paths(paths)?;
-    let cfg = larp_core::Config::load()?;
-    let settings = settings_path(&cfg, &paths);
+    let mut cfg = larp_core::Config::load()?;
+    let (scope_exe, scope_dir) = larp_core::title::game_paths(&paths, cfg.game_dir.as_deref());
+    // Match the runtime cache for a reference build renamed without a manifest.
+    let known_title = scope_exe.as_deref().and_then(|exe| {
+        let file = std::fs::File::open(exe).ok()?;
+        let hash = blake3::Hasher::new().update_reader(file).ok()?.finalize();
+        larp_game::identify(&hash.to_hex()).map(|build| build.title_id)
+    });
+    let scope = crate::run::apply_title_scope(
+        &mut cfg,
+        scope_exe.as_deref(),
+        scope_dir.as_deref(),
+        known_title,
+    );
+    let settings = settings_path(&cfg, &paths, scope.title_id);
     let evidence = if mode == PrepareMode::Full {
         crate::evidence::begin(&settings, true)?
     } else {
@@ -1548,14 +1569,14 @@ mod tests {
         let manifest = dir.join("MicrosoftGame.config");
         std::fs::write(&manifest, "<Game><TitleId>00ab4321</TitleId></Game>")?;
         let expected = cfg.data_dir.join("00AB4321/settings.ini");
-        assert_eq!(settings_path(&cfg, std::slice::from_ref(&dir)), expected);
-        assert_eq!(settings_path(&cfg, &[dir.join("archive.rpf")]), expected);
+        assert_eq!(settings_path(&cfg, std::slice::from_ref(&dir), 0), expected);
+        assert_eq!(settings_path(&cfg, &[dir.join("archive.rpf")], 0), expected);
         std::fs::remove_file(manifest)?;
         let fallback = dir.join("MicrosoftGame.Config.txt");
         std::fs::write(&fallback, "<Game><TitleId>00ab4321</TitleId></Game>")?;
-        assert_eq!(settings_path(&cfg, &[]), expected);
+        assert_eq!(settings_path(&cfg, &[], 0), expected);
         std::fs::remove_file(fallback)?;
-        assert_eq!(settings_path(&cfg, &[]), cfg.data_dir.join("00000000/settings.ini"));
+        assert_eq!(settings_path(&cfg, &[], 0), cfg.data_dir.join("00000000/settings.ini"));
         assert!(!cfg.data_dir.exists());
         std::fs::remove_dir(dir)
     }

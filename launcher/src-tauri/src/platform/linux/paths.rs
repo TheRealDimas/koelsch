@@ -86,9 +86,11 @@ impl Environment {
     pub(crate) fn game(&self, input: &Path) -> Result<PathBuf> {
         let p = self.expand(input)?;
         let file = if p.is_dir() {
-            if p.join(GAME_EXE).is_file() {
-                p.join(GAME_EXE)
+            let detected = crate::library::game_executable(&p);
+            if detected.is_file() {
+                detected
             } else {
+                // Older packages kept the game in a `game` subfolder.
                 p.join("game").join(GAME_EXE)
             }
         } else {
@@ -103,25 +105,63 @@ impl Environment {
         );
         self.resolved(&file)
     }
+    pub(crate) fn game_folder(&self, input: &Path, file: &Path) -> Result<PathBuf> {
+        let mut folder = self
+            .expand(input)
+            .ok()
+            .filter(|dir| dir.is_dir() && crate::library::has_game(dir))
+            .unwrap_or_else(|| file.parent().unwrap_or(Path::new(".")).to_path_buf());
+        // A selected nested executable still belongs to its manifest package.
+        for _ in 0..3 {
+            let Some(parent) = folder.parent() else { break };
+            if crate::package::find_title_manifest(parent).is_some()
+                && crate::library::has_game(parent)
+            {
+                folder = parent.to_path_buf();
+            } else {
+                break;
+            }
+        }
+        self.resolved(&folder)
+    }
+    pub(crate) fn set_game_paths(&self, c: &mut Config, game: &Path) -> Result<()> {
+        c.paths.game_dir = self.game_folder(&c.paths.game_dir, game)?;
+        c.linux.game_file.clear();
+        if game.file_name() != Some(OsStr::new(GAME_EXE))
+            || game.parent() != Some(c.paths.game_dir.as_path())
+        {
+            c.linux.game_file = game.to_path_buf();
+        }
+        Ok(())
+    }
     pub(crate) fn populate(&self, c: &mut Config) -> Result<()> {
-        let p = &mut c.paths;
-        let game_auto = p.game_dir.as_os_str().is_empty();
-        let data_auto = p.data_dir.as_os_str().is_empty();
-        let cache_auto = p.cache_dir.as_os_str().is_empty();
+        let game_auto = c.paths.game_dir.as_os_str().is_empty();
+        let data_auto = c.paths.data_dir.as_os_str().is_empty();
+        let cache_auto = c.paths.cache_dir.as_os_str().is_empty();
         if game_auto {
-            p.game_dir = self
+            c.paths.game_dir = self
                 .path("LARP_GAME_EXE")
                 .or_else(|| self.path("LARP_GAME_DIR"))
                 .unwrap_or_default();
         }
-        if !p.game_dir.as_os_str().is_empty()
-            && let Ok(file) = self.game(&p.game_dir)
-        {
-            p.game_dir = file.parent().unwrap().to_owned();
-            if file.file_name() != Some(OsStr::new(GAME_EXE)) {
-                c.linux.game_file = file;
+        let input = c.paths.game_dir.clone();
+        if !input.as_os_str().is_empty() {
+            // Keep a saved executable inside the selected package, including
+            // one in a nested folder. A stale path falls back to detection.
+            let folder = self.expand(&input).ok();
+            let saved = (!c.linux.game_file.as_os_str().is_empty())
+                .then(|| self.game(&c.linux.game_file).ok())
+                .flatten()
+                .filter(|file| {
+                    folder
+                        .as_deref()
+                        .is_some_and(|dir| dir.is_dir() && file.starts_with(dir))
+                });
+            if let Some(file) = saved.or_else(|| self.game(&input).ok()) {
+                self.set_game_paths(c, &file)?;
             }
         }
+        let p = &mut c.paths;
         self.resolve_state(p)?;
         let automatic = &mut c.linux.automatic;
         automatic.clear();
@@ -173,13 +213,25 @@ pub(crate) fn fixed_drive(path: &Path) -> bool {
         return false;
     };
     // Desktops mount removable drives here.
-    let removable = ["/media", "/run/media"].iter().any(|dir| path.starts_with(dir));
+    let removable = ["/media", "/run/media"]
+        .iter()
+        .any(|dir| path.starts_with(dir));
     path.is_absolute() && !removable && !on_share(&mounts, path)
 }
 
 fn on_share(mounts: &str, path: &Path) -> bool {
     const SHARES: [&str; 11] = [
-        "nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "afs", "ceph", "autofs", "fuse.sshfs", "fuse.rclone",
+        "nfs",
+        "nfs4",
+        "cifs",
+        "smb3",
+        "smbfs",
+        "9p",
+        "afs",
+        "ceph",
+        "autofs",
+        "fuse.sshfs",
+        "fuse.rclone",
     ];
     mounts
         .lines()
@@ -269,7 +321,7 @@ impl Install {
             );
         }
         ensure!(
-            dev || root.join("vodka.exe").is_file(),
+            dev || root.join("koelsch.exe").is_file(),
             "Extract the complete Linux package beside the launcher"
         );
         let mut install = Self {
@@ -293,7 +345,7 @@ impl Install {
         ensure!(
             paths.next().is_none()
                 && install.core.canonicalize()? == install.core
-                && (dev || install.core == root.join("vodka.exe")),
+                && (dev || install.core == root.join("koelsch.exe")),
             "The runtime is outside this installation"
         );
         if !dev && pack.as_os_str().is_empty() && env.value("LARP_SHADER_REPLACE").is_none() {
@@ -465,6 +517,70 @@ mod tests {
     }
 
     #[test]
+    fn game_accepts_a_manifest_folder_with_another_executable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = root.join("Custom");
+        let bin = folder.join("Bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(folder.join("Content")).unwrap();
+        std::fs::write(
+            folder.join("Content/MicrosoftGame.Config"),
+            r#"<Game><Identity TitleId="00AB4321"/><ExecutableList><Executable Name="Bin/Other.exe"/></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        std::fs::write(bin.join("Other.exe"), b"").unwrap();
+        let env = Environment([("HOME".into(), root.as_os_str().to_owned())].into());
+        let expected = env.resolved(&bin.join("Other.exe")).unwrap();
+        assert_eq!(env.game(&folder).unwrap(), expected);
+        assert_eq!(env.game_folder(&folder, &expected).unwrap(), env.resolved(&folder).unwrap());
+        assert_eq!(env.game_folder(&expected, &expected).unwrap(), env.resolved(&folder).unwrap());
+    }
+
+    #[test]
+    fn populate_keeps_a_package_root_and_collapses_a_legacy_game_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let folder = root.join("Custom");
+        let bin = folder.join("Bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(folder.join("Content")).unwrap();
+        std::fs::write(
+            folder.join("Content/MicrosoftGame.Config"),
+            r#"<Game><Identity TitleId="00AB4321"/><ExecutableList><Executable Name="Bin/Other.exe"/></ExecutableList></Game>"#,
+        )
+        .unwrap();
+        std::fs::write(bin.join("Other.exe"), b"").unwrap();
+        let env = Environment([("HOME".into(), root.as_os_str().to_owned())].into());
+        let mut config = Config::default();
+        config.paths.game_dir = folder.clone();
+        env.populate(&mut config).unwrap();
+        assert_eq!(config.paths.game_dir, env.resolved(&folder).unwrap());
+        assert_eq!(
+            config.linux.game_file,
+            env.resolved(&bin.join("Other.exe")).unwrap()
+        );
+        // A saved choice inside the package is preserved on load.
+        env.populate(&mut config).unwrap();
+        assert_eq!(
+            config.linux.game_file,
+            env.resolved(&bin.join("Other.exe")).unwrap()
+        );
+
+        let legacy = root.join("Legacy");
+        std::fs::create_dir_all(legacy.join("game")).unwrap();
+        std::fs::write(legacy.join("game").join(GAME_EXE), b"").unwrap();
+        let mut config = Config::default();
+        config.paths.game_dir = legacy.clone();
+        env.populate(&mut config).unwrap();
+        assert_eq!(
+            config.paths.game_dir,
+            env.resolved(&legacy.join("game")).unwrap()
+        );
+        assert!(config.linux.game_file.as_os_str().is_empty());
+    }
+
+    #[test]
     fn check_path_validates_wine_proton_fsr_and_empty_values() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -481,7 +597,7 @@ mod tests {
         let err = check_path("larpExe", Path::new(""))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Check the VODKA core"), "{err}");
+        assert!(err.contains("Check the KOELSCH core"), "{err}");
 
         check_path("wine", &wine_bin).unwrap();
         let err = check_path("wine", &fsr_dir).unwrap_err().to_string();
@@ -521,7 +637,7 @@ pub(crate) fn check_path(key: &str, path: &Path) -> Result<()> {
         "larpExe" => {
             ensure!(
                 !path.as_os_str().is_empty(),
-                "Check the VODKA core in Settings → Launcher → Folders."
+                "Check the KOELSCH core in Settings → Launcher → Folders."
             );
             super::validate_runtime(path)?;
         }

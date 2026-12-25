@@ -8,10 +8,10 @@ fn fixture(root: &Path) -> Config {
     fs::create_dir_all(&game).unwrap();
     fs::create_dir_all(root.join("shader-replace")).unwrap();
     fs::write(game.join(GAME_EXE), "").unwrap();
-    fs::write(root.join("vodka.exe"), "").unwrap();
+    fs::write(root.join("koelsch.exe"), "").unwrap();
     Config {
         paths: config::Paths {
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("koelsch.exe"),
             game_dir: game,
             cache_dir: root.join("warm cache"),
             data_dir: root.join("profile"),
@@ -40,6 +40,9 @@ fn basic() -> Env {
     Env::from([
         ("LARP_LOG", "info"),
         ("NO_COLOR", "1"),
+        ("KOELSCH_CACHE_DIR", "@/warm cache"),
+        ("KOELSCH_DATA_DIR", "@/profile"),
+        ("KOELSCH_GAME_DIR", "@/game $ 雪"),
         ("LARP_CACHE_DIR", "@/warm cache"),
         ("LARP_DATA_DIR", "@/profile"),
         ("LARP_GAME_DIR", "@/game $ 雪"),
@@ -72,7 +75,7 @@ fn play() -> Env {
 }
 
 fn assert_command(child: &Command, root: &Path, args: &[&str], env: Env) {
-    assert_eq!(child.get_program(), root.join("vodka.exe").as_os_str());
+    assert_eq!(child.get_program(), root.join("koelsch.exe").as_os_str());
     assert_eq!(child.get_current_dir(), Some(root));
     assert_eq!(
         child
@@ -130,14 +133,20 @@ fn default_play_command() {
 fn steadier_sound_preserves_environment_overrides() {
     isolated(
         |child, _| {
-            child.env("larp_audio_buffer_ms", "200").env("LARP_AUDIO_MMCSS", "0");
+            child
+                .env("larp_audio_buffer_ms", "200")
+                .env("LARP_AUDIO_MMCSS", "0");
         },
         |root| {
             let mut config = fixture(root);
             config.launch.steadier_sound = true;
             let child = action(&config, root, Kind::Play, false);
             for key in ["LARP_AUDIO_BUFFER_MS", "LARP_AUDIO_MMCSS"] {
-                assert!(!child.get_envs().any(|(name, _)| name.eq_ignore_ascii_case(key)));
+                assert!(
+                    !child
+                        .get_envs()
+                        .any(|(name, _)| name.eq_ignore_ascii_case(key))
+                );
             }
         },
     );
@@ -410,7 +419,14 @@ fn only_an_unsupported_failed_preparation_can_fall_back_and_never_balanced() {
     let runner = Runner::default();
     let decide = |kind, mode, code, line: &str| {
         let mut diagnostics = Diagnostics::default();
-        diagnostics.observe(kind, &Line { source: "stderr", text: String::from(line) }, line);
+        diagnostics.observe(
+            kind,
+            &Line {
+                source: "stderr",
+                text: String::from(line),
+            },
+            line,
+        );
         let report = RunReport {
             exit: ExitStatus::from_raw(code),
             pid: 0,
@@ -423,14 +439,32 @@ fn only_an_unsupported_failed_preparation_can_fall_back_and_never_balanced() {
     };
     let console = "error: unexpected argument '--console' found";
     for mode in ["fast", "balanced", "full"] {
-        let message = decide(Kind::Shaders, mode, 2, console).unwrap_err().to_string();
-        assert!(message.contains("older release") && message.contains("bundled vodka.exe"));
-        assert!(message.contains("Settings → Launcher → Folders → VODKA core"));
-        assert!(decide(Kind::Shaders, mode, 2, &format!("prepare-shaders: {console}")).is_err());
+        let message = decide(Kind::Shaders, mode, 2, console)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("older release") && message.contains("bundled koelsch.exe"));
+        assert!(message.contains("Settings → Launcher → Folders → KOELSCH core"));
+        assert!(
+            decide(
+                Kind::Shaders,
+                mode,
+                2,
+                &format!("prepare-shaders: {console}")
+            )
+            .is_err()
+        );
     }
     assert!(!decide(Kind::Play, "fast", 2, console).unwrap());
     assert!(!decide(Kind::Shaders, "fast", 0, console).unwrap());
-    assert!(!decide(Kind::Shaders, "fast", 2, "unexpected argument '--console-mode'").unwrap());
+    assert!(
+        !decide(
+            Kind::Shaders,
+            "fast",
+            2,
+            "unexpected argument '--console-mode'"
+        )
+        .unwrap()
+    );
     let unknown = "error: unrecognized subcommand 'prepare-shaders'";
     for mode in ["fast", "full"] {
         assert!(decide(Kind::Shaders, mode, 1, unknown).unwrap());
@@ -445,7 +479,7 @@ fn only_an_unsupported_failed_preparation_can_fall_back_and_never_balanced() {
         decide(Kind::Shaders, "balanced", 1, unsupported)
             .unwrap_err()
             .to_string(),
-        "Balanced requires a newer VODKA core. Update or choose Fast or Full."
+        "Balanced requires a newer KOELSCH core. Update or choose Fast or Full."
     );
     runner.active.lock().unwrap().cancelled = true;
     for mode in ["fast", "full", "balanced"] {

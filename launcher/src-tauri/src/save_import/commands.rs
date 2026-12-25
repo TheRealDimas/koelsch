@@ -29,7 +29,9 @@ async fn change<T: Send + 'static>(
 }
 
 fn title(data_dir: &Path) -> Result<PathBuf> {
-    Ok(crate::config::data_dir(data_dir)?.join(TITLE))
+    let base = crate::config::data_dir(data_dir)?;
+    let id = crate::library::settings_title_id(&base);
+    Ok(base.join(id))
 }
 
 #[tauri::command]

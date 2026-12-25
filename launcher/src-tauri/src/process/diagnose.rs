@@ -23,10 +23,12 @@ pub(super) fn latest_crash_record(text: &str, pid: u32, started: u64) -> Option<
 pub(super) fn crash_record(text: &str, pid: u32, started: u64) -> Option<String> {
     let record = latest_crash_record(text, pid, started)?;
     let last = child_records(text, pid, started).next()?;
-    Some(match last.lines().find(|line| crash_reporter_breakpoint(line)) {
-        Some(reporter) if last != record => format!("{record}\n{reporter}"),
-        _ => record.to_owned(),
-    })
+    Some(
+        match last.lines().find(|line| crash_reporter_breakpoint(line)) {
+            Some(reporter) if last != record => format!("{record}\n{reporter}"),
+            _ => record.to_owned(),
+        },
+    )
 }
 
 /// This child's records, newest first.
@@ -56,21 +58,43 @@ fn crash_file(report: &RunReport, root: &Path, data_dir: &Path) -> String {
         .into_iter()
         .filter(|dir| !dir.as_os_str().is_empty())
         .find_map(|dir| {
-            let mut file = File::open(dir.join("7952987A").join("crashes.log")).ok()?;
-            let start = file.metadata().ok()?.len().saturating_sub(64 * 1024);
-            file.seek(SeekFrom::Start(start)).ok()?;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).ok()?;
-            crash_record(&String::from_utf8_lossy(&bytes), report.pid, report.started)
+            let active = crate::library::settings_title_id(dir);
+            for path in [
+                dir.join(&active).join("crashes.log"),
+                dir.join("7952987A").join("crashes.log"),
+                dir.join("crashes.log"),
+            ] {
+                let Ok(mut file) = File::open(path) else {
+                    continue;
+                };
+                let start = file.metadata().ok()?.len().saturating_sub(64 * 1024);
+                file.seek(SeekFrom::Start(start)).ok()?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).ok()?;
+                if let Some(record) =
+                    crash_record(&String::from_utf8_lossy(&bytes), report.pid, report.started)
+                {
+                    return Some(record);
+                }
+            }
+            None
         })
         .unwrap_or_default()
 }
 
-pub(super) fn crash_evidence(report: &RunReport, root: &Path, data_dir: &Path) -> (String, FaultStack) {
+pub(super) fn crash_evidence(
+    report: &RunReport,
+    root: &Path,
+    data_dir: &Path,
+) -> (String, FaultStack) {
     let diagnostics = &report.diagnostics;
     let mut tail = diagnostics.fault.join("\n");
     let stack = &diagnostics.stack;
-    let reporter = |text: &str| text.lines().find(|line| crash_reporter_breakpoint(line)).map(str::to_owned);
+    let reporter = |text: &str| {
+        text.lines()
+            .find(|line| crash_reporter_breakpoint(line))
+            .map(str::to_owned)
+    };
     // Stderr wins. A truncated stack can only be completed by the same
     // child's record, with the same fault header and the same frame prefix.
     // That record also has the half of a fault and its crash reporter that
@@ -164,7 +188,12 @@ pub(super) fn diagnose_exit(
     // Use the same rule for the Play card and the launcher log, before
     // falling back to generic access violation or paging file advice.
     let message = match &crash {
-        Some(card) if matches!(card.id, "rtss-dlss-fg" | "gpu-wait" | "gpu-waited" | "watchdog" | "nvidia-driver") => {
+        Some(card)
+            if matches!(
+                card.id,
+                "rtss-dlss-fg" | "gpu-wait" | "gpu-waited" | "watchdog" | "nvidia-driver"
+            ) =>
+        {
             card.message()
         }
         _ => diagnose_run(kind, code, diagnostics.panic.as_deref(), &tail),
@@ -172,7 +201,7 @@ pub(super) fn diagnose_exit(
     (message, startup, crash)
 }
 
-/// VODKA stopped on an internal error of its own (a Rust panic). Those also
+/// KOELSCH stopped on an internal error of its own (a Rust panic). Those also
 /// end with 0xC0000409 (a panic on a thread that cannot unwind) or exit code
 /// 101, which must not be reported as a VRAM, pagefile or GPU problem.
 pub(super) fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> String {
@@ -184,7 +213,7 @@ pub(super) fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> Stri
         at.push('…');
     }
     format!(
-        "{} stopped on an internal VODKA error{code}: {at}. Update VODKA to the latest version; if it still happens, report it on GitHub with your logs (System → Logs → Open Logs Folder).",
+        "{} stopped on an internal KOELSCH error{code}: {at}. Update KOELSCH to the latest version; if it still happens, report it on GitHub with your logs (System → Logs → Open Logs Folder).",
         kind.label()
     )
 }
@@ -210,7 +239,8 @@ pub(super) fn last_unhandled(lower: &str) -> Option<(u32, Option<(&str, u64)>)> 
     let code = u32::from_str_radix(reported.strip_prefix("0x")?, 16).ok()?;
     let site = location.split_whitespace().next().and_then(|token| {
         let (module, offset) = token.rsplit_once("+0x")?;
-        if token.len() > 120 || module.is_empty() || !offset.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if token.len() > 120 || module.is_empty() || !offset.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return None;
         }
         Some((module, u64::from_str_radix(offset, 16).ok()?))
@@ -235,7 +265,8 @@ pub(super) fn fault_site(lower: &str, code: u32) -> Option<(&str, u64)> {
 pub(super) fn primary_exception(exit: u32, lower: &str) -> Option<(u32, Option<(&str, u64)>)> {
     // A breakpoint that nothing reported may be any: the fault before it
     // explains only the crash reporter's.
-    let follows = exit == 0xC000_0409 || exit == BREAKPOINT && lower.lines().any(crash_reporter_breakpoint);
+    let follows =
+        exit == 0xC000_0409 || exit == BREAKPOINT && lower.lines().any(crash_reporter_breakpoint);
     if !follows {
         return None;
     }
@@ -296,7 +327,7 @@ pub(super) fn diagnose_run(
         && let Some(import) = loader_failure_header(crash_tail).and_then(trapped_import)
     {
         return format!(
-            "VODKA could not resolve the import {import} (0xC0000409). See launcher.log for details."
+            "KOELSCH could not resolve the import {import} (0xC0000409). See launcher.log for details."
         );
     }
     // d3d12x::host_gpu_failed exits with DEVICE_REMOVED even when the
@@ -432,7 +463,7 @@ pub(super) fn diagnose_run(
 }
 
 /// An unhandled C++ exception (0xE06D7363): thrown by the game or by a graphics
-/// component (driver, Streamline, frame generation). VODKA's crash line names
+/// component (driver, Streamline, frame generation). KOELSCH's crash line names
 /// what was thrown; it is shown, with a hint for the causes it points to.
 pub(super) fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
     let lower = crash_tail.to_ascii_lowercase();
@@ -526,16 +557,28 @@ mod primary_tests {
 
     #[test]
     fn primary_exception_reads_only_the_last_unhandled_header() {
-        let av = "larp: unhandled exception 0xc0000005 at nvwgf2umx.dll+0x460be7 (read 0x444: unmapped)";
-        let tail = format!("{av}\n  rax 0x0\n  #0  nvwgf2umx.dll+0x460be7\n  title said: x\ncrash reporter: done");
-        assert_eq!(last_unhandled(&tail), Some((0xc000_0005, Some(("nvwgf2umx.dll", 0x460be7)))));
-        assert_eq!(primary_exception(0xc000_0409, &tail), Some((0xc000_0005, Some(("nvwgf2umx.dll", 0x460be7)))));
+        let av =
+            "larp: unhandled exception 0xc0000005 at nvwgf2umx.dll+0x460be7 (read 0x444: unmapped)";
+        let tail = format!(
+            "{av}\n  rax 0x0\n  #0  nvwgf2umx.dll+0x460be7\n  title said: x\ncrash reporter: done"
+        );
+        assert_eq!(
+            last_unhandled(&tail),
+            Some((0xc000_0005, Some(("nvwgf2umx.dll", 0x460be7))))
+        );
+        assert_eq!(
+            primary_exception(0xc000_0409, &tail),
+            Some((0xc000_0005, Some(("nvwgf2umx.dll", 0x460be7))))
+        );
         assert_eq!(fault_site(&tail, 0xc000_0409), None);
-        assert_eq!(fault_site(&tail, 0xc000_0005), Some(("nvwgf2umx.dll", 0x460be7)));
+        assert_eq!(
+            fault_site(&tail, 0xc000_0005),
+            Some(("nvwgf2umx.dll", 0x460be7))
+        );
         // Only a fail-fast exit defers to an exception of another code.
         assert_eq!(primary_exception(0xc000_0005, &tail), None);
         assert_eq!(primary_exception(101, &tail), None);
-        let own = "unhandled exception 0xc0000409 at vodka.exe+0x10";
+        let own = "unhandled exception 0xc0000409 at koelsch.exe+0x10";
         assert_eq!(primary_exception(0xc000_0409, own), None);
         // First-chance and quoted headers are never the fault.
         for text in [
@@ -547,7 +590,10 @@ mod primary_tests {
         }
         // A site the header does not name stays unknown, the code does not.
         assert_eq!(
-            primary_exception(0xc000_0409, "unhandled exception 0xc0000005 at 0x7ff612340000"),
+            primary_exception(
+                0xc000_0409,
+                "unhandled exception 0xc0000005 at 0x7ff612340000"
+            ),
             Some((0xc000_0005, None))
         );
     }

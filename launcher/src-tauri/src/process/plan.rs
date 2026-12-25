@@ -2,6 +2,18 @@ use super::*;
 
 // Older runtimes accept these Full and Fast spellings too. Balanced needs
 // a newer runtime and must never silently run a different preparation mode.
+/// Maps the library prewarm worker choice to a thread count. `auto` leaves
+/// the runtime's memory-aware default in charge.
+pub(super) fn prewarm_jobs(workers: &str) -> Option<usize> {
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    match workers {
+        "gentle" => Some((logical / 4).clamp(1, 24)),
+        "quiet" => Some((logical * 3 / 8).clamp(1, 24)),
+        "fast" => Some(logical.clamp(1, 24)),
+        _ => None,
+    }
+}
+
 pub(super) fn prepare_args(mode: &str) -> &'static [&'static str] {
     match mode {
         "fast" => &[],
@@ -25,6 +37,9 @@ pub(super) fn append_action_args(
                 child.args(["--console", &config.launch.console]);
             }
             child.args(prepare_args(&config.launch.prepare_mode));
+            if let Some(jobs) = prewarm_jobs(&config.prewarm_workers) {
+                child.args(["--jobs", &jobs.to_string()]);
+            }
         }
         Kind::Profile => {
             child.arg("nvprofile");

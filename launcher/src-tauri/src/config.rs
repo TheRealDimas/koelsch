@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::{self, DEFAULT, SETTINGS};
 
+/// Reference executable name kept for compatibility. The library detects the
+/// executable from MicrosoftGame.Config or any other non-launcher .exe.
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
 pub const THEME_TOKENS: &[&str] = &[
     "bg",
@@ -36,7 +38,7 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub bindings: PathBuf,
     pub shader_replace: PathBuf,
-    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside vodka.exe.
+    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside koelsch.exe.
     pub mods_dir: PathBuf,
 }
 
@@ -55,7 +57,9 @@ mod ds_input {
     use super::PlayStationInput;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PlayStationInput, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PlayStationInput, D::Error> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct SavedInput {
@@ -71,7 +75,10 @@ mod ds_input {
         }))
     }
 
-    pub fn serialize<S: Serializer>(mode: &PlayStationInput, serializer: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(
+        mode: &PlayStationInput,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
         serializer.collect_map([("dsInput", mode)])
     }
 }
@@ -239,15 +246,42 @@ fn default_language() -> String {
 pub(crate) const CONSOLES: &[&str] = &["series-x", "series-s"];
 pub(crate) const DLSS_PRESETS: &[&str] = &["default", "M", "L", "K", "J", "E", "D", "C", "B", "A"];
 pub(crate) const DLSS_INT8_MODES: &[&str] = &[
-    "off", "auto-precision", "auto-performance", "m-int8", "m-perf", "l-int8", "l-perf",
+    "off",
+    "auto-precision",
+    "auto-performance",
+    "m-int8",
+    "m-perf",
+    "l-int8",
+    "l-perf",
 ];
 pub(crate) const PREPARE_MODES: &[&str] = &["full", "balanced", "fast"];
 pub(crate) const MIN_MEMORY_BUDGET_MB: u64 = 512;
 pub(crate) const MAX_BUDGET_MB: u64 = u64::MAX >> 20;
 pub(crate) const MAX_CACHE_GB: u64 = u64::MAX >> 30;
 
+/// Root folder for KOELSCH configuration, logs, data and cache.
+pub fn home_dir() -> Result<PathBuf> {
+    if let Some(home) = env::var_os("KOELSCH_HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| env::var_os("LARP_HOME").filter(|value| !value.is_empty()))
+    {
+        return Ok(PathBuf::from(home));
+    }
+    let base = env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".local").join("share"))
+        })
+        .context("Cannot find a user data folder; set KOELSCH_HOME")?;
+    Ok(base.join("KOELSCH"))
+}
+
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
-    "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ja", "ko",
+    "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ja",
+    "ko",
 ];
 
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
@@ -256,7 +290,8 @@ pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
 ];
 
 pub(crate) const TRIGGER_STRENGTHS: &[&str] = &["strong", "medium", "weak", "off"];
-pub(crate) const LIGHTBAR_MODES: &[&str] = &["dynamic", "off", "blue", "red", "amber", "magenta", "white"];
+pub(crate) const LIGHTBAR_MODES: &[&str] =
+    &["dynamic", "off", "blue", "red", "amber", "magenta", "white"];
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct SettingsProfile {
@@ -268,17 +303,27 @@ impl SettingsProfile {
     // Keep one representation per snapshot. Full fits the old launcher flag
     // exactly and Off is the default. Other choices stay in the settings map.
     pub(crate) fn store_overlay(&mut self) -> bool {
-        if self.settings.get("perf_overlay").is_some_and(|v| v == "off") {
+        if self
+            .settings
+            .get("perf_overlay")
+            .is_some_and(|v| v == "off")
+        {
             self.settings.remove("perf_overlay");
             self.launch.legacy_perf_overlay = None;
             return true;
         }
-        if self.settings.get("perf_overlay").is_some_and(|v| v == "full") {
+        if self
+            .settings
+            .get("perf_overlay")
+            .is_some_and(|v| v == "full")
+        {
             self.settings.remove("perf_overlay");
             self.launch.legacy_perf_overlay = Some(true);
             return true;
         }
-        if self.settings.contains_key("perf_overlay") || self.launch.legacy_perf_overlay == Some(false) {
+        if self.settings.contains_key("perf_overlay")
+            || self.launch.legacy_perf_overlay == Some(false)
+        {
             return self.launch.legacy_perf_overlay.take().is_some();
         }
         false
@@ -286,7 +331,11 @@ impl SettingsProfile {
 
     // Off is the default, and 0.9.0 refuses profiles carrying keys it does not know.
     pub(crate) fn store_defaults(&mut self) -> bool {
-        if self.settings.get("raw_reflections").is_some_and(|v| v == "off") {
+        if self
+            .settings
+            .get("raw_reflections")
+            .is_some_and(|v| v == "off")
+        {
             self.settings.remove("raw_reflections");
             return true;
         }
@@ -313,6 +362,20 @@ pub struct Config {
     pub language: String,
     #[serde(rename = "rememberWindowState")]
     pub remember_window_state: bool,
+    /// Game folders managed by the library.
+    pub library: Vec<crate::library::GameCopy>,
+    /// Folders scanned for games.
+    #[serde(rename = "libraryRoots", alias = "library_roots")]
+    pub library_roots: Vec<PathBuf>,
+    /// Prewarm level: `essential` (balanced) or `complete` (full).
+    #[serde(rename = "prewarmLevel", alias = "prewarm_level")]
+    pub prewarm_level: String,
+    /// Prepare shaders automatically before play when they are not ready.
+    #[serde(rename = "prewarmAuto", alias = "prewarm_auto")]
+    pub prewarm_auto: bool,
+    /// Prewarm worker intensity: `auto`, `gentle`, `quiet` or `fast`.
+    #[serde(rename = "prewarmWorkers", alias = "prewarm_workers")]
+    pub prewarm_workers: String,
 }
 
 impl Default for Config {
@@ -328,6 +391,11 @@ impl Default for Config {
             theme: Theme::default(),
             language: default_language(),
             remember_window_state: true,
+            library: Vec::new(),
+            library_roots: Vec::new(),
+            prewarm_level: "essential".into(),
+            prewarm_auto: true,
+            prewarm_workers: "auto".into(),
         }
     }
 }
@@ -343,9 +411,11 @@ impl Config {
     // switch can restore them. The texture cache has its own smaller range.
     pub(crate) fn normalize_memory_budgets(&mut self) -> bool {
         let mut changed = false;
-        for launch in std::iter::once(&mut self.launch)
-            .chain(self.profiles.values_mut().map(|profile| &mut profile.launch))
-        {
+        for launch in std::iter::once(&mut self.launch).chain(
+            self.profiles
+                .values_mut()
+                .map(|profile| &mut profile.launch),
+        ) {
             for budget in [&mut launch.stream_budget, &mut launch.card_budget] {
                 if budget.is_some_and(|mb| mb < MIN_MEMORY_BUDGET_MB) {
                     *budget = None;
@@ -372,7 +442,10 @@ impl Config {
             dirty |= profile.store_overlay();
         }
         if let Some(on) = self.launch.legacy_perf_overlay {
-            if on && let Err(error) = data_dir(&self.paths.data_dir).and_then(|dir| settings::migrate_overlay(&dir)) {
+            if on
+                && let Err(error) =
+                    data_dir(&self.paths.data_dir).and_then(|dir| settings::migrate_overlay(&dir))
+            {
                 // Keep the old input for retry if the data folder is unavailable.
                 eprintln!("Could not migrate the performance overlay: {error:#}");
                 return dirty;
@@ -395,7 +468,12 @@ impl Config {
         if customized {
             self.active_profile = (1..)
                 .map(|index| format!("Profile {index}"))
-                .find(|name| !self.profiles.keys().any(|key| key.eq_ignore_ascii_case(name)))
+                .find(|name| {
+                    !self
+                        .profiles
+                        .keys()
+                        .any(|key| key.eq_ignore_ascii_case(name))
+                })
                 .expect("a free profile name");
         }
         customized
@@ -599,7 +677,9 @@ impl Config {
                     );
                     dirty = true;
                 }
-                if (migrated || dirty) && let Err(error) = config.save(base) {
+                if (migrated || dirty)
+                    && let Err(error) = config.save(base)
+                {
                     eprintln!("Could not save repaired launcher config: {error:#}");
                 }
                 Ok(config)
@@ -607,7 +687,7 @@ impl Config {
             None => {
                 crate::platform::ready(base)?;
                 Ok(Self::initial(base))
-            },
+            }
         }
     }
 
@@ -619,7 +699,11 @@ impl Config {
         let saved = self;
         let mut bytes = serde_json::to_vec_pretty(saved)?;
         bytes.push(b'\n');
-        write_config(&base.join("launcher-config.json"), &bytes, backup_unreadable)
+        write_config(
+            &base.join("launcher-config.json"),
+            &bytes,
+            backup_unreadable,
+        )
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -661,6 +745,17 @@ impl Config {
         ensure!(
             PREPARE_MODES.contains(&options.prepare_mode.as_str()),
             "Choose a supported shader preparation mode"
+        );
+        ensure!(
+            matches!(self.prewarm_level.as_str(), "essential" | "complete"),
+            "Choose a supported prewarm level"
+        );
+        ensure!(
+            matches!(
+                self.prewarm_workers.as_str(),
+                "auto" | "gentle" | "quiet" | "fast"
+            ),
+            "Choose a supported prewarm worker intensity"
         );
         ensure!(
             matches!(options.subrender_workers, 0 | 5..=8),
@@ -724,10 +819,15 @@ fn read_existing(path: &Path) -> Result<Option<Vec<u8>>> {
     loop {
         match fs::read(path) {
             Ok(bytes) => return Ok(Some(bytes)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error)
-                if error.kind() == std::io::ErrorKind::PermissionDenied && retries > 0 =>
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
             {
+                return Ok(None);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && retries > 0 => {
                 retries -= 1;
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
@@ -745,7 +845,9 @@ fn write_config(
 ) -> Result<()> {
     let existing = read_existing(path)?;
     // Parseable settings with invalid values are repaired on load.
-    if let Some(original) = &existing && Config::parse_saved(original).is_err() {
+    if let Some(original) = &existing
+        && Config::parse_saved(original).is_err()
+    {
         backup(path, original)?;
     }
     let staged = settings::stage_write(path, bytes)?;
@@ -773,7 +875,13 @@ fn backup_unreadable(path: &Path, bytes: &[u8]) -> Result<()> {
             format!("launcher-config.json.bak.{index}")
         };
         let backup = path.with_file_name(name);
-        let context = || format!("Preserving unreadable {} as {}", path.display(), backup.display());
+        let context = || {
+            format!(
+                "Preserving unreadable {} as {}",
+                path.display(),
+                backup.display()
+            )
+        };
         let mut file = match fs::File::create_new(&backup) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -807,7 +915,9 @@ fn is_in_source_tree(path: &Path) -> bool {
     let temp = env::temp_dir().canonicalize().ok();
     let mut ancestors = path.ancestors();
     #[cfg(test)]
-    let mut ancestors = ancestors.by_ref().take_while(|dir| Some(*dir) != temp.as_deref());
+    let mut ancestors = ancestors
+        .by_ref()
+        .take_while(|dir| Some(*dir) != temp.as_deref());
     ancestors.any(|dir| dir.join(".larp-root").is_file())
 }
 
@@ -821,7 +931,7 @@ pub fn writable_dir(path: &Path) -> Result<PathBuf> {
     ensure!(resolved.is_dir(), "{} is a file", parent.display());
     ensure!(
         !is_in_source_tree(&resolved),
-        "Choose a folder outside the VODKA source tree"
+        "Choose a folder outside the KOELSCH source tree"
     );
     Ok(path)
 }
@@ -845,15 +955,15 @@ pub fn validate_runner_target(path: &Path) -> Result<()> {
 
 fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
     const LAUNCHER: &str =
-        "That is the launcher itself. Check the VODKA core in Settings → Launcher → Folders.";
+        "That is the launcher itself. Check the KOELSCH core in Settings → Launcher → Folders.";
     for candidate in std::iter::once(path).chain(resolved) {
         if let Some(name) = candidate.file_name() {
             ensure!(
                 !name.eq_ignore_ascii_case(GAME_EXE),
-                "Check the VODKA core in Settings → Launcher → Folders."
+                "Check the KOELSCH core in Settings → Launcher → Folders."
             );
             ensure!(
-                !name.eq_ignore_ascii_case("vodka-launcher.exe")
+                !name.eq_ignore_ascii_case("koelsch-launcher.exe")
                     && !name.eq_ignore_ascii_case("larp-launcher.exe"),
                 LAUNCHER
             );
@@ -871,8 +981,8 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
     match key {
         "gameDir" => {
             ensure!(
-                absolute(path)?.join(GAME_EXE).is_file(),
-                "Select the folder containing {GAME_EXE}"
+                crate::library::has_game(&absolute(path)?),
+                "Select a folder containing a supported game executable (for example {GAME_EXE})"
             );
         }
         "larpExe" => {
@@ -881,7 +991,7 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Check the VODKA core in Settings → Launcher → Folders."
+                "Check the KOELSCH core in Settings → Launcher → Folders."
             );
             validate_runner_target(path)?;
         }
@@ -919,40 +1029,43 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(windows,test))]
+#[cfg(any(windows, test))]
 pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
     migrate_core_for_build(paths, beside, env!("VODKA_BUILD_ID"))
 }
 
-#[cfg(any(windows,test))]
+#[cfg(any(windows, test))]
 fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str) -> bool {
     // A release must not persist an unverified replacement before the UI can
     // present the choice. Local dev builds have no comparable release stamp.
     let replacement = |path: &Path| {
         validate_path("larpExe", path).is_ok()
-            && (build == "dev" || crate::updater::installed_build_id(path).as_deref() == Some(build))
+            && (build == "dev"
+                || crate::updater::installed_build_id(path).as_deref() == Some(build))
     };
     let is_legacy_name = paths
         .larp_exe
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
-    if is_legacy_name
-        && let Some(parent) = paths.larp_exe.parent()
-    {
-        let sibling = parent.join("vodka.exe");
-        if replacement(&sibling) {
-            paths.larp_exe = sibling;
-            return true;
+    if is_legacy_name && let Some(parent) = paths.larp_exe.parent() {
+        for name in ["koelsch.exe", "vodka.exe"] {
+            let sibling = parent.join(name);
+            if replacement(&sibling) {
+                paths.larp_exe = sibling;
+                return true;
+            }
         }
     }
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
-        if replacement(&beside_vodka) {
-            paths.larp_exe = beside_vodka;
-            return true;
+        for name in ["koelsch.exe", "vodka.exe"] {
+            let beside = dir.join(name);
+            if replacement(&beside) {
+                paths.larp_exe = beside;
+                return true;
+            }
         }
     }
     false
@@ -1001,7 +1114,8 @@ mod tests {
 
     #[test]
     fn auto_runtimes_defaults_on_and_round_trips_without_forking_default() {
-        let mut config: Config = serde_json::from_str(r#"{"launch":{"autoMinimize":false}}"#).unwrap();
+        let mut config: Config =
+            serde_json::from_str(r#"{"launch":{"autoMinimize":false}}"#).unwrap();
         assert!(config.launch.auto_runtimes);
         config.launch.auto_runtimes = false;
         let saved = serde_json::to_value(&config).unwrap();
@@ -1015,12 +1129,12 @@ mod tests {
     fn runner_check_uses_both_selected_and_resolved_names() {
         let alias = Path::new("custom-runner.exe");
         let game = Path::new(GAME_EXE);
-        let launcher = Path::new("VODKA-Launcher.exe");
+        let launcher = Path::new("KOELSCH-Launcher.exe");
         assert!(check_runner_names(alias, Some(game)).is_err());
         assert!(check_runner_names(game, Some(alias)).is_err());
         assert!(check_runner_names(alias, Some(launcher)).is_err());
         assert!(check_runner_names(launcher, None).is_err());
-        assert!(check_runner_names(alias, Some(Path::new("vodka.exe"))).is_ok());
+        assert!(check_runner_names(alias, Some(Path::new("koelsch.exe"))).is_ok());
     }
 
     #[test]
@@ -1032,7 +1146,10 @@ mod tests {
             (r#"{"launch":{"dsPreferNative":false}}"#, Auto),
             (r#"{"launch":{"dsPreferNative":true}}"#, Native),
             (r#"{"launch":{"dsPreferNative":true,"dsInput":"sdl"}}"#, Sdl),
-            (r#"{"launch":{"dsInput":"auto","dsPreferNative":true}}"#, Auto),
+            (
+                r#"{"launch":{"dsInput":"auto","dsPreferNative":true}}"#,
+                Auto,
+            ),
         ] {
             let config: Config = serde_json::from_str(json).unwrap();
             assert_eq!(config.launch.ds_input, expected);
@@ -1054,7 +1171,8 @@ mod tests {
 
     #[test]
     fn old_configs_keep_full_preparation_and_modes_round_trip() {
-        let mut config: Config = serde_json::from_str(r#"{"launch": {"lazyPipelines": true}}"#).unwrap();
+        let mut config: Config =
+            serde_json::from_str(r#"{"launch": {"lazyPipelines": true}}"#).unwrap();
         assert_eq!(config.launch.prepare_mode, "full");
         for mode in ["fast", "balanced", "full"] {
             config.launch.prepare_mode = mode.into();
@@ -1076,7 +1194,8 @@ mod tests {
         let data = dir.path().join("data");
         let path = settings::path(&data);
         settings::atomic_write(&path, b"[picture]\nupscaler = dlss\n").unwrap();
-        let legacy = serde_json::json!({ "paths": { "dataDir": data }, "launch": { "vsync": true } });
+        let legacy =
+            serde_json::json!({ "paths": { "dataDir": data }, "launch": { "vsync": true } });
         fs::write(dir.path().join("launcher-config.json"), legacy.to_string()).unwrap();
 
         let loaded = Config::load(dir.path()).unwrap();
@@ -1094,12 +1213,20 @@ mod tests {
         let file = base.join("launcher-config.json");
         let data = base.join("data");
         for (launch, ini, expected) in [
-            (serde_json::json!({"mfgUnlocker":"local.dll"}), "", "Default"),
+            (
+                serde_json::json!({"mfgUnlocker":"local.dll"}),
+                "",
+                "Default",
+            ),
             (serde_json::json!({"mipBias":-0.5}), "", "Profile 1"),
             (serde_json::json!({}), "frame_warp = on\n", "Profile 1"),
         ] {
             settings::atomic_write(&settings::path(&data), ini.as_bytes()).unwrap();
-            fs::write(&file, serde_json::json!({"paths":{"dataDir":data},"launch":launch}).to_string()).unwrap();
+            fs::write(
+                &file,
+                serde_json::json!({"paths":{"dataDir":data},"launch":launch}).to_string(),
+            )
+            .unwrap();
             let loaded = Config::load(base).unwrap();
             assert_eq!(loaded.active_profile, expected);
             assert_eq!(Config::load(base).unwrap(), loaded);
@@ -1161,9 +1288,15 @@ mod tests {
         old.settings.insert("perf_overlay".into(), "simple".into());
         config.profiles.insert("New".into(), old);
         assert!(config.migrate_overlay());
-        assert_eq!(settings::load(&config.paths.data_dir).unwrap()["perf_overlay"], "full");
+        assert_eq!(
+            settings::load(&config.paths.data_dir).unwrap()["perf_overlay"],
+            "full"
+        );
         assert_eq!(config.launch.legacy_perf_overlay, None);
-        assert_eq!(config.profiles["Old"].launch.legacy_perf_overlay, Some(true));
+        assert_eq!(
+            config.profiles["Old"].launch.legacy_perf_overlay,
+            Some(true)
+        );
         assert!(!config.profiles["Old"].settings.contains_key("perf_overlay"));
         assert_eq!(config.profiles["New"].settings["perf_overlay"], "simple");
         assert_eq!(config.profiles["New"].launch.legacy_perf_overlay, None);
@@ -1172,7 +1305,10 @@ mod tests {
         let path = settings::path(&config.paths.data_dir);
         fs::write(&path, "perf_overlay = off ; manual\n").unwrap();
         assert!(config.migrate_overlay());
-        assert_eq!(fs::read_to_string(path).unwrap(), "perf_overlay = off ; manual\n");
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "perf_overlay = off ; manual\n"
+        );
     }
 
     #[test]
@@ -1186,7 +1322,11 @@ mod tests {
             "launch": { "console": "series-x" }
         });
         for prefix in ["\u{feff}", "\u{feff}\u{feff}"] {
-            fs::write(dir.path().join("launcher-config.json"), format!("{prefix}{json}")).unwrap();
+            fs::write(
+                dir.path().join("launcher-config.json"),
+                format!("{prefix}{json}"),
+            )
+            .unwrap();
             let loaded = Config::load(dir.path()).unwrap();
             assert_eq!(loaded.paths.data_dir, data);
             assert_eq!(loaded.language, "de");
@@ -1209,18 +1349,32 @@ mod tests {
     #[test]
     fn release_migration_never_persists_an_unverified_replacement() {
         let dir = tempfile::tempdir().unwrap();
-        let bundled = dir.path().join("vodka.exe");
+        let bundled = dir.path().join("koelsch.exe");
         let current = "926b76cb0a93-20261215054955";
         for name in ["missing.exe", "larp.exe"] {
             let original = dir.path().join(name);
-            let mut paths = Paths { larp_exe: original.clone(), ..Paths::default() };
-            for bytes in ["unstamped", "MZ\0VODKA-BUILD-ID:88d765f72692-20261211220843;"] {
+            let mut paths = Paths {
+                larp_exe: original.clone(),
+                ..Paths::default()
+            };
+            for bytes in [
+                "unstamped",
+                "MZ\0VODKA-BUILD-ID:88d765f72692-20261211220843;",
+            ] {
                 fs::write(&bundled, bytes).unwrap();
-                assert!(!migrate_core_for_build(&mut paths, Some(dir.path()), current));
+                assert!(!migrate_core_for_build(
+                    &mut paths,
+                    Some(dir.path()),
+                    current
+                ));
                 assert_eq!(paths.larp_exe, original);
             }
             fs::write(&bundled, format!("MZ\0VODKA-BUILD-ID:{current};")).unwrap();
-            assert!(migrate_core_for_build(&mut paths, Some(dir.path()), current));
+            assert!(migrate_core_for_build(
+                &mut paths,
+                Some(dir.path()),
+                current
+            ));
             assert_eq!(paths.larp_exe, bundled);
         }
     }
@@ -1306,9 +1460,13 @@ mod tests {
     fn migrates_legacy_larp_exe_to_vodka_exe() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = dir.path().join("larp.exe");
-        let vodka = dir.path().join("vodka.exe");
+        let vodka = dir.path().join("koelsch.exe");
         fs::write(&legacy, b"old").unwrap();
-        fs::write(&vodka, format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID"))).unwrap();
+        fs::write(
+            &vodka,
+            format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID")),
+        )
+        .unwrap();
         let mut paths = Paths {
             larp_exe: legacy,
             ..Paths::default()
@@ -1355,7 +1513,10 @@ mod tests {
         let mut config = Config::default();
         config.save(dir.path()).unwrap();
         assert_eq!(fs::read(&backup).unwrap(), corrupt);
-        assert_eq!(Config::read_saved(dir.path()).unwrap(), Some(config.clone()));
+        assert_eq!(
+            Config::read_saved(dir.path()).unwrap(),
+            Some(config.clone())
+        );
 
         // The repaired file is parseable now: later saves add no backups
         // and never touch the preserved copy.
@@ -1433,7 +1594,10 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("changed while saving"));
         assert_eq!(fs::read(path).unwrap(), edited);
-        assert_eq!(fs::read(dir.path().join("launcher-config.json.bak")).unwrap(), b"{");
+        assert_eq!(
+            fs::read(dir.path().join("launcher-config.json.bak")).unwrap(),
+            b"{"
+        );
     }
 
     #[cfg(windows)]
@@ -1452,7 +1616,10 @@ mod tests {
             None,
             "a file is not a folder"
         );
-        assert_eq!(crate::platform::existing_subdir(install.path(), "missing"), None);
+        assert_eq!(
+            crate::platform::existing_subdir(install.path(), "missing"),
+            None
+        );
         assert_eq!(
             crate::platform::existing_subdir(Path::new(""), "src"),
             None,

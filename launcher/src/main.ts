@@ -27,6 +27,7 @@ import {
   updateShaderDrawer,
 } from './pages/play'
 import { refreshSaveSources } from './pages/saves'
+import { initLibraryRuntime, prewarmUsesActiveCopy } from './library'
 import {
   selectSettingsSection,
   drawSettingsTabContent,
@@ -59,7 +60,7 @@ import { applyConsoleProfile, applyPreset, smartFrameGeneration } from './graphi
 import { clearTrimUndo } from './vram-fit'
 import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
 import { el, formatTimestamp, shaderFolderIssue } from './render'
-import { beginPreparation, finishPreparation } from './preparation'
+import { beginPreparation, finishPreparation, preparationPending } from './preparation'
 import { applyUiScale, writeUiScale } from './scale'
 import {
   app,
@@ -533,7 +534,8 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   if (state.tab === 'Mods' && wasActive !== state.process.active) renderPane()
   if (state.process.active && !wasActive) {
     resetLiveMetrics(state.process.kind)
-    if (state.process.kind === 'shaders') beginPreparation()
+    // A library prewarm of another copy must not mark the active copy ready.
+    if (state.process.kind === 'shaders' && prewarmUsesActiveCopy() && !preparationPending()) beginPreparation()
   }
   const autoPlay = wasActive && !state.process.active && state.process.kind === 'shaders' && finishPreparation()
   // After finishPreparation, so the page sees whether shaders are now ready.
@@ -558,12 +560,13 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   }
   if (state.firstRunPending && wasActive !== state.process.active) firstRunProcessChanged()
   updateChrome()
-  if (autoPlay) void launchProcess('play')
+  if (autoPlay) void launchProcess('play', false, true)
 }
 
 async function main(): Promise<void> {
   // Start Dawn splash as soon as the window paints while bootstrap runs underneath.
   startBootSplash()
+  if (typeof initLibraryRuntime === 'function') void initLibraryRuntime()
   // Quick play can already be running or finishing as the UI opens.
   const deliverStartupStatus = await listenForProcessStatus(handleProcessStatus)
   state.boot = await invoke<Bootstrap>('bootstrap')

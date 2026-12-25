@@ -289,7 +289,9 @@ mod tests {
         config.launch.console = "series-x".into();
         for (width, height, clamped) in [(3840, 1600, "3440x1440"), (5120, 2160, "3840x2160")] {
             (hw.display_width, hw.display_height) = (Some(width), Some(height));
-            for (ultrawide, output) in [(true, format!("{width}x{height}")), (false, clamped.into())] {
+            for (ultrawide, output) in
+                [(true, format!("{width}x{height}")), (false, clamped.into())]
+            {
                 config.launch.ultrawide = ultrawide;
                 config.launch.resolution = "default".into();
                 let auto = evaluate_config_fit(&hw, &config, &Values::new());

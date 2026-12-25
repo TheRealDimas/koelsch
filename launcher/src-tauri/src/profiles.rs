@@ -118,7 +118,11 @@ fn launch_hint(key: &str, default: &Value) -> String {
         "dsLightbar" => choices(LIGHTBAR_MODES),
         "subrenderWorkers" => "0, 5, 6, 7, 8".into(),
         "streamBudget" | "cardBudget" => {
-            format!("{}–{}, null", config::MIN_MEMORY_BUDGET_MB, config::MAX_BUDGET_MB)
+            format!(
+                "{}–{}, null",
+                config::MIN_MEMORY_BUDGET_MB,
+                config::MAX_BUDGET_MB
+            )
         }
         "keptMipsMb" => {
             format!("1–{}, null", config::MAX_BUDGET_MB)
@@ -429,7 +433,10 @@ pub(crate) fn edit(base: &Path, mut config: Config, action: Action) -> Result<(C
     };
     if let Some(mut selected) = selected {
         if selected.launch.legacy_perf_overlay.take() == Some(true) {
-            selected.settings.entry("perf_overlay".into()).or_insert_with(|| "full".into());
+            selected
+                .settings
+                .entry("perf_overlay".into())
+                .or_insert_with(|| "full".into());
         }
         // Even a stale local snapshot cannot change or clear machine-local
         // paths, DLC ownership, language, mod, window or crash-diag choices.
@@ -553,7 +560,11 @@ mod tests {
         let mut config = Config::default();
         config.paths.data_dir = base.join("data");
         let path = base.join("Legacy.json");
-        fs::write(&path, r#"{"launch":{"perfOverlay":true},"settings":{"panel_key":"f8"}}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"launch":{"perfOverlay":true},"settings":{"panel_key":"f8"}}"#,
+        )
+        .unwrap();
         let (config, values) = edit(base, config, Action::Import(path.clone())).unwrap();
         assert_eq!(values["perf_overlay"], "full");
         assert_eq!(config.launch.legacy_perf_overlay, None);
@@ -580,9 +591,14 @@ mod tests {
             let mut config = Config::default();
             config.paths.data_dir = base.join("data");
             let path = base.join("Legacy.json");
-            fs::write(&path, serde_json::json!({
-                "launch": {}, "settings": {"panel_key": key}
-            }).to_string()).unwrap();
+            fs::write(
+                &path,
+                serde_json::json!({
+                    "launch": {}, "settings": {"panel_key": key}
+                })
+                .to_string(),
+            )
+            .unwrap();
             let (config, values) = edit(base, config, Action::Import(path)).unwrap();
             assert_eq!(values["panel_key"], key);
             let (config, _) = edit(base, config, Action::Select("Default".into())).unwrap();
@@ -644,9 +660,17 @@ mod tests {
         let applied = fs::read(settings::path(&dir)).unwrap();
 
         let invalid = base.join("Invalid.json");
-        fs::write(&invalid, r#"{"name":"Invalid","launch":{},"settings":{"frame_rate":"invalid"}}"#).unwrap();
+        fs::write(
+            &invalid,
+            r#"{"name":"Invalid","launch":{},"settings":{"frame_rate":"invalid"}}"#,
+        )
+        .unwrap();
         let missing = base.join("missing.json");
-        for action in [Action::Import(invalid), Action::Import(missing), Action::Select("Nobody".into())] {
+        for action in [
+            Action::Import(invalid),
+            Action::Import(missing),
+            Action::Select("Nobody".into()),
+        ] {
             assert!(edit(base, config.clone(), action).is_err());
             assert_eq!(Config::load(base).unwrap().active_profile, "Mine");
             assert_eq!(fs::read(settings::path(&dir)).unwrap(), applied);
@@ -933,7 +957,11 @@ mod tests {
         assert_eq!(config.launch.game_language, "fr-FR");
         assert!(config.launch.steadier_sound);
         assert!(!config.launch.auto_runtimes && !config.launch.gpu_crash_auto);
-        assert!(config.launch.disable_native_mods && !config.launch.auto_minimize && config.launch.gpu_crash_diagnostics);
+        assert!(
+            config.launch.disable_native_mods
+                && !config.launch.auto_minimize
+                && config.launch.gpu_crash_diagnostics
+        );
         assert!(
             config.profiles["Mine"]
                 .launch
@@ -954,7 +982,11 @@ mod tests {
         assert_eq!(config.launch.game_language, "fr-FR");
         assert!(config.launch.steadier_sound);
         assert!(!config.launch.auto_runtimes && !config.launch.gpu_crash_auto);
-        assert!(config.launch.disable_native_mods && !config.launch.auto_minimize && config.launch.gpu_crash_diagnostics);
+        assert!(
+            config.launch.disable_native_mods
+                && !config.launch.auto_minimize
+                && config.launch.gpu_crash_diagnostics
+        );
         assert_eq!(Config::load(base).unwrap().active_profile, "Default");
         let (config, _) = edit(base, config, Action::Select("Mine (2)".into())).unwrap();
         let (config, _) = edit(base, config, Action::Select("Default".into())).unwrap();
@@ -1062,7 +1094,10 @@ mod tests {
                 "profiles":{"Old":{"launch":{"cardBudget":511,"streamBudget":16,"keptMipsMb":1},"settings":{}}}}"#,
         ).unwrap();
         let loaded = Config::load(base).unwrap();
-        assert_eq!(Config::read_saved(base).unwrap().unwrap(), stored(loaded.clone()));
+        assert_eq!(
+            Config::read_saved(base).unwrap().unwrap(),
+            stored(loaded.clone())
+        );
         let (old, _) = edit(base, loaded, Action::Select("Old".into())).unwrap();
         assert_eq!(old.launch.card_budget, None);
         assert_eq!(old.launch.stream_budget, None);
@@ -1080,11 +1115,17 @@ mod tests {
         fs::write(
             &path,
             r#"{"launch":{"cardBudget":512,"streamBudget":512,"keptMipsMb":1},"settings":{}}"#,
-        ).unwrap();
+        )
+        .unwrap();
         let mut config = Config::default();
         config.active_profile = "Mine".into();
         config.launch.card_budget = Some(8);
-        config.profiles.entry("Old".into()).or_default().launch.stream_budget = Some(511);
+        config
+            .profiles
+            .entry("Old".into())
+            .or_default()
+            .launch
+            .stream_budget = Some(511);
         let (config, _) = edit(base, config, Action::Import(path)).unwrap();
         assert_eq!(config.launch.card_budget, Some(512));
         assert_eq!(config.launch.stream_budget, Some(512));
@@ -1343,7 +1384,11 @@ mod tests {
         // Switching away stores the inactive profile without raw_reflections = off.
         let (config, _) = edit(base, config, Action::Create("OffProfile".into())).unwrap();
         let (config, _) = edit(base, config, Action::Select("Default".into())).unwrap();
-        assert!(!config.profiles["OffProfile"].settings.contains_key("raw_reflections"));
+        assert!(
+            !config.profiles["OffProfile"]
+                .settings
+                .contains_key("raw_reflections")
+        );
 
         // Leaving Default when only raw_reflections = off is present does not fork Profile 1.
         settings::atomic_write(&ini, b"[picture]\nraw_reflections = off\n").unwrap();
@@ -1359,7 +1404,10 @@ mod tests {
             serde_json::from_slice(&fs::read(&on_path).unwrap()).unwrap();
         assert_eq!(on_json["settings"]["raw_reflections"], "on");
         let (config, values) = edit(base, config, Action::Select("OffProfile".into())).unwrap();
-        assert_eq!(config.profiles["OnProfile"].settings["raw_reflections"], "on");
+        assert_eq!(
+            config.profiles["OnProfile"].settings["raw_reflections"],
+            "on"
+        );
         assert!(!values.contains_key("raw_reflections"));
 
         // Existing saved inactive profiles with raw_reflections = off are cleaned on Config::load.
@@ -1371,7 +1419,11 @@ mod tests {
         )
         .unwrap();
         let loaded = Config::load(&saved_dir).unwrap();
-        assert!(!loaded.profiles["Clean"].settings.contains_key("raw_reflections"));
+        assert!(
+            !loaded.profiles["Clean"]
+                .settings
+                .contains_key("raw_reflections")
+        );
         assert_eq!(loaded.profiles["Clean"].settings["frame_rate"], "60");
         assert_eq!(loaded.profiles["Keep"].settings["raw_reflections"], "on");
     }

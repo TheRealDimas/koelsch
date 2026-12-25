@@ -18,7 +18,8 @@
 //! nvprofile.rs and NVIDIA's public `nvapi.h` / `nvapi_interface.h`.
 
 use crate::pcsetup::dxr::{
-    AppProfile, DXR_SETTING, Drs, DrsStore, DrsWrite, DxrBackup, Guard, Metadata, SettingRead, Stage, TierQuery,
+    AppProfile, DXR_SETTING, Drs, DrsStore, DrsWrite, DxrBackup, Guard, Metadata, SettingRead,
+    Stage, TierQuery,
 };
 use std::ffi::{CString, c_void};
 use std::path::{Path, PathBuf};
@@ -26,12 +27,22 @@ use std::sync::Mutex;
 
 pub(crate) fn query_tier(luid: Option<(u32, i32)>, agility: Option<&Path>) -> TierQuery {
     use windows::Win32::Foundation::LUID;
-    use windows::Win32::Graphics::Direct3D12::{D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS5};
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, IDXGIAdapter1, IDXGIFactory4};
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS5,
+    };
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, IDXGIAdapter1, IDXGIFactory4,
+    };
 
-    let failed = |stage, error: windows::core::Error| TierQuery::Failed { stage, hresult: error.code().0 };
+    let failed = |stage, error: windows::core::Error| TierQuery::Failed {
+        stage,
+        hresult: error.code().0,
+    };
     let Some((low, high)) = luid else {
-        return TierQuery::Failed { stage: Stage::Adapter, hresult: DXGI_ERROR_NOT_FOUND.0 };
+        return TierQuery::Failed {
+            stage: Stage::Adapter,
+            hresult: DXGI_ERROR_NOT_FOUND.0,
+        };
     };
     // SAFETY: DXGI and D3D12 own every object; the feature structure is
     // zeroed, typed and passed with its own size, and read only on success.
@@ -40,7 +51,10 @@ pub(crate) fn query_tier(luid: Option<(u32, i32)>, agility: Option<&Path>) -> Ti
             Ok(factory) => factory,
             Err(error) => return failed(Stage::Adapter, error),
         };
-        let adapter = match factory.EnumAdapterByLuid::<IDXGIAdapter1>(LUID { LowPart: low, HighPart: high }) {
+        let adapter = match factory.EnumAdapterByLuid::<IDXGIAdapter1>(LUID {
+            LowPart: low,
+            HighPart: high,
+        }) {
             Ok(adapter) => adapter,
             Err(error) => return failed(Stage::Adapter, error),
         };
@@ -158,13 +172,15 @@ struct Api {
     destroy_session: unsafe extern "C" fn(Handle) -> i32,
     load_settings: unsafe extern "C" fn(Handle) -> i32,
     save_settings: unsafe extern "C" fn(Handle) -> i32,
-    find_application_by_name: unsafe extern "C" fn(Handle, *mut u16, *mut Handle, *mut Application) -> i32,
+    find_application_by_name:
+        unsafe extern "C" fn(Handle, *mut u16, *mut Handle, *mut Application) -> i32,
     get_setting: unsafe extern "C" fn(Handle, Handle, u32, *mut Setting) -> i32,
     set_setting: unsafe extern "C" fn(Handle, Handle, *mut Setting) -> i32,
     get_profile_info: Option<unsafe extern "C" fn(Handle, Handle, *mut Profile) -> i32>,
     get_current_global_profile: Option<unsafe extern "C" fn(Handle, *mut Handle) -> i32>,
     delete_profile_setting: Option<unsafe extern "C" fn(Handle, Handle, u32) -> i32>,
-    enum_available_setting_values: Option<unsafe extern "C" fn(u32, *mut u32, *mut SettingValues) -> i32>,
+    enum_available_setting_values:
+        Option<unsafe extern "C" fn(u32, *mut u32, *mut SettingValues) -> i32>,
 }
 
 /// A failed step: the NVAPI call and its status.
@@ -180,7 +196,9 @@ const SYSTEM32_ONLY: u32 = 0x0000_0800;
 /// (and never unloaded) for the life of the process.
 fn api() -> Result<&'static Api, Failure> {
     static API: Mutex<Option<&'static Api>> = Mutex::new(None);
-    let mut slot = API.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slot = API
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(api) = *slot {
         return Ok(api);
     }
@@ -196,8 +214,9 @@ fn load() -> Result<Api, Failure> {
     use windows::core::w;
     // SAFETY: a constant library name, no file handle, and a search limited
     // to System32.
-    let module = unsafe { LoadLibraryExW(w!("nvapi64.dll"), None, LOAD_LIBRARY_FLAGS(SYSTEM32_ONLY)) }
-        .map_err(|_| ("nvapi64.dll", NO_IMPLEMENTATION))?;
+    let module =
+        unsafe { LoadLibraryExW(w!("nvapi64.dll"), None, LOAD_LIBRARY_FLAGS(SYSTEM32_ONLY)) }
+            .map_err(|_| ("nvapi64.dll", NO_IMPLEMENTATION))?;
     // SAFETY: the module just loaded.
     let api = unsafe { resolve(module) };
     if api.is_err() {
@@ -215,7 +234,8 @@ unsafe fn resolve(module: windows::Win32::Foundation::HMODULE) -> Result<Api, Fa
     // SAFETY: NVIDIA's driver library and its one export, which maps a
     // function number to the function (or null), then NvAPI_Initialize.
     unsafe {
-        let query = GetProcAddress(module, s!("nvapi_QueryInterface")).ok_or(("nvapi_QueryInterface", NO_IMPLEMENTATION))?;
+        let query = GetProcAddress(module, s!("nvapi_QueryInterface"))
+            .ok_or(("nvapi_QueryInterface", NO_IMPLEMENTATION))?;
         let query: Query = std::mem::transmute(query);
         let find = |id: u32| {
             let f = query(id);
@@ -224,10 +244,14 @@ unsafe fn resolve(module: windows::Win32::Foundation::HMODULE) -> Result<Api, Fa
         let need = |id: u32, name: &'static str| find(id).ok_or((name, NO_IMPLEMENTATION));
         // Resolve every required function before initializing, so a failure
         // never leaves an initialized NVAPI behind an unloaded library.
-        let initialize: unsafe extern "C" fn() -> i32 = std::mem::transmute(need(INITIALIZE, "NvAPI_Initialize")?);
+        let initialize: unsafe extern "C" fn() -> i32 =
+            std::mem::transmute(need(INITIALIZE, "NvAPI_Initialize")?);
         let api = Api {
             create_session: std::mem::transmute(need(CREATE_SESSION, "NvAPI_DRS_CreateSession")?),
-            destroy_session: std::mem::transmute(need(DESTROY_SESSION, "NvAPI_DRS_DestroySession")?),
+            destroy_session: std::mem::transmute(need(
+                DESTROY_SESSION,
+                "NvAPI_DRS_DestroySession",
+            )?),
             load_settings: std::mem::transmute(need(LOAD_SETTINGS, "NvAPI_DRS_LoadSettings")?),
             save_settings: std::mem::transmute(need(SAVE_SETTINGS, "NvAPI_DRS_SaveSettings")?),
             find_application_by_name: std::mem::transmute(need(
@@ -237,9 +261,11 @@ unsafe fn resolve(module: windows::Win32::Foundation::HMODULE) -> Result<Api, Fa
             get_setting: std::mem::transmute(need(GET_SETTING, "NvAPI_DRS_GetSetting")?),
             set_setting: std::mem::transmute(need(SET_SETTING, "NvAPI_DRS_SetSetting")?),
             get_profile_info: find(GET_PROFILE_INFO).map(|f| std::mem::transmute(f)),
-            get_current_global_profile: find(GET_CURRENT_GLOBAL_PROFILE).map(|f| std::mem::transmute(f)),
+            get_current_global_profile: find(GET_CURRENT_GLOBAL_PROFILE)
+                .map(|f| std::mem::transmute(f)),
             delete_profile_setting: find(DELETE_PROFILE_SETTING).map(|f| std::mem::transmute(f)),
-            enum_available_setting_values: find(ENUM_AVAILABLE_SETTING_VALUES).map(|f| std::mem::transmute(f)),
+            enum_available_setting_values: find(ENUM_AVAILABLE_SETTING_VALUES)
+                .map(|f| std::mem::transmute(f)),
         };
         match initialize() {
             0 => Ok(api),
@@ -261,7 +287,11 @@ impl Drop for Session<'_> {
 }
 
 fn ok(status: i32, call: &'static str) -> Result<(), Failure> {
-    if status == 0 { Ok(()) } else { Err((call, status)) }
+    if status == 0 {
+        Ok(())
+    } else {
+        Err((call, status))
+    }
 }
 
 impl<'a> Session<'a> {
@@ -269,22 +299,34 @@ impl<'a> Session<'a> {
     fn open(api: &'a Api) -> Result<Self, Failure> {
         let mut handle: Handle = std::ptr::null_mut();
         // SAFETY: an out pointer for the session handle.
-        ok(unsafe { (api.create_session)(&mut handle) }, "NvAPI_DRS_CreateSession")?;
+        ok(
+            unsafe { (api.create_session)(&mut handle) },
+            "NvAPI_DRS_CreateSession",
+        )?;
         let session = Session { api, handle };
         // SAFETY: the session.
-        ok(unsafe { (api.load_settings)(session.handle) }, "NvAPI_DRS_LoadSettings")?;
+        ok(
+            unsafe { (api.load_settings)(session.handle) },
+            "NvAPI_DRS_LoadSettings",
+        )?;
         Ok(session)
     }
 
     /// The profile the driver applies to `exe`, with its application record.
     fn find(&self, exe: &Path) -> Result<Option<(Handle, Box<Application>)>, Failure> {
-        let mut name = text(&exe.to_string_lossy()).ok_or(("the runner path", NO_IMPLEMENTATION))?;
+        let mut name =
+            text(&exe.to_string_lossy()).ok_or(("the runner path", NO_IMPLEMENTATION))?;
         let mut profile: Handle = std::ptr::null_mut();
         let mut application = zeroed::<Application>();
         application.version = version::<Application>();
         // SAFETY: the session, a terminated NVAPI string and out pointers.
         let status = unsafe {
-            (self.api.find_application_by_name)(self.handle, name.as_mut_ptr(), &mut profile, &mut *application)
+            (self.api.find_application_by_name)(
+                self.handle,
+                name.as_mut_ptr(),
+                &mut profile,
+                &mut *application,
+            )
         };
         match status {
             0 => Ok(Some((profile, application))),
@@ -331,14 +373,19 @@ impl<'a> Session<'a> {
 
     fn save(&self) -> Result<(), Failure> {
         // SAFETY: the session.
-        ok(unsafe { (self.api.save_settings)(self.handle) }, "NvAPI_DRS_SaveSettings")
+        ok(
+            unsafe { (self.api.save_settings)(self.handle) },
+            "NvAPI_DRS_SaveSettings",
+        )
     }
 }
 
 fn text(value: &str) -> Option<Box<Text>> {
     let units: Vec<u16> = value.encode_utf16().collect();
     let mut out: Box<Text> = Box::new([0; 2048]);
-    out.get_mut(..units.len()).filter(|_| units.len() < 2048)?.copy_from_slice(&units);
+    out.get_mut(..units.len())
+        .filter(|_| units.len() < 2048)?
+        .copy_from_slice(&units);
     Some(out)
 }
 
@@ -350,7 +397,9 @@ fn from_text(value: &Text) -> String {
 /// Whether the driver's own description of the setting matches what the
 /// repair assumes: a DWORD with values 0 and 1 and default 1.
 fn metadata(api: &Api) -> Metadata {
-    let Some(enumerate) = api.enum_available_setting_values else { return Metadata::Unknown };
+    let Some(enumerate) = api.enum_available_setting_values else {
+        return Metadata::Unknown;
+    };
     let mut values = zeroed::<SettingValues>();
     values.version = version::<SettingValues>();
     let mut count = MAX_VALUES as u32;
@@ -374,7 +423,14 @@ fn metadata(api: &Api) -> Metadata {
 fn read_in(api: &Api, session: &Session, exe: &Path) -> (Drs, Option<Handle>) {
     let (profile, application) = match session.find(exe) {
         Ok(Some(found)) => found,
-        Ok(None) => return (Drs::NoProfile { global: session.global() }, None),
+        Ok(None) => {
+            return (
+                Drs::NoProfile {
+                    global: session.global(),
+                },
+                None,
+            );
+        }
         Err((call, status)) => return (Drs::Unavailable { call, status }, None),
     };
     let setting = match session.get(profile) {
@@ -439,9 +495,13 @@ fn guarded(
     let api = api().map_err(|(_, status)| DrsWrite::Failed(status))?;
     let session = Session::open(api).map_err(|(_, status)| DrsWrite::Failed(status))?;
     let (drs, profile) = read_in(api, &session, exe);
-    let Some(profile) = profile.filter(|_| guard(&drs)) else { return Err(DrsWrite::Changed) };
+    let Some(profile) = profile.filter(|_| guard(&drs)) else {
+        return Err(DrsWrite::Changed);
+    };
     change(api, &session, profile).map_err(|(_, status)| DrsWrite::Failed(status))?;
-    session.save().map_err(|(_, status)| DrsWrite::Failed(status))
+    session
+        .save()
+        .map_err(|(_, status)| DrsWrite::Failed(status))
 }
 
 /// Sets DXR on the runner's existing profile and saves once, if `guard`
@@ -454,7 +514,10 @@ pub(crate) fn set_local(exe: &Path, value: u32, guard: Guard) -> Result<(), DrsW
         setting.kind = 0;
         setting.current.dword = value;
         // SAFETY: the session, its profile and the setting.
-        ok(unsafe { (api.set_setting)(session.handle, profile, &mut *setting) }, "NvAPI_DRS_SetSetting")
+        ok(
+            unsafe { (api.set_setting)(session.handle, profile, &mut *setting) },
+            "NvAPI_DRS_SetSetting",
+        )
     })
 }
 
@@ -462,9 +525,14 @@ pub(crate) fn set_local(exe: &Path, value: u32, guard: Guard) -> Result<(), DrsW
 /// once, if `guard` accepts the profile as the writing session reads it.
 pub(crate) fn delete_local(exe: &Path, guard: Guard) -> Result<(), DrsWrite> {
     guarded(exe, guard, |api, session, profile| {
-        let delete = api.delete_profile_setting.ok_or(("NvAPI_DRS_DeleteProfileSetting", NO_IMPLEMENTATION))?;
+        let delete = api
+            .delete_profile_setting
+            .ok_or(("NvAPI_DRS_DeleteProfileSetting", NO_IMPLEMENTATION))?;
         // SAFETY: the session, its profile and a setting ID.
-        ok(unsafe { delete(session.handle, profile, DXR_SETTING) }, "NvAPI_DRS_DeleteProfileSetting")
+        ok(
+            unsafe { delete(session.handle, profile, DXR_SETTING) },
+            "NvAPI_DRS_DeleteProfileSetting",
+        )
     })
 }
 
@@ -474,7 +542,7 @@ pub(crate) fn load_backup() -> Result<Option<DxrBackup>, u32> {
     super::pagefile::load_record(DXR_BACKUP)
 }
 
-/// The `D3D12SDKVersion` that `vodka.exe` exports (`apps/larp/src/agility.rs`):
+/// The `D3D12SDKVersion` that `koelsch.exe` exports (`apps/larp/src/agility.rs`):
 /// the version of the Agility SDK runtime it loads from `D3D12\` beside it.
 pub(crate) const AGILITY_SDK_VERSION: u32 = 620;
 
@@ -489,7 +557,11 @@ pub(crate) fn agility_dir(runner: &Path) -> Option<PathBuf> {
 /// takes; `None` unless it is ASCII, as the factory reads a narrow string.
 fn sdk_path(dir: &Path) -> Option<CString> {
     let text = dir.to_str().filter(|text| text.is_ascii())?;
-    let text = if text.ends_with('\\') { text.to_owned() } else { format!("{text}\\") };
+    let text = if text.ends_with('\\') {
+        text.to_owned()
+    } else {
+        format!("{text}\\")
+    };
     CString::new(text).ok()
 }
 
@@ -499,12 +571,13 @@ fn sdk_path(dir: &Path) -> Option<CString> {
 /// barriers and no `ID3D12Device10`, all of which the game gets from the
 /// Agility SDK, so a check on it alone finds no usable card (#4774).
 fn host_device(
-    adapter: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1, agility: Option<&Path>,
+    adapter: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1,
+    agility: Option<&Path>,
 ) -> windows::core::Result<windows::Win32::Graphics::Direct3D12::ID3D12Device> {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::Graphics::Direct3D12::{
-        CLSID_D3D12SDKConfiguration, D3D12CreateDevice, D3D12GetInterface, ID3D12Device, ID3D12DeviceFactory,
-        ID3D12SDKConfiguration1,
+        CLSID_D3D12SDKConfiguration, D3D12CreateDevice, D3D12GetInterface, ID3D12Device,
+        ID3D12DeviceFactory, ID3D12SDKConfiguration1,
     };
     let from_sdk = |path: CString| -> Option<ID3D12Device> {
         // SAFETY: the configuration and factory are owned COM objects; the
@@ -513,10 +586,15 @@ fn host_device(
             let mut config: Option<ID3D12SDKConfiguration1> = None;
             D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut config).ok()?;
             let factory: ID3D12DeviceFactory = config?
-                .CreateDeviceFactory(AGILITY_SDK_VERSION, windows::core::PCSTR(path.as_ptr().cast()))
+                .CreateDeviceFactory(
+                    AGILITY_SDK_VERSION,
+                    windows::core::PCSTR(path.as_ptr().cast()),
+                )
                 .ok()?;
             let mut device: Option<ID3D12Device> = None;
-            factory.CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device).ok()?;
+            factory
+                .CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device)
+                .ok()?;
             device
         }
     };
@@ -547,30 +625,50 @@ pub(crate) enum HostFit {
 pub(crate) fn host_fit(luid: (u32, i32), agility: Option<&Path>) -> HostFit {
     use windows::Win32::Foundation::LUID;
     use windows::Win32::Graphics::Direct3D12::{
-        D3D12_COMMAND_LIST_FLAG_NONE, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FEATURE_ARCHITECTURE1,
-        D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_DATA_ARCHITECTURE1, D3D12_FEATURE_DATA_D3D12_OPTIONS12,
-        D3D12_FEATURE_DATA_SHADER_MODEL, D3D12_FEATURE_SHADER_MODEL, D3D_SHADER_MODEL_6_6, ID3D12Device4,
-        ID3D12Device10, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7,
+        D3D_SHADER_MODEL_6_6, D3D12_COMMAND_LIST_FLAG_NONE, D3D12_COMMAND_LIST_TYPE_DIRECT,
+        D3D12_FEATURE_ARCHITECTURE1, D3D12_FEATURE_D3D12_OPTIONS12,
+        D3D12_FEATURE_DATA_ARCHITECTURE1, D3D12_FEATURE_DATA_D3D12_OPTIONS12,
+        D3D12_FEATURE_DATA_SHADER_MODEL, D3D12_FEATURE_SHADER_MODEL, ID3D12Device4, ID3D12Device10,
+        ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7,
     };
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
     use windows::core::Interface;
     // SAFETY: DXGI and D3D12 own every object; each feature structure is
     // typed, passed with its own size and read only on success.
     unsafe {
-        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory4>() else { return HostFit::Unusable };
-        let Ok(adapter) = factory.EnumAdapterByLuid::<IDXGIAdapter1>(LUID { LowPart: luid.0, HighPart: luid.1 }) else {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory4>() else {
             return HostFit::Unusable;
         };
-        let Ok(device) = host_device(&adapter, agility) else { return HostFit::Unusable };
-        let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
-        if device.CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut sm).cast(), size_of_val(&sm) as u32).is_err()
+        let Ok(adapter) = factory.EnumAdapterByLuid::<IDXGIAdapter1>(LUID {
+            LowPart: luid.0,
+            HighPart: luid.1,
+        }) else {
+            return HostFit::Unusable;
+        };
+        let Ok(device) = host_device(&adapter, agility) else {
+            return HostFit::Unusable;
+        };
+        let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL {
+            HighestShaderModel: D3D_SHADER_MODEL_6_6,
+        };
+        if device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_SHADER_MODEL,
+                (&raw mut sm).cast(),
+                size_of_val(&sm) as u32,
+            )
+            .is_err()
             || sm.HighestShaderModel.0 < D3D_SHADER_MODEL_6_6.0
         {
             return HostFit::Unusable;
         }
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
         if device
-            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, (&raw mut options).cast(), size_of_val(&options) as u32)
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS12,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
             .is_err()
             || !options.EnhancedBarriersSupported.as_bool()
         {
@@ -589,15 +687,26 @@ pub(crate) fn host_fit(luid: (u32, i32), agility: Option<&Path>) -> HostFit {
                 D3D12_COMMAND_LIST_FLAG_NONE,
             )
         });
-        if list.and_then(|list| list.cast::<ID3D12GraphicsCommandList7>()).is_err() {
+        if list
+            .and_then(|list| list.cast::<ID3D12GraphicsCommandList7>())
+            .is_err()
+        {
             return HostFit::Unusable;
         }
         let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
         let integrated = device
-            .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch).cast(), size_of_val(&arch) as u32)
+            .CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE1,
+                (&raw mut arch).cast(),
+                size_of_val(&arch) as u32,
+            )
             .is_ok()
             && arch.UMA.as_bool();
-        if integrated { HostFit::Integrated } else { HostFit::Discrete }
+        if integrated {
+            HostFit::Integrated
+        } else {
+            HostFit::Discrete
+        }
     }
 }
 
@@ -629,20 +738,34 @@ mod tests {
     #[test]
     fn the_agility_version_is_the_one_the_runner_exports() {
         let agility = include_str!("../../../../../apps/larp/src/agility.rs");
-        assert!(agility.contains(&format!("pub static D3D12SDKVersion: u32 = {AGILITY_SDK_VERSION};")));
+        assert!(agility.contains(&format!(
+            "pub static D3D12SDKVersion: u32 = {AGILITY_SDK_VERSION};"
+        )));
     }
 
     #[test]
     fn the_agility_folder_is_d3d12_beside_the_runner_with_its_runtime() {
         let dir = tempfile::tempdir().unwrap();
-        let runner = dir.path().join("vodka.exe");
+        let runner = dir.path().join("koelsch.exe");
         assert_eq!(agility_dir(&runner), None);
         std::fs::create_dir(dir.path().join("D3D12")).unwrap();
         assert_eq!(agility_dir(&runner), None, "a folder without D3D12Core.dll");
         std::fs::write(dir.path().join("D3D12").join("D3D12Core.dll"), b"").unwrap();
         assert_eq!(agility_dir(&runner), Some(dir.path().join("D3D12")));
-        assert_eq!(sdk_path(Path::new(r"C:\VODKA\D3D12")).unwrap().to_str().unwrap(), r"C:\VODKA\D3D12\");
-        assert_eq!(sdk_path(Path::new(r"C:\VODKA\D3D12\")).unwrap().to_str().unwrap(), r"C:\VODKA\D3D12\");
+        assert_eq!(
+            sdk_path(Path::new(r"C:\KOELSCH\D3D12"))
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            r"C:\KOELSCH\D3D12\"
+        );
+        assert_eq!(
+            sdk_path(Path::new(r"C:\KOELSCH\D3D12\"))
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            r"C:\KOELSCH\D3D12\"
+        );
         assert_eq!(sdk_path(Path::new(r"C:\Spiele\Grüße\D3D12")), None);
     }
 
@@ -651,7 +774,10 @@ mod tests {
         use windows::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32;
         assert_eq!(SYSTEM32_ONLY, LOAD_LIBRARY_SEARCH_SYSTEM32.0);
         let body = include_str!("dxr.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(!body.contains("LoadLibraryW("), "a search-order load of nvapi64.dll");
+        assert!(
+            !body.contains("LoadLibraryW("),
+            "a search-order load of nvapi64.dll"
+        );
         assert_eq!(body.matches("LoadLibraryExW(").count(), 1);
         // Read-only: a second scan reuses the same initialized NVAPI.
         if let (Ok(first), Ok(second)) = (api(), api()) {
@@ -662,42 +788,70 @@ mod tests {
     #[test]
     fn a_failed_profile_info_read_is_unavailable_never_an_empty_predefined_profile() {
         use crate::pcsetup::dxr::{DxrBackup, DxrBackupState, LOCATION_CURRENT, Prior};
-        let on = Some(SettingRead { value: 1, location: LOCATION_CURRENT, kind: 0, current_predefined: false });
+        let on = Some(SettingRead {
+            value: 1,
+            location: LOCATION_CURRENT,
+            kind: 0,
+            current_predefined: false,
+        });
         let unread = |failure: &Failure| {
-            app_profile(Err(failure), false, on, || panic!("no metadata for an unread profile"), true)
+            app_profile(
+                Err(failure),
+                false,
+                on,
+                || panic!("no metadata for an unread profile"),
+                true,
+            )
         };
         assert_eq!(
             unread(&("NvAPI_DRS_GetProfileInfo", -5)),
-            Drs::Unavailable { call: "NvAPI_DRS_GetProfileInfo", status: -5 }
+            Drs::Unavailable {
+                call: "NvAPI_DRS_GetProfileInfo",
+                status: -5
+            }
         );
         // A driver without the function is unread too.
         let missing = unread(&("NvAPI_DRS_GetProfileInfo", NO_IMPLEMENTATION));
-        assert_eq!(missing, Drs::Unavailable { call: "NvAPI_DRS_GetProfileInfo", status: NO_IMPLEMENTATION });
+        assert_eq!(
+            missing,
+            Drs::Unavailable {
+                call: "NvAPI_DRS_GetProfileInfo",
+                status: NO_IMPLEMENTATION
+            }
+        );
         // So the restore point of a runner whose profile owner is unknown stays.
         let backup = DxrBackup {
             version: 1,
             operation: "op".into(),
-            exe: r"D:\VODKA\vodka.exe".into(),
+            exe: r"D:\KOELSCH\koelsch.exe".into(),
             profile: "larp".into(),
             prior: Prior::Inherited,
             state: DxrBackupState::Applied,
         };
         assert!(backup.outstanding(|_| missing.clone()));
-        assert!(!backup.restored(r"D:\VODKA\vodka.exe", &missing));
+        assert!(!backup.restored(r"D:\KOELSCH\koelsch.exe", &missing));
 
         let mut info = zeroed::<Profile>();
         info.name[..4].copy_from_slice(&"larp".encode_utf16().collect::<Vec<_>>());
         info.applications = 1;
         let read = app_profile(Ok(&info), false, on, || Metadata::Agrees, true);
-        let Drs::Profile(profile) = &read else { panic!("{read:?}") };
+        let Drs::Profile(profile) = &read else {
+            panic!("{read:?}")
+        };
         assert_eq!(
-            (profile.name.as_str(), profile.predefined, profile.apps, profile.metadata, profile.can_delete),
+            (
+                profile.name.as_str(),
+                profile.predefined,
+                profile.apps,
+                profile.metadata,
+                profile.can_delete
+            ),
             ("larp", false, 1, Metadata::Agrees, true)
         );
         assert!(backup.outstanding(|_| read.clone()));
         info.is_predefined = 1;
         let predefined = app_profile(Ok(&info), false, on, || Metadata::Unknown, false);
         assert!(matches!(&predefined, Drs::Profile(p) if p.predefined && !p.can_delete));
-        assert!(!backup.restorable(r"D:\VODKA\vodka.exe", &predefined));
+        assert!(!backup.restorable(r"D:\KOELSCH\koelsch.exe", &predefined));
     }
 }

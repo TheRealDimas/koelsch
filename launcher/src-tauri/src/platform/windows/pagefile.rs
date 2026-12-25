@@ -1,26 +1,30 @@
 //! Windows facts for the pagefile planner (`pcsetup::pagefile`) and the
 //! registry access of its elevated helper. Reads are native and exact (type
 //! and bytes, 64-bit view); the only writes are the approved `PagingFiles`
-//! value and VODKA's own restore point under `HKLM\SOFTWARE\VODKA\PcSetup`,
+//! value and KOELSCH's own restore point under `HKLM\SOFTWARE\KOELSCH\PcSetup`,
 //! which only administrators can change.
 
 use crate::pcsetup::Check;
-use crate::pcsetup::pagefile::{self as planner, Backup, RawValue, Snapshot, Store, Volume, WriteError};
+use crate::pcsetup::pagefile::{
+    self as planner, Backup, RawValue, Snapshot, Store, Volume, WriteError,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA, ERROR_SUCCESS,
+    WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE,
-    REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegFlushKey,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY,
+    REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
+    RegDeleteValueW, RegFlushKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-pub(crate) const MEMORY_KEY: PCWSTR = w!(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management");
+pub(crate) const MEMORY_KEY: PCWSTR =
+    w!(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management");
 const PAGING_FILES: PCWSTR = w!("PagingFiles");
 const EXISTING_PAGE_FILES: PCWSTR = w!("ExistingPageFiles");
-pub(crate) const BACKUP_KEY: PCWSTR = w!(r"SOFTWARE\VODKA\PcSetup");
+pub(crate) const BACKUP_KEY: PCWSTR = w!(r"SOFTWARE\KOELSCH\PcSetup");
 const PAGEFILE_BACKUP: PCWSTR = w!("Pagefile");
 
 struct Key(HKEY);
@@ -33,13 +37,25 @@ impl Drop for Key {
 }
 
 fn check(status: WIN32_ERROR) -> Result<(), u32> {
-    if status == ERROR_SUCCESS { Ok(()) } else { Err(status.0) }
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(status.0)
+    }
 }
 
 fn open(subkey: PCWSTR, access: REG_SAM_FLAGS) -> Result<Key, u32> {
     let mut key = HKEY::default();
     // SAFETY: a constant, terminated subkey and an out handle.
-    check(unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, None, access | KEY_WOW64_64KEY, &mut key) })?;
+    check(unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey,
+            None,
+            access | KEY_WOW64_64KEY,
+            &mut key,
+        )
+    })?;
     Ok(Key(key))
 }
 
@@ -54,7 +70,8 @@ pub(crate) fn read_raw(subkey: PCWSTR, name: PCWSTR) -> Result<RawValue, u32> {
         let mut kind = REG_VALUE_TYPE(0);
         let mut size = 0u32;
         // SAFETY: a size query without a data buffer.
-        let status = unsafe { RegQueryValueExW(key.0, name, None, Some(&mut kind), None, Some(&mut size)) };
+        let status =
+            unsafe { RegQueryValueExW(key.0, name, None, Some(&mut kind), None, Some(&mut size)) };
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(RawValue::Absent);
         }
@@ -62,8 +79,16 @@ pub(crate) fn read_raw(subkey: PCWSTR, name: PCWSTR) -> Result<RawValue, u32> {
         let mut data = vec![0u8; size as usize];
         let mut len = size;
         // SAFETY: `len` is the writable capacity of `data`.
-        let status =
-            unsafe { RegQueryValueExW(key.0, name, None, Some(&mut kind), Some(data.as_mut_ptr()), Some(&mut len)) };
+        let status = unsafe {
+            RegQueryValueExW(
+                key.0,
+                name,
+                None,
+                Some(&mut kind),
+                Some(data.as_mut_ptr()),
+                Some(&mut len),
+            )
+        };
         if status == ERROR_MORE_DATA {
             continue; // Grew between the two calls.
         }
@@ -72,7 +97,10 @@ pub(crate) fn read_raw(subkey: PCWSTR, name: PCWSTR) -> Result<RawValue, u32> {
         }
         check(status)?;
         data.truncate(len as usize);
-        return Ok(RawValue::Present { kind: kind.0, bytes: data });
+        return Ok(RawValue::Present {
+            kind: kind.0,
+            bytes: data,
+        });
     }
     Err(ERROR_MORE_DATA.0)
 }
@@ -92,7 +120,9 @@ fn commit(key: &Key, change: impl FnOnce(HKEY) -> WIN32_ERROR) -> Result<(), Wri
 fn write_raw(subkey: PCWSTR, name: PCWSTR, kind: u32, bytes: &[u8]) -> Result<(), WriteError> {
     let key = open(subkey, WRITE_ACCESS).map_err(WriteError::Rejected)?;
     // SAFETY: an open key and the exact bytes to store.
-    commit(&key, |key| unsafe { RegSetValueExW(key, name, None, REG_VALUE_TYPE(kind), Some(bytes)) })
+    commit(&key, |key| unsafe {
+        RegSetValueExW(key, name, None, REG_VALUE_TYPE(kind), Some(bytes))
+    })
 }
 
 fn delete_raw(subkey: PCWSTR, name: PCWSTR) -> Result<(), WriteError> {
@@ -111,9 +141,14 @@ pub(crate) fn load_record<T: DeserializeOwned>(name: PCWSTR) -> Result<Option<T>
     match read_raw(BACKUP_KEY, name)? {
         RawValue::Absent => Ok(None),
         RawValue::Present { kind, bytes } if kind == REG_SZ.0 && bytes.len() % 2 == 0 => {
-            let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
             let text = String::from_utf16(&units).map_err(|_| ERROR_INVALID_DATA.0)?;
-            serde_json::from_str(text.trim_end_matches('\0')).map(Some).map_err(|_| ERROR_INVALID_DATA.0)
+            serde_json::from_str(text.trim_end_matches('\0'))
+                .map(Some)
+                .map_err(|_| ERROR_INVALID_DATA.0)
         }
         RawValue::Present { .. } => Err(ERROR_INVALID_DATA.0),
     }
@@ -123,12 +158,19 @@ pub(crate) fn load_record<T: DeserializeOwned>(name: PCWSTR) -> Result<Option<T>
 /// saved only when a readback returns exactly these bytes.
 pub(crate) fn save_record<T: Serialize>(name: PCWSTR, record: &T) -> Result<(), u32> {
     let text = serde_json::to_string(record).map_err(|_| ERROR_INVALID_DATA.0)?;
-    let bytes: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let bytes: Vec<u8> = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
     match store_record(name, &bytes) {
         Ok(()) => Ok(()),
         Err(WriteError::Rejected(code)) => Err(code),
         Err(WriteError::Unflushed(code)) => match read_raw(BACKUP_KEY, name) {
-            Ok(RawValue::Present { kind, bytes: stored }) if kind == REG_SZ.0 && stored == bytes => Ok(()),
+            Ok(RawValue::Present {
+                kind,
+                bytes: stored,
+            }) if kind == REG_SZ.0 && stored == bytes => Ok(()),
             _ => Err(code),
         },
     }
@@ -154,7 +196,9 @@ fn store_record(name: PCWSTR, bytes: &[u8]) -> Result<(), WriteError> {
     .map_err(WriteError::Rejected)?;
     let key = Key(key);
     // SAFETY: an open key and a terminated REG_SZ.
-    commit(&key, |key| unsafe { RegSetValueExW(key, name, None, REG_SZ, Some(bytes)) })
+    commit(&key, |key| unsafe {
+        RegSetValueExW(key, name, None, REG_SZ, Some(bytes))
+    })
 }
 
 const DRIVE_FIXED: u32 = 3;
@@ -167,13 +211,21 @@ fn solid_state(letter: char) -> Option<bool> {
     };
     use windows::Win32::System::IO::DeviceIoControl;
     use windows::Win32::System::Ioctl::{
-        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
-        StorageDeviceSeekPenaltyProperty,
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+        STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
     };
     let path = HSTRING::from(format!(r"\\.\{letter}:"));
     // SAFETY: no access rights are requested; property queries need none.
     let handle = unsafe {
-        CreateFileW(&path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None)
+        CreateFileW(
+            &path,
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
     }
     .ok()?;
     let query = STORAGE_PROPERTY_QUERY {
@@ -199,13 +251,15 @@ fn solid_state(letter: char) -> Option<bool> {
     .is_ok();
     // SAFETY: the handle this opened.
     let _ = unsafe { CloseHandle(handle) };
-    (ok && returned as usize >= size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()).then(|| !answer.IncursSeekPenalty)
+    (ok && returned as usize >= size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>())
+        .then(|| !answer.IncursSeekPenalty)
 }
 
 /// The local drive letters with what the planner needs about each.
 pub(crate) fn volumes() -> Vec<Volume> {
     use windows::Win32::Storage::FileSystem::{
-        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+        GetVolumeNameForVolumeMountPointW,
     };
     // SAFETY: no arguments.
     let mask = unsafe { GetLogicalDrives() };
@@ -216,13 +270,23 @@ pub(crate) fn volumes() -> Vec<Volume> {
             let root = HSTRING::from(format!("{letter}:\\"));
             // SAFETY: a terminated root path.
             let fixed = unsafe { GetDriveTypeW(&root) } == DRIVE_FIXED;
-            let mut volume = Volume { letter, fixed, ready: false, read_only: false, free: None, ssd: None, id: None };
+            let mut volume = Volume {
+                letter,
+                fixed,
+                ready: false,
+                read_only: false,
+                free: None,
+                ssd: None,
+                id: None,
+            };
             if !fixed {
                 return volume;
             }
             let mut flags = 0u32;
             // SAFETY: a terminated root path and an out pointer.
-            volume.ready = unsafe { GetVolumeInformationW(&root, None, None, None, Some(&mut flags), None) }.is_ok();
+            volume.ready =
+                unsafe { GetVolumeInformationW(&root, None, None, None, Some(&mut flags), None) }
+                    .is_ok();
             volume.read_only = flags & FILE_READ_ONLY_VOLUME != 0;
             let mut free = 0u64;
             // SAFETY: as above.
@@ -244,25 +308,39 @@ pub(crate) fn volumes() -> Vec<Volume> {
 /// Installed RAM in MiB, from the same call as the System row's RAM.
 pub(crate) fn ram_mib() -> u64 {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    let mut memory = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
     // SAFETY: a sized structure.
-    if unsafe { GlobalMemoryStatusEx(&mut memory) }.is_ok() { memory.ullTotalPhys / planner::MIB } else { 0 }
+    if unsafe { GlobalMemoryStatusEx(&mut memory) }.is_ok() {
+        memory.ullTotalPhys / planner::MIB
+    } else {
+        0
+    }
 }
 
 pub(crate) fn live_facts() -> planner::Facts {
-    planner::Facts { ram_mib: ram_mib(), volumes: volumes() }
+    planner::Facts {
+        ram_mib: ram_mib(),
+        volumes: volumes(),
+    }
 }
 
 /// When Windows started, in seconds since the Unix epoch.
 pub(crate) fn boot_id() -> u64 {
     use windows::Win32::System::SystemInformation::GetTickCount64;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     // SAFETY: no arguments.
     now.saturating_sub(unsafe { GetTickCount64() } / 1000)
 }
 
 pub(crate) fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 pub(crate) fn read_paging_files() -> Result<RawValue, u32> {
@@ -280,7 +358,9 @@ pub(crate) fn snapshot() -> Snapshot {
         // An unreadable restore point offers no Restore (and blocks a new change).
         backup: load_backup().ok().flatten(),
         boot: boot_id(),
-        existing: read_raw(MEMORY_KEY, EXISTING_PAGE_FILES).ok().and_then(|raw| raw.lines()),
+        existing: read_raw(MEMORY_KEY, EXISTING_PAGE_FILES)
+            .ok()
+            .and_then(|raw| raw.lines()),
         system_drive: system_drive(),
     }
 }
@@ -327,8 +407,14 @@ mod tests {
     // without writing anything.
     #[test]
     fn native_reads_report_absent_values_and_list_volumes() {
-        assert_eq!(read_raw(MEMORY_KEY, w!("VodkaValueThatDoesNotExist")), Ok(RawValue::Absent));
-        assert_eq!(read_raw(w!(r"SOFTWARE\VODKA\NoSuchKeyForTests"), PAGING_FILES), Ok(RawValue::Absent));
+        assert_eq!(
+            read_raw(MEMORY_KEY, w!("VodkaValueThatDoesNotExist")),
+            Ok(RawValue::Absent)
+        );
+        assert_eq!(
+            read_raw(w!(r"SOFTWARE\KOELSCH\NoSuchKeyForTests"), PAGING_FILES),
+            Ok(RawValue::Absent)
+        );
         let volumes = volumes();
         assert!(volumes.iter().all(|v| v.letter.is_ascii_uppercase()));
         assert!(boot_id() <= now_secs());
@@ -343,7 +429,10 @@ mod tests {
         // The only key handles in this file that write come from WRITE_ACCESS.
         let source = include_str!("pagefile.rs");
         let body = source.split("#[cfg(test)]").next().unwrap();
-        assert!(!body.contains("open(subkey, KEY_SET_VALUE)"), "a write handle without KEY_QUERY_VALUE");
+        assert!(
+            !body.contains("open(subkey, KEY_SET_VALUE)"),
+            "a write handle without KEY_QUERY_VALUE"
+        );
         assert_eq!(body.matches("WRITE_ACCESS").count(), 4);
     }
 }
