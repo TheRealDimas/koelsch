@@ -1,0 +1,3 @@
+df5f19565c2d9def873a96f3a7b27d93f3afed130ddc187838c7fb54416fa6ce  koelsch-win64.zip
+872393fc3b5d3efb4b1dd835931801ea20c0823ccecea5cfe05d4e529fb02936  KOELSCH-Setup.exe
+31a42d68784604fcebb4d2a83b82dc31a4555c11c7e83e4eea06d7773a38a089  koelsch-linux-x86_64.tar.gz
